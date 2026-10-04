@@ -2479,16 +2479,45 @@ def match_details(match_id):
                 kickoff_ts, datetime.timezone.utc).strftime("%d/%m/%Y · %H:%M UTC") if kickoff_ts else "Horaire indisponible"
         except (TypeError, ValueError, OSError):
             kickoff_label = "Horaire indisponible"
+        visible_prediction = locals().get("prediction_analysis")
+        image_predictions = []
+        if isinstance(visible_prediction, dict):
+            candidates = [pick for pick in visible_prediction.get("recommendations", [])
+                          if isinstance(pick, dict) and pick.get("fair_odds") is not None]
+            candidates.sort(key=lambda pick: (pick.get("provider_count", 0) >= 2,
+                                               pick.get("provider_count", 0),
+                                               pick.get("probability", 0)), reverse=True)
+            selection_labels = {
+                "home": str(team1), "1": str(team1), "away": str(team2), "2": str(team2),
+                "draw": "Match nul", "x": "Match nul", "even": "Pair", "odd": "Impair",
+                "yes": "Oui", "no": "Non", "over": "Plus", "under": "Moins",
+            }
+            for pick in candidates[:4]:
+                raw_selection = str(pick.get("selection", ""))
+                market = str(pick.get("family", "Marché"))
+                if pick.get("line") not in (None, ""):
+                    market += f" · {pick['line']}"
+                image_predictions.append({
+                    "market": market,
+                    "selection": selection_labels.get(raw_selection.lower(), raw_selection),
+                    "probability": round(float(pick.get("probability", 0)) * 100, 1),
+                    "fair_odds": round(float(pick["fair_odds"]), 2),
+                    "agreement": f"{pick.get('provider_count', 0)}/{pick.get('provider_total', 0)} modèles",
+                })
+        model_count = (sum(1 for provider in visible_prediction.get("providers", [])
+                           if isinstance(provider, dict) and provider.get("ok"))
+                       if isinstance(visible_prediction, dict) else 0)
         match_image_payload = {
             "home": str(team1), "away": str(team2), "league": str(league), "sport": str(sport),
             "status": str(statut_match), "score": f"{score1} : {score2}" if statut_match != "PAS DÉBUTÉ" else "– : –",
-            "kickoff": kickoff_label, "start": str(heure_debut), "duration": str(duree_match), "end": str(heure_fin),
+            "kickoff": kickoff_label,
             "home_logo": _same_origin_888starz_logo(logo_assets["team1_logo"]),
             "away_logo": _same_origin_888starz_logo(logo_assets["team2_logo"]),
             "league_logo": _same_origin_888starz_logo(logo_assets["league_logo"]),
             "odds_1x2": _match_1x2_odds(match),
-            "markets": [{"name": str(p.get("nom", "Marché")), "option": str(p.get("valeur", "")),
-                         "odds": str(p.get("cote", "—"))} for p in paris_alternatifs_filtres],
+            "predictions": image_predictions,
+            "model_count": model_count,
+            "prediction_analyzed": isinstance(visible_prediction, dict),
         }
         match_image_json = json.dumps(match_image_payload, ensure_ascii=True).replace("<", "\\u003c")
         match_image_script = r'''<script>
@@ -2496,33 +2525,49 @@ def match_details(match_id):
             const button=document.getElementById('create-match-image');
             if(!button)return;
             const data=JSON.parse(document.getElementById('match-image-data').textContent);
-            const loadImage=src=>new Promise(resolve=>{if(!src)return resolve(null);const image=new Image();image.onload=()=>resolve(image);image.onerror=()=>resolve(null);image.src=src});
+            const loadImage=src=>new Promise(resolve=>{if(!src)return resolve(null);const img=new Image();img.onload=()=>resolve(img);img.onerror=()=>resolve(null);img.src=src});
+            const fit=(ctx,value,max)=>{let text=String(value||'');while(text.length>3&&ctx.measureText(text).width>max)text=text.slice(0,-2)+'…';return text};
             button.addEventListener('click',async()=>{
               button.disabled=true;button.textContent='Création de l’image…';
               try{
                 const [homeLogo,awayLogo,leagueLogo]=await Promise.all([data.home_logo,data.away_logo,data.league_logo].map(loadImage));
-                const rows=data.markets||[],canvas=document.createElement('canvas'),width=1080,rowHeight=34;
-                canvas.width=width;canvas.height=560+Math.max(1,rows.length)*rowHeight;
-                const ctx=canvas.getContext('2d'),round=(x,y,w,h,r,fill,stroke)=>{ctx.beginPath();ctx.roundRect(x,y,w,h,r);ctx.fillStyle=fill;ctx.fill();if(stroke){ctx.strokeStyle=stroke;ctx.lineWidth=2;ctx.stroke()}};
-                ctx.fillStyle='#f2f4fa';ctx.fillRect(0,0,width,canvas.height);round(28,26,width-56,canvas.height-52,26,'#fff','#e3e7f1');
-                const grad=ctx.createLinearGradient(30,25,width-30,240);grad.addColorStop(0,'#667eea');grad.addColorStop(1,'#764ba2');round(42,40,width-84,205,20,grad);
-                ctx.fillStyle='#fff';ctx.font='800 27px Arial';ctx.fillText('ORACXPRED  ·  DÉTAIL DU MATCH',75,88);
-                ctx.font='700 16px Arial';ctx.fillStyle='#eeeaff';ctx.fillText((data.league||'Compétition')+' · '+(data.sport||'Football'),75,122,850);
-                ctx.font='600 14px Arial';ctx.fillText((data.kickoff||'')+'   ·   '+(data.status||''),75,151,850);
-                const logo=(img,x,y,label)=>{ctx.beginPath();ctx.arc(x+27,y+27,27,0,Math.PI*2);ctx.fillStyle='#ffffff';ctx.fill();if(img){ctx.save();ctx.beginPath();ctx.arc(x+27,y+27,24,0,Math.PI*2);ctx.clip();ctx.drawImage(img,x+3,y+3,48,48);ctx.restore()}else{ctx.fillStyle='#5965b7';ctx.font='800 22px Arial';ctx.textAlign='center';ctx.fillText((label||'?')[0].toUpperCase(),x+27,y+35);ctx.textAlign='left'}};
-                logo(homeLogo,76,170,data.home);logo(awayLogo,770,170,data.away);
-                ctx.fillStyle='#fff';ctx.font='800 21px Arial';ctx.textAlign='left';ctx.fillText(data.home||'Domicile',143,201,330);ctx.textAlign='center';ctx.fillText(data.score||'– : –',540,202,180);ctx.textAlign='left';ctx.fillText(data.away||'Extérieur',840,201,180);
-                ctx.fillStyle='#303954';ctx.font='800 18px Arial';ctx.fillText('HORAIRES DU MATCH',64,291);
-                ctx.fillStyle='#68748b';ctx.font='600 14px Arial';ctx.fillText('Début : '+(data.start||'—')+'     ·     Durée : '+(data.duration||'—')+'     ·     Fin prévue : '+(data.end||'—'),64,319,940);
-                ctx.fillStyle='#303954';ctx.font='800 18px Arial';ctx.fillText('COTES 1X2',64,365);
-                const oneXtwo=(data.odds_1x2||[]);oneXtwo.forEach((odd,index)=>{const x=64+index*310;round(x,382,286,48,10,'#f2f3fb','#e4e7f0');ctx.fillStyle='#68748b';ctx.font='700 14px Arial';ctx.fillText(odd.label, x+18,412);ctx.fillStyle='#5364c9';ctx.font='800 18px Arial';ctx.textAlign='right';ctx.fillText(String(odd.cote),x+266,412);ctx.textAlign='left'});
-                const marketsY=450;ctx.fillStyle='#303954';ctx.font='800 18px Arial';ctx.fillText('MARCHÉS ET COTES DISPONIBLES',64,marketsY);
-                rows.forEach((row,index)=>{const y=marketsY+20+(index+1)*rowHeight;if(index%2===0){ctx.fillStyle='#f7f8fc';ctx.fillRect(56,y-23,width-112,rowHeight)}ctx.fillStyle='#303954';ctx.font='600 13px Arial';ctx.fillText(row.name||'Marché',70,y,650);ctx.fillStyle='#68748b';ctx.fillText(row.option||'—',735,y,170);ctx.textAlign='right';ctx.fillStyle='#5364c9';ctx.font='800 14px Arial';ctx.fillText(String(row.odds||'—'),width-76,y);ctx.textAlign='left'});
-                if(leagueLogo){ctx.globalAlpha=.9;ctx.drawImage(leagueLogo,width-104,56,32,32);ctx.globalAlpha=1}
+                const canvas=document.createElement('canvas'),width=1080,height=900;canvas.width=width;canvas.height=height;
+                const ctx=canvas.getContext('2d');
+                const box=(x,y,w,h,r,fill,stroke)=>{ctx.beginPath();ctx.roundRect(x,y,w,h,r);ctx.fillStyle=fill;ctx.fill();if(stroke){ctx.strokeStyle=stroke;ctx.lineWidth=2;ctx.stroke()}};
+                const text=(value,x,y,font,color,align='left',max=900)=>{ctx.font=font;ctx.fillStyle=color;ctx.textAlign=align;ctx.fillText(fit(ctx,value,max),x,y,max);ctx.textAlign='left'};
+                ctx.fillStyle='#eef0f8';ctx.fillRect(0,0,width,height);box(26,24,1028,852,28,'#fff','#e2e5ef');
+                const grad=ctx.createLinearGradient(38,40,1042,390);grad.addColorStop(0,'#5969d1');grad.addColorStop(1,'#764ca1');box(42,40,996,360,24,grad);
+                text('ORACXPRED  ·  PRÉDICTION IA',78,86,'800 24px Arial','#fff');
+                if(leagueLogo){ctx.save();ctx.beginPath();ctx.arc(982,75,21,0,Math.PI*2);ctx.clip();ctx.drawImage(leagueLogo,961,54,42,42);ctx.restore()}
+                text((data.league||'Compétition')+'  ·  '+(data.sport||'Football'),78,124,'700 17px Arial','#eceaff','left',840);
+                text((data.kickoff||'Horaire indisponible')+'  ·  '+(data.status||''),78,153,'600 13px Arial','#deddf8','left',900);
+                const drawLogo=(img,cx,cy,name)=>{ctx.beginPath();ctx.arc(cx,cy,45,0,Math.PI*2);ctx.fillStyle='#fff';ctx.fill();ctx.strokeStyle='#ffffffaa';ctx.lineWidth=3;ctx.stroke();if(img){ctx.save();ctx.beginPath();ctx.arc(cx,cy,39,0,Math.PI*2);ctx.clip();ctx.drawImage(img,cx-39,cy-39,78,78);ctx.restore()}else{text(String(name||'?').trim().slice(0,1).toUpperCase(),cx,cy+10,'800 30px Arial','#5965b7','center',60)}};
+                drawLogo(homeLogo,210,244,data.home);drawLogo(awayLogo,870,244,data.away);
+                text(data.home||'Domicile',270,237,'800 25px Arial','#fff','left',280);
+                text(data.score||'– : –',540,251,'900 32px Arial','#fff','center',170);
+                text(data.away||'Extérieur',810,237,'800 25px Arial','#fff','right',280);
+                box(70,316,940,52,13,'#ffffff20','#ffffff44');
+                text(data.predictions&&data.predictions.length?'SÉLECTIONS DES MODÈLES':data.prediction_analyzed?'AUCUNE SÉLECTION COMMUNE':'PRÉDICTION NON CONSULTÉE',94,349,'800 13px Arial','#fff','left',720);
+                text((data.model_count||0)+' moteurs actifs',986,349,'700 12px Arial','#eeedff','right',210);
+                const picks=data.predictions||[];
+                if(picks.length){
+                  picks.forEach((pick,index)=>{const y=385+index*71;box(62,y,956,62,12,index%2?'#f7f7fc':'#f0f1fa','#e4e6f0');
+                    text(pick.market||'Marché',84,y+24,'700 13px Arial','#707991','left',520);
+                    text(pick.selection||'—',84,y+47,'800 17px Arial','#303954','left',590);
+                    text((pick.probability??'—')+'%',985,y+25,'900 19px Arial','#5364c9','right',130);
+                    text((pick.agreement||'')+'  ·  Cote juste '+(pick.fair_odds??'—'),985,y+46,'600 10px Arial','#78839a','right',330);
+                  });
+                }else{
+                  box(62,385,956,70,12,'#f6f7fb','#e4e6f0');
+                  text(data.prediction_analyzed?'Aucun choix consensuel disponible pour ce match.':'Consulte d’abord la prédiction pour inclure les sélections des modèles.',84,427,'600 14px Arial','#66718a','left',900);
+                }
+                const oddsY=picks.length?690:500;
+                text('COTES 1X2 DU MATCH',68,oddsY+28,'800 12px Arial','#59647d');
+                const odds=data.odds_1x2||[];odds.slice(0,3).forEach((odd,index)=>{const x=64+index*320;box(x,oddsY+42,300,48,11,'#f1f2fa','#e2e5ef');text(odd.label,x+16,oddsY+72,'700 13px Arial','#737e94');text(String(odd.cote??'—'),x+282,oddsY+73,'900 18px Arial','#5364c9','right',120)});
+                text('ORACXPRED · Analyses des moteurs IA',540,843,'600 11px Arial','#8c95a8','center',800);
                 const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));if(!blob)throw new Error('PNG indisponible');
-                const output=document.getElementById('match-image-preview'),link=document.getElementById('download-match-image');if(output.dataset.url)URL.revokeObjectURL(output.dataset.url);const url=URL.createObjectURL(blob);output.dataset.url=url;output.src=url;output.hidden=false;link.href=url;link.hidden=false;button.textContent='Image créée ✓';
-              }catch(error){button.textContent='Réessayer';document.getElementById('match-image-error').textContent=error.message||'Impossible de créer l’image'}
-              finally{button.disabled=false}
+                const preview=document.getElementById('match-image-preview'),download=document.getElementById('download-match-image');if(preview.dataset.url)URL.revokeObjectURL(preview.dataset.url);const url=URL.createObjectURL(blob);preview.dataset.url=url;preview.src=url;preview.hidden=false;download.href=url;download.hidden=false;button.textContent='Image créée ✓';
+              }catch(error){button.textContent='Réessayer';document.getElementById('match-image-error').textContent=error.message||'Impossible de créer l’image'}finally{button.disabled=false}
             });
           })();
         </script>'''
