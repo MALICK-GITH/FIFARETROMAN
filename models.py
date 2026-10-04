@@ -15,6 +15,8 @@ class User(db.Model):
     email = db.Column(db.String(120), unique=True, nullable=True)
     password = db.Column(db.String(255), nullable=False)
     profile_photo = db.Column(db.String(255), nullable=True)  # Chemin vers le fichier uploadé
+    profile_photo_data = db.Column(db.LargeBinary, nullable=True)  # Binaire persistant, stocké dans la base
+    profile_photo_mimetype = db.Column(db.String(80), nullable=True)
     is_admin = db.Column(db.Boolean, default=False)
     is_approved = db.Column(db.Boolean, default=True)  # Conservé pour compatibilité; l'approbation n'est plus requise
     is_active = db.Column(db.Boolean, default=True)  # Compte activé/désactivé par admin

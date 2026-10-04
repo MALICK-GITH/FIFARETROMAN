@@ -452,6 +452,25 @@ with app.app_context():
         db.create_all()
     except Exception as e:
         print(f"⚠️ Erreur lors de la création des tables: {e}")
+
+    # Ajouter les colonnes de photo binaire aux bases déjà existantes.
+    try:
+        from sqlalchemy import inspect
+        inspector = inspect(db.engine)
+        if 'users' in inspector.get_table_names():
+            existing_columns = {column['name'] for column in inspector.get_columns('users')}
+            binary_type = db.LargeBinary().compile(dialect=db.engine.dialect)
+            with db.engine.begin() as connection:
+                if 'profile_photo_data' not in existing_columns:
+                    connection.exec_driver_sql(f'ALTER TABLE users ADD COLUMN profile_photo_data {binary_type}')
+                if 'profile_photo_mimetype' not in existing_columns:
+                    connection.exec_driver_sql('ALTER TABLE users ADD COLUMN profile_photo_mimetype VARCHAR(80)')
+        from oracxpred_utils import migrate_profile_photos_to_database
+        migrated_photos = migrate_profile_photos_to_database()
+        if migrated_photos:
+            print(f"✅ {migrated_photos} photo(s) de profil migrée(s) dans la base de données")
+    except Exception as e:
+        print(f"⚠️ Erreur lors de la migration des photos de profil: {e}")
     
     # Initialiser les unique_id pour les utilisateurs existants
     try:
@@ -4258,8 +4277,8 @@ ADMIN_DASHBOARD_TEMPLATE = """<!DOCTYPE html>
                 <tr>
                     <td><strong>#{{ u.id }}</strong></td>
                     <td>
-                        {% if u.profile_photo %}
-                            <img src="{{ u.profile_photo }}" alt="avatar" class="avatar">
+                        {% if u.profile_photo_data or u.profile_photo %}
+                            <img src="{{ url_for('user.profile_avatar', user_id=u.id) }}" alt="avatar" class="avatar">
                         {% else %}
                             <div class="default-avatar">{{ u.username[0].upper() }}</div>
                         {% endif %}
@@ -5615,8 +5634,8 @@ TEMPLATE = """<!DOCTYPE html>
         <div class="profile-content">
           <div class="profile-identity-row">
             <div class="profile-avatar-wrap">
-            {% if current_user.profile_photo %}
-                <img src="{{ current_user.profile_photo }}" alt="" class="user-avatar" onerror="this.hidden=true;this.nextElementSibling.hidden=false">
+            {% if current_user.profile_photo_data or current_user.profile_photo %}
+                <img src="{{ url_for('user.profile_avatar', user_id=current_user.id) }}" alt="" class="user-avatar" onerror="this.hidden=true;this.nextElementSibling.hidden=false">
                 <div class="default-avatar" hidden aria-label="Avatar par défaut">{{ current_user.username[:1]|upper }}</div>
             {% else %}
                 <div class="default-avatar" aria-label="Avatar par défaut">{{ current_user.username[:1]|upper }}</div>

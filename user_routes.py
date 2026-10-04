@@ -4,8 +4,9 @@
 Gestion des utilisateurs : inscription, connexion, notifications, etc.
 """
 
-from flask import Blueprint, current_app, request, render_template_string, session, redirect, url_for, jsonify, send_from_directory
+from flask import Blueprint, current_app, request, render_template_string, session, redirect, url_for, jsonify, send_from_directory, send_file
 from datetime import datetime
+from io import BytesIO
 import os
 
 from models import (
@@ -13,7 +14,7 @@ from models import (
     FreePredictionAccess, PredictionCreditBalance, CreditPredictionAccess
 )
 from oracxpred_utils import (
-    save_profile_photo, delete_profile_photo, create_persistent_session,
+    read_profile_photo, delete_profile_photo, create_persistent_session,
     ensure_user_unique_id, delete_persistent_session
 )
 from prediction_manager import log_action
@@ -32,7 +33,7 @@ def user_register():
         
         # Upload de photo de profil
         profile_photo_file = request.files.get('profile_photo')
-        profile_photo_path = None
+        profile_photo_payload = None
         
         # Charger le template
         template = get_template('register')
@@ -46,6 +47,12 @@ def user_register():
         if password != confirm_password:
             return render_template_string(template, 
                 error="Les mots de passe ne correspondent pas")
+
+        if profile_photo_file and profile_photo_file.filename:
+            profile_photo_payload = read_profile_photo(profile_photo_file)
+            if not profile_photo_payload:
+                return render_template_string(template,
+                    error="Photo invalide. Utilisez PNG, JPG, GIF ou WebP (5 Mo maximum).")
         
         if User.query.filter_by(username=username).first():
             return render_template_string(template, 
@@ -64,15 +71,11 @@ def user_register():
             unique_id=str(uuid.uuid4())
         )
         user.set_password(password)
+        if profile_photo_payload:
+            user.profile_photo_data, user.profile_photo_mimetype = profile_photo_payload
+            user.profile_photo = None
         db.session.add(user)
         db.session.commit()
-        
-        # Sauvegarder la photo de profil si fournie
-        if profile_photo_file and profile_photo_file.filename:
-            profile_photo_path = save_profile_photo(profile_photo_file, user.id)
-            if profile_photo_path:
-                user.profile_photo = profile_photo_path
-                db.session.commit()
         
         log_action('user_register', f"Inscription: {username}", user_id=user.id, severity='info')
         return redirect(url_for('user.user_login'))
@@ -251,10 +254,10 @@ def user_profile():
         elif new_password != confirm_password:
             status = ('error', "La confirmation du nouveau mot de passe ne correspond pas.")
         else:
-            new_photo_path = None
+            new_photo_payload = None
             if photo and photo.filename:
-                new_photo_path = save_profile_photo(photo, user.id)
-                if not new_photo_path:
+                new_photo_payload = read_profile_photo(photo)
+                if not new_photo_payload:
                     status = ('error', "Photo invalide. Utilisez PNG, JPG, GIF ou WebP (5 Mo maximum).")
 
             if not status:
@@ -263,13 +266,16 @@ def user_profile():
                 user.email = email or None
                 if new_password:
                     user.set_password(new_password)
-                if new_photo_path:
-                    user.profile_photo = new_photo_path
+                if new_photo_payload:
+                    user.profile_photo_data, user.profile_photo_mimetype = new_photo_payload
+                    user.profile_photo = None
                 elif remove_photo:
+                    user.profile_photo_data = None
+                    user.profile_photo_mimetype = None
                     user.profile_photo = None
                 session['username'] = username
                 db.session.commit()
-                if (new_photo_path or remove_photo) and old_photo_path:
+                if (new_photo_payload or remove_photo) and old_photo_path:
                     delete_profile_photo(old_photo_path)
                 status = ('success', 'Votre profil a été mis à jour.')
     
@@ -290,6 +296,24 @@ def user_profile():
         predictions_viewed_today=predictions_viewed_today,
         status=status,
     )
+
+
+@user_bp.route('/avatar/<int:user_id>')
+def profile_avatar(user_id):
+    """Sert la photo stockée en base, avec compatibilité des anciens fichiers."""
+    user = User.query.get_or_404(user_id)
+    if user.profile_photo_data:
+        response = send_file(BytesIO(user.profile_photo_data),
+                             mimetype=user.profile_photo_mimetype or 'application/octet-stream',
+                             max_age=0, download_name='profile-avatar')
+        response.headers['Cache-Control'] = 'private, no-store, max-age=0'
+        response.headers['X-Content-Type-Options'] = 'nosniff'
+        return response
+    if user.profile_photo:
+        relative_path = str(user.profile_photo).replace('\\', '/').lstrip('/')
+        if relative_path.startswith('uploads/profiles/'):
+            return redirect(url_for('user.uploaded_file', filename=relative_path[len('uploads/'):]), code=302)
+    return '', 404
 
 
 @user_bp.route('/uploads/<path:filename>')
@@ -333,7 +357,7 @@ main{max-width:920px;margin:auto}.topnav{display:flex;justify-content:space-betw
 </style></head><body><main>
 <nav class="topnav"><a href="{{ url_for('home') }}">← ORACXPRED</a><span>Mon espace personnel</span></nav>
 <section class="profile-card" aria-label="Profil utilisateur"><div class="cover"></div><div class="identity">
-<div class="avatar-wrap">{% if user.profile_photo %}<img class="avatar" src="{{ user.profile_photo if user.profile_photo.startswith('/') else '/' ~ user.profile_photo }}" alt="Photo de profil de {{ user.username }}" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><div class="avatar-placeholder" aria-hidden="true" hidden>👤</div>{% else %}<div class="avatar-placeholder" aria-hidden="true">👤</div>{% endif %}</div>
+<div class="avatar-wrap">{% if user.profile_photo_data or user.profile_photo %}<img class="avatar" src="{{ url_for('user.profile_avatar', user_id=user.id) }}" alt="Photo de profil de {{ user.username }}" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><div class="avatar-placeholder" aria-hidden="true" hidden>👤</div>{% else %}<div class="avatar-placeholder" aria-hidden="true">👤</div>{% endif %}</div>
 <div class="identity-copy"><h1>{{ user.username }}{% if user.is_admin %}<span class="role">♛ Administrateur</span>{% endif %}</h1><div class="subline">{{ user.email or 'Adresse e-mail non renseignée' }}</div><div class="member">Membre depuis {{ user.created_at.strftime('%d/%m/%Y') if user.created_at else 'récemment' }}</div></div>
 <div class="actions"><a class="btn" href="/subscription">＋ Obtenir des prédictions</a><a class="btn secondary" href="{{ url_for('user.user_logout') }}">Se déconnecter</a></div>
 </div></section>
@@ -344,7 +368,7 @@ main{max-width:920px;margin:auto}.topnav{display:flex;justify-content:space-betw
 <label class="field">Nom affiché<input name="username" value="{{ user.username }}" maxlength="80" required autocomplete="username"></label>
 <label class="field">Adresse e-mail<input type="email" name="email" value="{{ user.email or '' }}" maxlength="120" autocomplete="email"></label>
 <label class="field full">Photo de profil<input type="file" name="profile_photo" accept="image/png,image/jpeg,image/gif,image/webp"><small>PNG, JPG, GIF ou WebP · 5 Mo maximum</small></label>
-{% if user.profile_photo %}<label class="field full"><span><input type="checkbox" name="remove_photo" value="1"> Supprimer ma photo actuelle</span></label>{% endif %}
+{% if user.profile_photo_data or user.profile_photo %}<label class="field full"><span><input type="checkbox" name="remove_photo" value="1"> Supprimer ma photo actuelle</span></label>{% endif %}
 <label class="field">Mot de passe actuel<input type="password" name="current_password" autocomplete="current-password"></label>
 <span></span>
 <label class="field">Nouveau mot de passe<input type="password" name="new_password" minlength="8" autocomplete="new-password"></label>

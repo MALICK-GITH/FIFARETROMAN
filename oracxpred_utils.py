@@ -27,6 +27,70 @@ def allowed_file(filename):
     return '.' in filename and filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
 
 
+def read_profile_photo(file):
+    """Valide et lit l'image en mémoire pour la conserver directement en base."""
+    if not file or not file.filename or not allowed_file(file.filename):
+        return None
+    try:
+        file.stream.seek(0, os.SEEK_END)
+        size = file.stream.tell()
+        file.stream.seek(0)
+        if size <= 0 or size > MAX_FILE_SIZE:
+            return None
+        data = file.read(MAX_FILE_SIZE + 1)
+        if len(data) != size or len(data) > MAX_FILE_SIZE:
+            return None
+    except (OSError, AttributeError):
+        return None
+
+    # Le type MIME vient des signatures du contenu et non du nom fourni par le client.
+    mimetype = profile_photo_mimetype(data)
+    if mimetype is None:
+        return None
+    return data, mimetype
+
+
+def profile_photo_mimetype(data):
+    """Retourne un type MIME image uniquement si la signature est reconnue."""
+    signatures = (
+        (b"\x89PNG\r\n\x1a\n", "image/png"),
+        (b"\xff\xd8\xff", "image/jpeg"),
+        (b"GIF87a", "image/gif"),
+        (b"GIF89a", "image/gif"),
+    )
+    mimetype = next((kind for signature, kind in signatures if data.startswith(signature)), None)
+    if mimetype is None and len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        mimetype = "image/webp"
+    return mimetype
+
+
+def migrate_profile_photos_to_database():
+    """Copie les anciennes photos locales vers la base sans supprimer les originaux."""
+    migrated = 0
+    root = os.path.realpath(current_app.root_path)
+    for user in User.query.filter(User.profile_photo.isnot(None), User.profile_photo_data.is_(None)).all():
+        relative = str(user.profile_photo).replace('\\', '/').lstrip('/')
+        if not relative.startswith(UPLOAD_FOLDER.replace('\\', '/') + '/'):
+            continue
+        full_path = os.path.realpath(os.path.join(root, relative))
+        if os.path.commonpath((root, full_path)) != root or not os.path.isfile(full_path):
+            continue
+        try:
+            with open(full_path, 'rb') as photo_file:
+                data = photo_file.read(MAX_FILE_SIZE + 1)
+            mimetype = profile_photo_mimetype(data)
+            if not mimetype or not data or len(data) > MAX_FILE_SIZE:
+                continue
+            user.profile_photo_data = data
+            user.profile_photo_mimetype = mimetype
+            migrated += 1
+        except OSError as exc:
+            print(f"Erreur de migration de photo utilisateur {user.id}: {exc}")
+    if migrated:
+        db.session.commit()
+    return migrated
+
+
 def save_profile_photo(file, user_id):
     """
     Sauvegarde une photo de profil uploadée
