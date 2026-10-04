@@ -487,6 +487,17 @@ class CreditPredictionAccess(db.Model):
     accessed_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
 
 
+class PendingCoupon(db.Model):
+    """Server-side coupon draft; picks must not be exposed before confirmation."""
+    __tablename__ = "pending_coupons"
+
+    id = db.Column(db.Integer, primary_key=True)
+    token = db.Column(db.String(96), nullable=False, unique=True, index=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
+    payload = db.Column(db.Text, nullable=False)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, index=True)
+
+
 class Notification(db.Model):
     """Système de notifications (globale ou ciblée)"""
     __tablename__ = "notifications"

@@ -93,6 +93,14 @@ def _add_market(markets, provider, family, selection, probability, line=None, co
     if not 0 <= probability <= 1 or not selection:
         return
     normalized_family, line_text = _market_key(family, line)
+    selection = str(selection).strip()
+    if normalized_family == "Pair / impair":
+        selection = {"pair": "even", "even": "even", "impair": "odd", "odd": "odd"}.get(
+            selection.lower(), selection.lower())
+    elif normalized_family == "Score exact":
+        score_match = re.fullmatch(r"\s*(\d+)\s*[-:]\s*(\d+)\s*", selection)
+        if score_match:
+            selection = f"{score_match.group(1)}-{score_match.group(2)}"
     key = (normalized_family, line_text)
     market = markets.setdefault(key, {})
     market.setdefault(str(selection), {})[provider] = {
@@ -375,8 +383,7 @@ def render_match_section(analysis, home, away):
                    "odd": "Impair", "yes": "Oui", "no": "Non"}
         return aliases.get(key, str(selection))
 
-    recommendations = [item for item in (analysis.get("recommendations") or [])
-                        if item.get("provider_count", 0) >= 2]
+    recommendations = analysis.get("recommendations") or []
     top_pick = recommendations[0] if recommendations else None
     if top_pick and top_pick.get("provider_count", 0) >= 2:
         market_name = top_pick["family"] + (f" · {top_pick['line']}" if top_pick.get("line") else "")
@@ -471,7 +478,7 @@ def render_match_section(analysis, home, away):
         )
     if rows:
         picks_html = ("<div class='mp-table-wrap'><table class='mp-table'><thead><tr>"
-                      "<th>Marché</th><th>Consensus</th><th>Probabilité</th><th>Cote juste</th>"
+                      "<th>Marché</th><th>Prévision IA la plus probable</th><th>Probabilité</th><th>Cote juste</th>"
                       "<th>Accord</th><th>Confiance</th></tr></thead><tbody>" + "".join(rows) + "</tbody></table></div>")
     else:
         picks_html = "<div class='mp-empty'>Aucun marché n’atteint actuellement la cote juste minimale de 1,50.</div>"

@@ -40,7 +40,7 @@ NUMPY_DISPONIBLE = False
 from models import (
     db, User, SystemLog, Prediction, Alert, AccessLog,
     UserPredictionAccess, FreePredictionAccess,
-    PredictionCreditBalance, PredictionCreditTransaction, CreditPredictionAccess, Notification,
+    PredictionCreditBalance, PredictionCreditTransaction, CreditPredictionAccess, PendingCoupon, Notification,
     PersistentSession, BackupLog, PredictionSchedule, CollectedMatch, MatchCollectionLog
 )
 from prediction_manager import (
@@ -540,12 +540,14 @@ def api_generate_coupon():
         return jsonify(success=False, error="Paramètres de coupon invalides."), 400
 
     if payload.get("confirm") is True:
-        pending = session.get("pending_coupon")
         token = str(payload.get("confirmation_token") or "")
-        if (not isinstance(pending, dict) or not token
-                or not secrets.compare_digest(token, str(pending.get("token") or ""))):
+        pending_record = PendingCoupon.query.filter_by(token=token, user_id=user.id).first() if token else None
+        if not pending_record or (datetime.datetime.utcnow() - pending_record.created_at).total_seconds() > 900:
+            if pending_record:
+                db.session.delete(pending_record)
+                db.session.commit()
             return jsonify(success=False, error="Cette confirmation a expiré. Relancez l’analyse du coupon."), 400
-        session.pop("pending_coupon", None)
+        pending = json.loads(pending_record.payload)
         confirmed_picks = []
         for pick in pending.get("picks", []):
             match_key = str(pick.get("match_id") or "")
@@ -563,6 +565,8 @@ def api_generate_coupon():
         if not confirmed_picks:
             return jsonify(success=False,
                            error="Aucune prédiction n’a été débitée. Votre solde a peut-être changé; réessayez."), 409
+        db.session.delete(pending_record)
+        db.session.commit()
         total_odds = 1.0
         for pick in confirmed_picks:
             if pick.get("fair_odds"):
@@ -573,10 +577,11 @@ def api_generate_coupon():
                        credits_remaining=prediction_credit_balance(user.id))
 
     if payload.get("cancel_confirmation") is True:
-        pending = session.get("pending_coupon")
         token = str(payload.get("confirmation_token") or "")
-        if isinstance(pending, dict) and token and secrets.compare_digest(token, str(pending.get("token") or "")):
-            session.pop("pending_coupon", None)
+        pending_record = PendingCoupon.query.filter_by(token=token, user_id=user.id).first() if token else None
+        if pending_record:
+            db.session.delete(pending_record)
+            db.session.commit()
         return jsonify(success=True, cancelled=True)
 
     if access_state == "trial":
@@ -707,16 +712,15 @@ def api_generate_coupon():
                               user_id=user.id, match_id=pick["match_id"]).first()))
     if picks and access_state in ("trial", "credit") and credits_to_use > 0:
         confirmation_token = secrets.token_urlsafe(32)
-        session["pending_coupon"] = {
-            "token": confirmation_token,
-            "picks": picks,
-            "providers": providers,
-            "feed": feed_metadata,
-            "analyzed": analyzed_count,
-            "access_state": access_state,
+        pending_payload = {
+            "picks": picks, "providers": providers, "feed": feed_metadata,
+            "analyzed": analyzed_count, "access_state": access_state,
         }
-        return jsonify(success=True, picks=picks, providers=providers, feed=feed_metadata,
-                       analyzed=analyzed_count, total_odds=round(total_odds, 2),
+        db.session.add(PendingCoupon(token=confirmation_token, user_id=user.id,
+                                     payload=json.dumps(pending_payload, ensure_ascii=False)))
+        db.session.commit()
+        return jsonify(success=True, providers=providers, feed=feed_metadata,
+                       analyzed=analyzed_count, selections_count=len(picks),
                        confirmation_required=True, confirmation_token=confirmation_token,
                        credits_to_use=credits_to_use,
                        credits_remaining=prediction_credit_balance(user.id))
