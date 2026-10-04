@@ -498,6 +498,77 @@ class PendingCoupon(db.Model):
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, index=True)
 
 
+class TrackingMatchResult(db.Model):
+    """Latest known 888Starz match state used to settle tracked selections."""
+    __tablename__ = "tracking_match_results"
+
+    match_id = db.Column(db.String(80), primary_key=True)
+    home = db.Column(db.String(200), nullable=False)
+    away = db.Column(db.String(200), nullable=False)
+    league = db.Column(db.String(200), nullable=False, default="Football virtuel")
+    kickoff = db.Column(db.DateTime, nullable=True, index=True)
+    home_score = db.Column(db.Integer, nullable=True)
+    away_score = db.Column(db.Integer, nullable=True)
+    finished = db.Column(db.Boolean, nullable=False, default=False, index=True)
+    last_seen_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, index=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class TrackingCoupon(db.Model):
+    """Coupon history used by the tracking dashboard and share page."""
+    __tablename__ = "tracking_coupons"
+
+    id = db.Column(db.Integer, primary_key=True)
+    code = db.Column(db.String(32), unique=True, nullable=False, index=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=True, index=True)
+    market = db.Column(db.String(80), nullable=False, default="Automatique")
+    match_count = db.Column(db.Integer, nullable=False, default=0)
+    total_odds = db.Column(db.Float, nullable=True)
+    avg_probability = db.Column(db.Float, nullable=True)
+    status = db.Column(db.String(20), nullable=False, default="pending", index=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, index=True)
+
+
+class TrackedPrediction(db.Model):
+    """One automatic pick or one pick attached to a persisted coupon."""
+    __tablename__ = "tracked_predictions"
+
+    id = db.Column(db.Integer, primary_key=True)
+    match_id = db.Column(db.String(80), nullable=False, index=True)
+    home = db.Column(db.String(200), nullable=False)
+    away = db.Column(db.String(200), nullable=False)
+    league = db.Column(db.String(200), nullable=False, default="Football virtuel", index=True)
+    kickoff = db.Column(db.DateTime, nullable=True, index=True)
+    market = db.Column(db.String(80), nullable=False)
+    market_key = db.Column(db.String(24), nullable=False)
+    selection = db.Column(db.String(120), nullable=False)
+    side = db.Column(db.String(24), nullable=True)
+    line = db.Column(db.Float, nullable=True)
+    probability = db.Column(db.Float, nullable=False, default=0)
+    fair_odds = db.Column(db.Float, nullable=True)
+    book_odds = db.Column(db.Float, nullable=True)
+    confidence = db.Column(db.Float, nullable=True)
+    engine = db.Column(db.String(40), nullable=False, default="consensus-v1")
+    source = db.Column(db.String(20), nullable=False, default="auto", index=True)
+    status = db.Column(db.String(20), nullable=False, default="pending", index=True)
+    home_score = db.Column(db.Integer, nullable=True)
+    away_score = db.Column(db.Integer, nullable=True)
+    settled_at = db.Column(db.DateTime, nullable=True)
+    coupon_id = db.Column(db.Integer, db.ForeignKey("tracking_coupons.id"), nullable=True, index=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, index=True)
+    coupon = db.relationship("TrackingCoupon", backref=db.backref("picks", lazy="dynamic"))
+
+
+class TrackingSyncState(db.Model):
+    """Small cursor so each sync analyzes only a few new fixtures at a time."""
+    __tablename__ = "tracking_sync_state"
+
+    key = db.Column(db.String(40), primary_key=True)
+    value = db.Column(db.String(120), nullable=False)
+    updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
 class Notification(db.Model):
     """Système de notifications (globale ou ciblée)"""
     __tablename__ = "notifications"

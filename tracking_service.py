@@ -1,0 +1,356 @@
+"""Persistent match tracking and automatic prediction settlement for the Flask app."""
+
+import datetime as dt
+import secrets
+
+from sqlalchemy import or_
+
+from models import db, TrackingCoupon, TrackingMatchResult, TrackedPrediction, TrackingSyncState
+
+
+def _utcnow():
+    return dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
+
+
+def _score(value):
+    try:
+        return int(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _match_score(match):
+    score = (match.get("SC") or {}).get("FS") if isinstance(match.get("SC"), dict) else None
+    if isinstance(score, dict):
+        return _score(score.get("S1", score.get("1"))), _score(score.get("S2", score.get("2")))
+    if isinstance(score, (list, tuple)) and len(score) >= 2:
+        return _score(score[0]), _score(score[1])
+    return None, None
+
+
+def _finished_hint(match):
+    if match.get("F") is True:
+        return True
+    sc = match.get("SC") if isinstance(match.get("SC"), dict) else {}
+    status = " ".join(str(value or "") for value in
+                      (sc.get("CPS"), sc.get("I"), sc.get("SLS"), match.get("SS"))).lower()
+    status = status.replace("é", "e").replace("è", "e")
+    status_parts = set(status.replace("-", " ").replace("_", " ").split())
+    return "ft" in status_parts or any(token in status for token in
+                                 ("finished", "final", "full time", "fini", "termine", "ended", "jeu termine"))
+
+
+def _as_float(value):
+    try:
+        return float(value) if value not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _kickoff(value):
+    try:
+        timestamp = float(value)
+        return dt.datetime.fromtimestamp(timestamp, dt.timezone.utc).replace(tzinfo=None) if timestamp else None
+    except (TypeError, ValueError, OSError, OverflowError):
+        return None
+
+
+def market_key_for(family, selection=None):
+    family = str(family or "").lower()
+    selection = str(selection or "").lower()
+    if "double" in family or selection in ("1x", "12", "x2"):
+        return "dc"
+    if "pair" in family or "impair" in family or selection in ("even", "odd", "pair", "impair"):
+        return "parity"
+    if "btts" in family or "marquent" in family:
+        return "btts"
+    if "handicap" in family:
+        return "handicap"
+    if "score" in family:
+        return "cs"
+    if "individuel domicile" in family or "team home" in family:
+        return "tt_home"
+    if "individuel extérieur" in family or "team away" in family:
+        return "tt_away"
+    if "total" in family or selection in ("over", "under"):
+        return "total"
+    return "1x2"
+
+
+def side_for(selection):
+    side = str(selection or "").strip().lower()
+    return {
+        "home": "HOME", "1": "HOME", "away": "AWAY", "2": "AWAY", "draw": "DRAW", "x": "DRAW",
+        "over": "OVER", "plus": "OVER", "under": "UNDER", "moins": "UNDER",
+        "even": "PAIR", "pair": "PAIR", "odd": "IMPAIR", "impair": "IMPAIR",
+        "yes": "YES", "oui": "YES", "no": "NO", "non": "NO",
+        "1x": "1X", "12": "12", "x2": "X2",
+    }.get(side, str(selection or "").strip().upper())
+
+
+def selection_label(family, selection, home="Domicile", away="Extérieur", line=None):
+    raw = str(selection or "").strip()
+    key = raw.lower()
+    labels = {"home": home, "1": home, "away": away, "2": away, "draw": "Match nul", "x": "Match nul",
+              "even": "Pair", "pair": "Pair", "odd": "Impair", "impair": "Impair",
+              "yes": "Oui", "no": "Non", "1x": "1X", "12": "12", "x2": "X2",
+              "over": "Plus", "under": "Moins"}
+    result = labels.get(key, raw)
+    if key in ("over", "under") and line not in (None, ""):
+        result += f" de {line} buts"
+    return result
+
+
+def settle_pick(market_key, side, line, home_score, away_score):
+    total = home_score + away_score
+    side = str(side or "").upper()
+    if market_key == "1x2":
+        outcome = "HOME" if home_score > away_score else "AWAY" if home_score < away_score else "DRAW"
+        return "won" if side == outcome else "lost"
+    if market_key == "dc":
+        outcome = "HOME" if home_score > away_score else "AWAY" if home_score < away_score else "DRAW"
+        if side == "1X":
+            return "lost" if outcome == "AWAY" else "won"
+        if side == "12":
+            return "lost" if outcome == "DRAW" else "won"
+        if side == "X2":
+            return "lost" if outcome == "HOME" else "won"
+        return "void"
+    if market_key in ("total", "tt_home", "tt_away", "handicap"):
+        if line is None:
+            return "void"
+        if market_key == "handicap":
+            adjusted = (home_score - away_score if side == "HOME" else away_score - home_score) + line
+            if adjusted == 0:
+                return "void"
+            return "won" if adjusted > 0 else "lost"
+        value = total if market_key == "total" else home_score if market_key == "tt_home" else away_score
+        if value == line:
+            return "void"
+        over = value > line
+        return "won" if over == (side == "OVER") else "lost"
+    if market_key == "parity":
+        return "won" if (total % 2 == 0) == (side == "PAIR") else "lost"
+    if market_key == "btts":
+        yes = home_score > 0 and away_score > 0
+        return "won" if yes == (side == "YES") else "lost"
+    if market_key == "cs":
+        try:
+            expected_home, expected_away = (int(part) for part in side.replace(":", "-").split("-", 1))
+        except (TypeError, ValueError):
+            return "void"
+        return "won" if (expected_home, expected_away) == (home_score, away_score) else "lost"
+    return "void"
+
+
+def _settle_saved_rows():
+    now = _utcnow()
+    # A feed can temporarily omit fixtures. Wait long enough to avoid prematurely
+    # closing a live virtual match, then void predictions if no score was captured.
+    for result in TrackingMatchResult.query.filter_by(finished=False).all():
+        age = (now - result.last_seen_at).total_seconds()
+        if age < 8 * 60 or not result.kickoff:
+            continue
+        since_kickoff = (now - result.kickoff).total_seconds()
+        if since_kickoff >= 20 * 60 and result.home_score is not None and result.away_score is not None:
+            result.finished = True
+        elif since_kickoff >= 30 * 60:
+            result.finished = True
+
+    rows = TrackedPrediction.query.filter(
+        or_(TrackedPrediction.status == "pending", TrackedPrediction.settled_at >= now - dt.timedelta(hours=6))
+    ).all()
+    settled = 0
+    results = {r.match_id: r for r in TrackingMatchResult.query.filter(
+        TrackingMatchResult.match_id.in_({p.match_id for p in rows} or {""})
+    ).all()}
+    for pick in rows:
+        result = results.get(pick.match_id)
+        if not result or not result.finished:
+            if pick.status in ("won", "lost", "void"):
+                pick.status, pick.home_score, pick.away_score, pick.settled_at = "pending", None, None, None
+            continue
+        has_score = result.home_score is not None and result.away_score is not None
+        status = (settle_pick(pick.market_key, pick.side, pick.line,
+                              result.home_score, result.away_score) if has_score else "void")
+        if (pick.status, pick.home_score, pick.away_score) != (status, result.home_score, result.away_score):
+            pick.status = status
+            pick.home_score = result.home_score
+            pick.away_score = result.away_score
+            pick.settled_at = now
+            settled += 1
+    coupon_ids = {pick.coupon_id for pick in rows if pick.coupon_id}
+    for coupon in TrackingCoupon.query.filter(TrackingCoupon.id.in_(coupon_ids or {-1})).all():
+        statuses = [pick.status for pick in coupon.picks.all()]
+        if statuses and all(status == "won" for status in statuses):
+            coupon.status = "won"
+        elif "lost" in statuses:
+            coupon.status = "lost"
+        elif statuses and all(status in ("won", "void") for status in statuses):
+            coupon.status = "void"
+        else:
+            coupon.status = "pending"
+    return settled
+
+
+def sync_tracking(matches, analyzer, analyze_limit=3):
+    now = _utcnow()
+    fixtures = [m for m in matches if isinstance(m, dict) and m.get("I") and m.get("O1") and m.get("O2")]
+    seen_ids = set()
+    for match in fixtures:
+        match_id = str(match["I"])
+        seen_ids.add(match_id)
+        row = TrackingMatchResult.query.get(match_id)
+        if row is None:
+            row = TrackingMatchResult(match_id=match_id, home=str(match["O1"]), away=str(match["O2"]),
+                                      league=str(match.get("LE") or match.get("L") or "Football virtuel"))
+            db.session.add(row)
+        row.home, row.away = str(match["O1"]), str(match["O2"])
+        row.league = str(match.get("LE") or match.get("L") or row.league)
+        row.kickoff = _kickoff(match.get("S")) or row.kickoff
+        home_score, away_score = _match_score(match)
+        if home_score is not None and away_score is not None:
+            row.home_score, row.away_score = home_score, away_score
+        row.finished = row.finished or _finished_hint(match)
+        row.last_seen_at = now
+    db.session.commit()
+
+    now_epoch = now.replace(tzinfo=dt.timezone.utc).timestamp()
+    upcoming = sorted((m for m in fixtures if not _finished_hint(m)
+                       and (_as_float(m.get("S")) or 0) > now_epoch + 30),
+                      key=lambda m: _as_float(m.get("S")) or 0)
+    already = {row[0] for row in db.session.query(TrackedPrediction.match_id)
+               .filter(TrackedPrediction.source == "auto").distinct().all()}
+    todo = [m for m in upcoming if str(m["I"]) not in already]
+    saved = 0
+    analyzed = min(len(todo), max(0, int(analyze_limit)))
+    cursor = TrackingSyncState.query.get("auto_track_cursor")
+    try:
+        offset = int(cursor.value) % len(todo) if cursor and todo else 0
+    except (TypeError, ValueError):
+        offset = 0
+    batch = [todo[(offset + index) % len(todo)] for index in range(analyzed)] if todo else []
+    for match in batch:
+        try:
+            analysis = analyzer(match)
+        except Exception:
+            continue
+        recommendations = analysis.get("recommendations", []) if isinstance(analysis, dict) else []
+        consensus = [p for p in recommendations if p.get("provider_count", 0) >= 2]
+        if not consensus:
+            continue
+        pick = max(consensus, key=lambda p: (p.get("provider_count", 0), p.get("probability", 0)))
+        family, selection = pick.get("family", "Marché"), pick.get("selection", "")
+        probability = _as_float(pick.get("probability")) or 0
+        db.session.add(TrackedPrediction(
+            match_id=str(match["I"]), home=str(match["O1"]), away=str(match["O2"]),
+            league=str(match.get("LE") or match.get("L") or "Football virtuel"),
+            kickoff=_kickoff(match.get("S")), market=str(family), market_key=market_key_for(family, selection),
+            selection=selection_label(family, selection, str(match["O1"]), str(match["O2"]), pick.get("line")),
+            side=side_for(selection), line=_as_float(pick.get("line")),
+            probability=probability, fair_odds=_as_float(pick.get("fair_odds")),
+            confidence=_as_float(pick.get("confidence")), engine="consensus-v1", source="auto"))
+        saved += 1
+    if todo:
+        if cursor is None:
+            cursor = TrackingSyncState(key="auto_track_cursor", value="0")
+            db.session.add(cursor)
+        cursor.value = str((offset + max(1, analyzed)) % len(todo))
+    settled = _settle_saved_rows()
+    db.session.commit()
+    return {"matches": len(fixtures), "analyzed": analyzed, "saved": saved, "settled": settled}
+
+
+def save_coupon(user_id, picks, market="Automatique"):
+    if not picks:
+        return None
+    code = "SH-" + secrets.token_hex(4).upper()
+    probabilities = []
+    combined_odds = 1.0
+    has_odds = False
+    for pick in picks:
+        probability = _as_float(pick.get("probability")) or 0
+        probabilities.append(probability / 100 if probability > 1 else probability)
+        odds = _as_float(pick.get("book_odds")) or _as_float(pick.get("fair_odds"))
+        if odds:
+            combined_odds *= odds
+            has_odds = True
+    coupon = TrackingCoupon(code=code, user_id=user_id, market=str(market or "Automatique"),
+                           match_count=len(picks), total_odds=combined_odds if has_odds else None,
+                           avg_probability=sum(probabilities) / len(probabilities), status="pending")
+    db.session.add(coupon)
+    db.session.flush()
+    for pick in picks:
+        family = pick.get("market") or market
+        selection = pick.get("raw_selection") or pick.get("side") or pick.get("selection") or ""
+        display_selection = pick.get("display_selection") or selection_label(
+            family, selection, str(pick.get("home") or "Domicile"), str(pick.get("away") or "Extérieur"), pick.get("line"))
+        prob = _as_float(pick.get("probability")) or 0
+        if prob > 1:
+            prob /= 100
+        db.session.add(TrackedPrediction(
+            match_id=str(pick.get("match_id")), home=str(pick.get("home") or "–"),
+            away=str(pick.get("away") or "–"), league=str(pick.get("league") or "Football virtuel"),
+            kickoff=_kickoff(pick.get("kickoff_ts")), market=str(family),
+            market_key=pick.get("market_key") or market_key_for(family, selection),
+            selection=str(display_selection), side=pick.get("side") or side_for(selection),
+            line=_as_float(pick.get("line")), probability=prob,
+            fair_odds=_as_float(pick.get("fair_odds")), book_odds=_as_float(pick.get("book_odds")),
+            confidence=_as_float(pick.get("confidence")), engine="consensus-v1", source="coupon",
+            coupon_id=coupon.id))
+    db.session.flush()
+    return coupon
+
+
+def tracking_data(status="all", league="all", limit=500):
+    query = TrackedPrediction.query
+    if status in ("pending", "won", "lost", "void"):
+        query = query.filter_by(status=status)
+    if league and league != "all":
+        query = query.filter_by(league=league)
+    rows = query.order_by(TrackedPrediction.created_at.desc()).limit(max(1, min(int(limit), 1000))).all()
+    all_rows = TrackedPrediction.query.all()
+    counts = {key: sum(1 for row in all_rows if row.status == key) for key in ("won", "lost", "pending", "void")}
+    decided = counts["won"] + counts["lost"]
+    odds = [row.book_odds or row.fair_odds for row in all_rows if row.book_odds or row.fair_odds]
+    leagues = sorted({row.league for row in all_rows if row.league})
+    result_by_id = {row.match_id: row for row in TrackingMatchResult.query.all()}
+    output = []
+    for row in rows:
+        match = result_by_id.get(row.match_id)
+        output.append({
+            "id": row.id, "match_id": row.match_id, "home": row.home, "away": row.away,
+            "league": row.league, "kickoff": row.kickoff.isoformat() if row.kickoff else None,
+            "market": row.market, "market_key": row.market_key, "selection": row.selection,
+            "probability": row.probability, "fair_odds": row.fair_odds, "book_odds": row.book_odds,
+            "status": row.status, "home_score": row.home_score, "away_score": row.away_score,
+            "settled_at": row.settled_at.isoformat() if row.settled_at else None,
+            "coupon_code": row.coupon.code if row.coupon_id and row.coupon else None,
+            "live_home": match.home_score if match and not match.finished else None,
+            "live_away": match.away_score if match and not match.finished else None,
+            "live": bool(match and not match.finished and match.home_score is not None),
+        })
+    by_league = []
+    for name in leagues:
+        group = [row for row in all_rows if row.league == name]
+        won = sum(row.status == "won" for row in group)
+        lost = sum(row.status == "lost" for row in group)
+        league_matches = [row for row in result_by_id.values() if row.league == name]
+        live_match = next((row for row in league_matches
+                           if not row.finished and row.home_score is not None and row.away_score is not None), None)
+        next_match = min((row for row in league_matches if row.kickoff and row.kickoff > _utcnow()),
+                         key=lambda row: row.kickoff, default=None)
+        by_league.append({"league": name, "total": len(group), "won": won, "lost": lost,
+                          "pending": sum(row.status == "pending" for row in group),
+                          "void": sum(row.status == "void" for row in group),
+                          "win_rate": won / (won + lost) if won + lost else 0,
+                          "live_match": ({"home": live_match.home, "away": live_match.away,
+                                          "home_score": live_match.home_score, "away_score": live_match.away_score}
+                                         if live_match else None),
+                          "next_match": ({"home": next_match.home, "away": next_match.away,
+                                          "kickoff": next_match.kickoff.isoformat()}
+                                         if next_match else None)})
+    return {"rows": output, "leagues": leagues, "by_league": by_league,
+            "stats": {"total": len(all_rows), **counts,
+                      "win_rate": counts["won"] / decided if decided else 0,
+                      "avg_odds": sum(odds) / len(odds) if odds else 0}}

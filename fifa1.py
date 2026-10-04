@@ -14,6 +14,8 @@ from collections import defaultdict
 from dotenv import load_dotenv
 from match_prediction_consensus import analyze_match, render_match_section
 from coupon_template import COUPON_TEMPLATE
+from tracking_service import market_key_for, save_coupon as save_tracked_coupon, side_for, sync_tracking, tracking_data
+from tracking_template import TRACKING_TEMPLATE
 
 # Configurer l'encodage UTF-8 pour Windows
 if sys.platform == 'win32':
@@ -41,7 +43,8 @@ from models import (
     db, User, SystemLog, Prediction, Alert, AccessLog,
     UserPredictionAccess, FreePredictionAccess,
     PredictionCreditBalance, PredictionCreditTransaction, CreditPredictionAccess, PendingCoupon, Notification,
-    PersistentSession, BackupLog, PredictionSchedule, CollectedMatch, MatchCollectionLog
+    PersistentSession, BackupLog, PredictionSchedule, CollectedMatch, MatchCollectionLog,
+    TrackingMatchResult, TrackingCoupon, TrackedPrediction, TrackingSyncState
 )
 from prediction_manager import (
     log_action, log_access, create_prediction, get_prediction_by_match,
@@ -56,6 +59,7 @@ import uuid
 import html
 
 app = Flask(__name__)
+_TRACKING_SYNC_LOCK = threading.Lock()
 from admin_ui import install_admin_ui
 install_admin_ui(app)
 app.config["SQLALCHEMY_DATABASE_URI"] = os.getenv("DATABASE_URL", "sqlite:///oracxpred.db")
@@ -598,6 +602,72 @@ def coupon_generator():
     return render_template_string(COUPON_TEMPLATE)
 
 
+@app.route('/suivi')
+@require_login
+def tracking_page():
+    """Responsive player dashboard for automatic and coupon predictions."""
+    return render_template_string(TRACKING_TEMPLATE)
+
+
+@app.route('/api/tracking/data')
+@require_login
+def api_tracking_data():
+    try:
+        return jsonify(success=True, **tracking_data(
+            status=request.args.get("status", "all"),
+            league=request.args.get("league", "all"),
+            limit=request.args.get("limit", 500)))
+    except (TypeError, ValueError):
+        return jsonify(success=False, error="Filtres de suivi invalides."), 400
+
+
+@app.route('/api/public/hooks/sync-tracking', methods=['POST'])
+def api_sync_tracking():
+    """Sync current 888Starz results; cron callers may authenticate with a secret."""
+    user = get_current_user()
+    expected_secret = os.getenv("TRACKING_CRON_SECRET", "").strip()
+    supplied = request.headers.get("Authorization", "")
+    cron_ok = bool(expected_secret and secrets.compare_digest(
+        supplied, f"Bearer {expected_secret}"))
+    if not cron_ok and (not user or not user.is_active):
+        return jsonify(success=False, error="Connectez-vous pour synchroniser le suivi."), 401
+    if not _TRACKING_SYNC_LOCK.acquire(blocking=False):
+        return jsonify(success=True, busy=True, analyzed=0, saved=0, settled=0)
+    try:
+        matches = fetch_live_matches()
+        result = sync_tracking(matches, analyze_match, analyze_limit=3)
+        return jsonify(success=True, **result)
+    except requests.RequestException as exc:
+        app.logger.warning("Échec du flux pendant la synchronisation du suivi: %s", exc)
+        return jsonify(success=False, error="Le flux 888Starz est momentanément indisponible."), 503
+    except Exception:
+        db.session.rollback()
+        app.logger.exception("Échec de synchronisation du suivi")
+        return jsonify(success=False, error="La synchronisation du suivi a échoué."), 500
+    finally:
+        _TRACKING_SYNC_LOCK.release()
+
+
+@app.route('/api/coupon/history')
+@require_login
+def api_coupon_history():
+    coupons = (TrackingCoupon.query.filter_by(user_id=get_current_user().id)
+               .order_by(TrackingCoupon.created_at.desc()).limit(30).all())
+    result = []
+    for coupon in coupons:
+        result.append({
+            "id": coupon.id, "code": coupon.code, "market": coupon.market,
+            "match_count": coupon.match_count, "total_odds": coupon.total_odds,
+            "avg_probability": coupon.avg_probability, "status": coupon.status,
+            "created_at": coupon.created_at.isoformat(),
+            "picks": [{"home": pick.home, "away": pick.away, "league": pick.league,
+                       "selection": pick.selection, "status": pick.status,
+                       "home_score": pick.home_score, "away_score": pick.away_score}
+                      for pick in coupon.picks.order_by(TrackedPrediction.id.asc()).all()],
+        })
+    return jsonify(success=True, coupons=result)
+
+
 def coupon_league_matches(matches, family):
     """Filter feed fixtures by the game's league family selected in the coupon UI."""
     family = (family or "Toutes").strip().lower()
@@ -728,6 +798,8 @@ def api_generate_coupon():
             db.session.rollback()
             return jsonify(success=False,
                            error="Accès au coupon expiré ou invalide. Relancez la génération."), 403
+        saved_coupon = save_tracked_coupon(
+            user.id, confirmed_picks, pending.get("market_label") or pending.get("market") or "Automatique")
         try:
             db.session.commit()
         except Exception:
@@ -742,6 +814,7 @@ def api_generate_coupon():
         return jsonify(success=True, picks=confirmed_picks, providers=pending.get("providers", []),
                        feed=pending.get("feed", {}), analyzed=pending.get("analyzed", 0),
                        total_odds=round(total_odds, 2), confirmation_required=False,
+                       coupon_code=saved_coupon.code if saved_coupon else None,
                        credits_remaining=prediction_credit_balance(user.id))
 
     if payload.get("cancel_confirmation") is True:
@@ -852,6 +925,12 @@ def api_generate_coupon():
                     "league": str(match.get("LE") or match.get("L") or "Football virtuel"),
                     "kickoff": kickoff_label,
                     "market": str(selected.get("family") or market),
+                    "market_key": market_key_for(selected.get("family"), selection),
+                    "raw_selection": selection,
+                    "display_selection": display_selection,
+                    "side": side_for(selection),
+                    "line": selected.get("line"),
+                    "kickoff_ts": int(float(match.get("S") or 0)),
                     "selection": display_selection,
                     "probability": round(float(selected.get("probability", 0)) * 100, 1),
                     "fair_odds": round(float(fair_odds), 2) if fair_odds else None,
@@ -871,6 +950,8 @@ def api_generate_coupon():
         pending_payload = {
             "picks": picks, "providers": providers, "feed": feed_metadata,
             "analyzed": analyzed_count, "access_state": access_state,
+            "market": market, "auto_type": auto_type,
+            "market_label": auto_type if market == "Auto" else market,
         }
         db.session.add(PendingCoupon(token=confirmation_token, user_id=user.id,
                                      payload=json.dumps(pending_payload, ensure_ascii=False)))
@@ -880,8 +961,12 @@ def api_generate_coupon():
                        confirmation_required=True, confirmation_token=confirmation_token,
                        credits_to_use=credits_to_use,
                        credits_remaining=prediction_credit_balance(user.id))
+    saved_coupon = save_tracked_coupon(user.id, picks, auto_type if market == "Auto" else market) if picks else None
+    if saved_coupon:
+        db.session.commit()
     return jsonify(success=True, picks=picks, providers=providers, feed=feed_metadata,
                    analyzed=analyzed_count, total_odds=round(total_odds, 2) if picks else None,
+                   coupon_code=saved_coupon.code if saved_coupon else None,
                    confirmation_required=False,
                    message=("" if picks else
                             "Aucun pari ne respecte ces filtres pour les matchs analysés. Essayez un autre marché ou un risque plus élevé."))
@@ -1587,10 +1672,10 @@ def match_details(match_id):
             minute = 0
 
         # 🎮 CALCUL DU STATUT DU MATCH FIFA AVEC VÉRIFICATION HEURE
-        from datetime import datetime
+        from datetime import datetime as datetime_class
 
         # Vérifier si le match est dans le futur (basé sur l'heure de début calculée)
-        maintenant = datetime.now()
+        maintenant = datetime_class.now()
 
         # Dans la logique des heures, on a déjà calculé heure_debut
         # Si le match n'a pas encore commencé selon l'heure
@@ -1602,7 +1687,7 @@ def match_details(match_id):
                 # Si on a une heure de début dans le futur, c'est que le match n'a pas commencé
                 if 'heure_debut' in locals() and isinstance(heure_debut, str):
                     # Reconvertir pour vérification
-                    heure_debut_dt = datetime.strptime(f"{maintenant.strftime('%Y-%m-%d')} {heure_debut}", "%Y-%m-%d %H:%M:%S")
+                    heure_debut_dt = datetime_class.strptime(f"{maintenant.strftime('%Y-%m-%d')} {heure_debut}", "%Y-%m-%d %H:%M:%S")
                     if heure_debut_dt > maintenant:
                         statut_match = "PAS DÉBUTÉ"
                     else:
@@ -1615,12 +1700,12 @@ def match_details(match_id):
             statut_match = "PAS DÉBUTÉ"
 
         # 🎮 CALCUL DES HEURES POUR MATCH FIFA (HEURE DÉBUT FIXE)
-        from datetime import datetime, timedelta
+        from datetime import datetime as datetime_class, timedelta as timedelta_class
         import os
         import json
 
         # Heure actuelle
-        maintenant = datetime.now()
+        maintenant = datetime_class.now()
 
         # 🎮 DURÉES RÉELLES FIFA (CORRECTES)
         # Détecter le type de match (normal ou penalty)
@@ -1637,7 +1722,7 @@ def match_details(match_id):
 
         # 🕐 SYSTÈME D'HEURE DE DÉBUT FIXE
         # Créer un ID unique pour ce match
-        match_id = f"{team1}_{team2}_{league}".replace(" ", "_")
+        match_key = f"{team1}_{team2}_{league}".replace(" ", "_")
         heures_matches_file = "heures_matches.json"
 
         # Charger les heures de début sauvegardées
@@ -1653,13 +1738,13 @@ def match_details(match_id):
         minutes_reelles_ecoulees = minute * ratio_temps
 
         # Déterminer l'heure de début
-        if match_id in heures_matches and minute > 0:
+        if match_key in heures_matches and minute > 0:
             # Utiliser l'heure de début sauvegardée
-            heure_debut = datetime.fromisoformat(heures_matches[match_id])
+            heure_debut = datetime_class.fromisoformat(heures_matches[match_key])
         elif minute > 0:
             # Première fois qu'on voit ce match en cours - calculer et sauvegarder
-            heure_debut = maintenant - timedelta(minutes=minutes_reelles_ecoulees)
-            heures_matches[match_id] = heure_debut.isoformat()
+            heure_debut = maintenant - timedelta_class(minutes=minutes_reelles_ecoulees)
+            heures_matches[match_key] = heure_debut.isoformat()
             # Sauvegarder
             try:
                 with open(heures_matches_file, 'w') as f:
@@ -1668,11 +1753,11 @@ def match_details(match_id):
                 pass
         else:
             # Match pas encore commencé
-            heure_debut = maintenant + timedelta(seconds=30)
+            heure_debut = maintenant + timedelta_class(seconds=30)
             # Ne pas sauvegarder car le match n'a pas commencé
 
         # Calculer l'heure de fin
-        heure_fin = heure_debut + timedelta(minutes=duree_totale_minutes_reelles)
+        heure_fin = heure_debut + timedelta_class(minutes=duree_totale_minutes_reelles)
 
         # Calculer la durée écoulée et restante
         if minute > 0:
@@ -1703,8 +1788,8 @@ def match_details(match_id):
             heure_fin = maintenant.strftime("%H:%M:%S")
 
             # Nettoyer l'entrée du match terminé
-            if match_id in heures_matches:
-                del heures_matches[match_id]
+            if match_key in heures_matches:
+                del heures_matches[match_key]
                 try:
                     with open(heures_matches_file, 'w') as f:
                         json.dump(heures_matches, f)
@@ -5432,6 +5517,7 @@ TEMPLATE = """<!DOCTYPE html>
         <div class="main-logo-main">ORACXPRED</div>
         <div class="main-logo-sub">METAPHORE</div>
     <a href="/coupon" style="display:inline-flex;align-items:center;margin:8px 0 0;padding:9px 14px;border-radius:10px;background:linear-gradient(135deg,#667eea,#764ba2);color:#fff;font-size:12px;font-weight:800;text-decoration:none;box-shadow:0 4px 14px #667eea55;">✦ Générateur de coupons Luna</a>
+    <a href="/suivi" style="display:inline-flex;align-items:center;margin:8px 0 0 6px;padding:9px 14px;border-radius:10px;background:#eef0ff;color:#515db3;font-size:12px;font-weight:800;text-decoration:none;">Suivi des prédictions</a>
     </div>
     {% if feed_source != '888starz' %}
     <div style="max-width:1100px;margin:0 auto 18px;padding:11px 15px;border-radius:10px;background:#fff4dd;color:#76510d;font-size:13px;">
