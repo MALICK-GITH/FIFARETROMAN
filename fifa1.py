@@ -626,11 +626,17 @@ def api_sync_tracking():
     """Sync current 888Starz results; cron callers may authenticate with a secret."""
     user = get_current_user()
     expected_secret = os.getenv("TRACKING_CRON_SECRET", "").strip()
-    supplied = request.headers.get("Authorization", "")
-    cron_ok = bool(expected_secret and secrets.compare_digest(
-        supplied, f"Bearer {expected_secret}"))
+    authorization = request.headers.get("Authorization", "").strip()
+    bearer_secret = authorization[7:].strip() if authorization[:7].lower() == "bearer " else ""
+    custom_secret = request.headers.get("X-Tracking-Cron-Secret", "").strip()
+    cron_ok = any(
+        candidate and secrets.compare_digest(candidate, expected_secret)
+        for candidate in (bearer_secret, custom_secret)
+    ) if expected_secret else False
     if not cron_ok and (not user or not user.is_active):
-        return jsonify(success=False, error="Connectez-vous pour synchroniser le suivi."), 401
+        if not expected_secret:
+            return jsonify(success=False, error="Le secret du cron n'est pas configuré sur le serveur."), 503
+        return jsonify(success=False, error="Secret du cron absent ou incorrect."), 401
     if not _TRACKING_SYNC_LOCK.acquire(blocking=False):
         return jsonify(success=True, busy=True, analyzed=0, saved=0, settled=0)
     try:
