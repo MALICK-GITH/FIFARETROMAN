@@ -19,7 +19,7 @@ from models import (
 from oracxpred_utils import (
     save_profile_photo, delete_profile_photo, create_persistent_session,
     get_user_from_session_token, create_backup, cleanup_expired_sessions,
-    ensure_user_unique_id, check_and_expire_subscriptions
+    ensure_user_unique_id, check_and_expire_subscriptions, delete_persistent_session
 )
 from prediction_manager import log_action
 
@@ -129,12 +129,14 @@ def admin_logout():
         log_action('admin_logout', f"Déconnexion admin: {user.username}", user_id=user.id, severity='info')
     
     # Supprimer la session persistante si elle existe
-    token = session.get('persistent_token')
+    token = session.get('persistent_token') or request.cookies.get('persistent_session_token')
     if token:
         delete_persistent_session(token)
     
     session.clear()
-    return redirect(url_for('user.user_login'))
+    response = redirect(url_for('user.user_login'))
+    response.delete_cookie('persistent_session_token', path='/')
+    return response
 
 
 @admin_bp.route('/dashboard')

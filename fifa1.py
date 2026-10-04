@@ -57,8 +57,36 @@ import uuid
 app = Flask(__name__)
 app.config["SQLALCHEMY_DATABASE_URI"] = os.getenv("DATABASE_URL", "sqlite:///oracxpred.db")
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
-app.config["SECRET_KEY"] = os.getenv("SECRET_KEY", "dev-secret-key-change-in-production")
-app.config['SECRET_KEY'] = os.getenv('SECRET_KEY') or secrets.token_hex(32)
+
+def get_stable_session_secret():
+    """Use the configured secret, or create a stable local key for Flask sessions."""
+    configured_secret = os.getenv("SECRET_KEY", "").strip()
+    if configured_secret:
+        return configured_secret
+
+    os.makedirs(app.instance_path, exist_ok=True)
+    secret_path = os.path.join(app.instance_path, ".session_secret")
+    try:
+        with open(secret_path, "r", encoding="utf-8") as secret_file:
+            secret = secret_file.read().strip()
+            if secret:
+                return secret
+    except FileNotFoundError:
+        pass
+
+    secret = secrets.token_hex(32)
+    try:
+        with open(secret_path, "x", encoding="utf-8") as secret_file:
+            secret_file.write(secret)
+        return secret
+    except FileExistsError:
+        with open(secret_path, "r", encoding="utf-8") as secret_file:
+            return secret_file.read().strip()
+
+
+app.config["SECRET_KEY"] = get_stable_session_secret()
+app.config['PERMANENT_SESSION_LIFETIME'] = datetime.timedelta(days=30)
+app.config['SESSION_REFRESH_EACH_REQUEST'] = True
 app.config['SESSION_COOKIE_HTTPONLY'] = True
 app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
 app.config['SESSION_COOKIE_SECURE'] = os.getenv('SESSION_COOKIE_SECURE', '').lower() in ('1', 'true', 'yes')
@@ -239,6 +267,25 @@ def get_current_user():
     """Récupère l'utilisateur actuellement connecté"""
     if session.get('user_id'):
         return User.query.get(session.get('user_id'))
+    return None
+
+
+@app.before_request
+def restore_persistent_login():
+    """Restore a valid login cookie on any page after closing/reopening the browser."""
+    if session.get('user_id'):
+        return None
+
+    token = request.cookies.get('persistent_session_token')
+    if not token:
+        return None
+
+    user = get_user_from_session_token(token)
+    if user and user.is_active:
+        session['user_id'] = user.id
+        session['username'] = user.username
+        session['persistent_token'] = token
+        session.permanent = True
     return None
 
 def require_login(f):
@@ -432,8 +479,52 @@ def api_generate_coupon():
         minimum_probability = max(0.0, min(1.0, float(payload.get("risk_threshold", 55)) / 100))
     except (TypeError, ValueError):
         return jsonify(success=False, error="Paramètres de coupon invalides."), 400
+
+    if payload.get("confirm") is True:
+        pending = session.get("pending_coupon")
+        token = str(payload.get("confirmation_token") or "")
+        if (not isinstance(pending, dict) or not token
+                or not secrets.compare_digest(token, str(pending.get("token") or ""))):
+            return jsonify(success=False, error="Cette confirmation a expiré. Relancez l’analyse du coupon."), 400
+        session.pop("pending_coupon", None)
+        confirmed_picks = []
+        for pick in pending.get("picks", []):
+            match_key = str(pick.get("match_id") or "")
+            if not match_key:
+                continue
+            trial_use = FreePredictionAccess.query.filter_by(user_id=user.id, match_id=match_key).first()
+            credit_use = CreditPredictionAccess.query.filter_by(user_id=user.id, match_id=match_key).first()
+            if trial_use or credit_use or user.is_admin:
+                confirmed_picks.append(pick)
+            elif pending.get("access_state") == "trial":
+                if record_free_prediction(user, match_key):
+                    confirmed_picks.append(pick)
+            elif consume_prediction_credit(user, match_key):
+                confirmed_picks.append(pick)
+        if not confirmed_picks:
+            return jsonify(success=False,
+                           error="Aucune prédiction n’a été débitée. Votre solde a peut-être changé; réessayez."), 409
+        total_odds = 1.0
+        for pick in confirmed_picks:
+            if pick.get("fair_odds"):
+                total_odds *= pick["fair_odds"]
+        return jsonify(success=True, picks=confirmed_picks, providers=pending.get("providers", []),
+                       feed=pending.get("feed", {}), analyzed=pending.get("analyzed", 0),
+                       total_odds=round(total_odds, 2), confirmation_required=False,
+                       credits_remaining=prediction_credit_balance(user.id))
+
+    if payload.get("cancel_confirmation") is True:
+        pending = session.get("pending_coupon")
+        token = str(payload.get("confirmation_token") or "")
+        if isinstance(pending, dict) and token and secrets.compare_digest(token, str(pending.get("token") or "")):
+            session.pop("pending_coupon", None)
+        return jsonify(success=True, cancelled=True)
+
     if access_state == "trial":
         match_count = 1
+    elif access_state == "credit":
+        # Ne pas proposer plus de prédictions que le solde disponible.
+        match_count = min(match_count, prediction_credit_balance(user.id))
 
     league_family = str(payload.get("league", "Toutes"))[:40]
     market = str(payload.get("market", "Jouables ≥1.50"))[:60]
@@ -538,25 +629,7 @@ def api_generate_coupon():
                 break
     picks = picks[:match_count]
     had_generated_picks = bool(picks)
-    granted_picks = []
-    for pick in picks:
-        match_key = pick["match_id"]
-        trial_use = FreePredictionAccess.query.filter_by(user_id=user.id, match_id=match_key).first()
-        credit_use = CreditPredictionAccess.query.filter_by(user_id=user.id, match_id=match_key).first()
-        if trial_use or credit_use or user.is_admin:
-            granted_picks.append(pick)
-        elif access_state == "trial":
-            if record_free_prediction(user, match_key):
-                granted_picks.append(pick)
-        elif consume_prediction_credit(user, match_key):
-            granted_picks.append(pick)
-    picks = granted_picks
-    if had_generated_picks and not picks:
-        contact = prediction_contact_details()
-        return jsonify(success=False,
-                       error="Votre solde est épuisé. Contactez l’administrateur : 10 PREDICTIONS pour 750 FCFA ou 20 PREDICTIONS pour 1500 FCFA.",
-                       contact=contact), 403
-    if not picks and access_state == "reuse":
+    if not had_generated_picks and access_state == "reuse":
         contact = prediction_contact_details()
         return jsonify(success=False,
                        error="Aucun nouveau crédit disponible. Contactez l’administrateur : 10 PREDICTIONS pour 750 FCFA ou 20 PREDICTIONS pour 1500 FCFA.",
@@ -566,8 +639,30 @@ def api_generate_coupon():
         if pick.get("fair_odds"):
             total_odds *= pick["fair_odds"]
     providers = [{"name": name, **stats} for name, stats in provider_summary.items()]
+    credits_to_use = (1 if access_state == "trial" else
+                      sum(1 for pick in picks
+                          if not FreePredictionAccess.query.filter_by(
+                              user_id=user.id, match_id=pick["match_id"]).first()
+                          and not CreditPredictionAccess.query.filter_by(
+                              user_id=user.id, match_id=pick["match_id"]).first()))
+    if picks and access_state in ("trial", "credit") and credits_to_use > 0:
+        confirmation_token = secrets.token_urlsafe(32)
+        session["pending_coupon"] = {
+            "token": confirmation_token,
+            "picks": picks,
+            "providers": providers,
+            "feed": feed_metadata,
+            "analyzed": analyzed_count,
+            "access_state": access_state,
+        }
+        return jsonify(success=True, picks=picks, providers=providers, feed=feed_metadata,
+                       analyzed=analyzed_count, total_odds=round(total_odds, 2),
+                       confirmation_required=True, confirmation_token=confirmation_token,
+                       credits_to_use=credits_to_use,
+                       credits_remaining=prediction_credit_balance(user.id))
     return jsonify(success=True, picks=picks, providers=providers, feed=feed_metadata,
                    analyzed=analyzed_count, total_odds=round(total_odds, 2) if picks else None,
+                   confirmation_required=False,
                    message=("" if picks else
                             "Aucun pari ne respecte ces filtres pour les matchs analysés. Essayez un autre marché ou un risque plus élevé."))
 
@@ -1195,7 +1290,7 @@ def traduire_pari_type_groupe(type_pari, groupe, param, team1=None, team2=None, 
     # Fallback avec informations de debug
     return f"Pari G{groupe}-T{type_pari}" + (f"-P{param}" if param is not None else "")
 
-@app.route('/match/<int:match_id>')
+@app.route('/match/<int:match_id>', methods=['GET', 'POST'])
 def match_details(match_id):
     # Les détails du match sont consultables sans abonnement aux prédictions.
     route_match_id = str(match_id)
@@ -1425,33 +1520,77 @@ def match_details(match_id):
                                 "type": {1: "1", 2: "2", 3: "X"}.get(o.get("T")),
                                 "cote": o.get("C")
                             })
-        # Une prédiction d'essai est accordée au premier match analysé du compte.
+        # Une confirmation explicite est requise avant toute nouvelle consommation.
         current_user = get_current_user()
         prediction_access = prediction_access_for(current_user, route_match_id)
-        if prediction_access in ("unlimited", "trial", "same_trial", "same_credit", "credit"):
+        reusable_access = prediction_access in ("unlimited", "same_trial", "same_credit")
+        chargeable_access = prediction_access in ("trial", "credit")
+        confirmation_token = session.get('prediction_confirmation_token')
+        if request.method == 'POST' and chargeable_access:
+            if not confirmation_token or request.form.get('confirmation_token') != confirmation_token:
+                prediction_section_html = (
+                    '<section style="margin:20px 0;padding:18px;border-radius:12px;'
+                    'background:#fff7ed;color:#7c2d12;text-align:center">'
+                    '<h3>Confirmation expirée</h3><p>La prédiction n’a pas été consultée ni débitée. '
+                    '<a href="' + url_for('match_details', match_id=int(route_match_id)) + '">Réessayez</a>.</p></section>'
+                )
+            else:
+                session.pop('prediction_confirmation_token', None)
+                prediction_analysis = analyze_match(match)
+                providers_ok = prediction_analysis.get("providers_ok", 0) > 0
+                rendered_prediction = (render_match_section(prediction_analysis, team1, team2)
+                                       if providers_ok else None)
+                charged = True
+                if providers_ok and prediction_access == "trial":
+                    charged = record_free_prediction(current_user, route_match_id)
+                elif providers_ok and prediction_access == "credit":
+                    charged = consume_prediction_credit(current_user, route_match_id)
+                if not providers_ok:
+                    prediction_section_html = (
+                        '<section style="margin:20px 0;padding:18px;border-radius:12px;'
+                        'background:#fff7ed;color:#7c2d12;text-align:center">'
+                        '<h3>Analyse indisponible</h3><p>Aucun crédit n’a été utilisé. Réessayez.</p>'
+                        '<a href="' + url_for('match_details', match_id=int(route_match_id)) + '">Réessayer</a></section>'
+                    )
+                elif not charged:
+                    prediction_section_html = prediction_contact_html()
+                else:
+                    prediction_section_html = rendered_prediction
+                    if prediction_access == "trial":
+                        prediction_section_html = (
+                            '<div style="margin:12px 0;padding:12px 16px;border-radius:10px;'
+                            'background:#ecfdf5;color:#166534;font-weight:600">'
+                            'Prédiction d’essai utilisée. Pour continuer, choisissez un forfait ci-dessous.'
+                            '</div>' + prediction_contact_html() + prediction_section_html
+                        )
+                    else:
+                        prediction_section_html = (
+                            f'<div style="margin:12px 0;padding:12px 16px;border-radius:10px;'
+                            f'background:#ecfdf5;color:#166534;font-weight:600">'
+                            f'1 prédiction utilisée · solde restant : {prediction_credit_balance(current_user.id)}.'
+                            f'</div>' + prediction_section_html
+                        )
+        elif reusable_access:
             prediction_analysis = analyze_match(match)
             prediction_section_html = render_match_section(prediction_analysis, team1, team2)
-            trial_granted = True
-            if (prediction_access == "trial" and prediction_analysis.get("providers_ok", 0) > 0):
-                trial_granted = record_free_prediction(current_user, route_match_id)
-            if (prediction_access == "credit" and prediction_analysis.get("providers_ok", 0) > 0):
-                trial_granted = consume_prediction_credit(current_user, route_match_id)
-            if not trial_granted:
-                prediction_section_html = prediction_contact_html()
-            elif prediction_access == "trial" and prediction_analysis.get("providers_ok", 0) > 0:
-                prediction_section_html = (
-                    '<div style="margin:12px 0;padding:12px 16px;border-radius:10px;'
-                    'background:#ecfdf5;color:#166534;font-weight:600">'
-                    'Prédiction d’essai utilisée. Pour continuer, choisissez un forfait ci-dessous.'
-                    '</div>' + prediction_contact_html() + prediction_section_html
-                )
-            elif prediction_access == "credit" and prediction_analysis.get("providers_ok", 0) > 0:
-                prediction_section_html = (
-                    f'<div style="margin:12px 0;padding:12px 16px;border-radius:10px;'
-                    f'background:#ecfdf5;color:#166534;font-weight:600">'
-                    f'1 prédiction utilisée · solde restant : {prediction_credit_balance(current_user.id)}.'
-                    f'</div>' + prediction_section_html
-                )
+        elif chargeable_access:
+            confirmation_token = secrets.token_urlsafe(32)
+            session['prediction_confirmation_token'] = confirmation_token
+            price = 'votre prédiction d’essai gratuite' if prediction_access == 'trial' else '1 prédiction de votre solde'
+            balance_note = (f'<p>Solde actuel : <strong>{prediction_credit_balance(current_user.id)} prédiction(s)</strong>.</p>'
+                            if prediction_access == 'credit' else '<p>Votre compte dispose d’une prédiction d’essai.</p>')
+            prediction_section_html = (
+                '<section style="margin:20px 0;padding:22px;border-radius:14px;'
+                'background:#f8fafc;color:#172033;text-align:center;border:1px solid #cbd5e1">'
+                '<h3>🎯 Confirmer la consultation</h3>'
+                f'<p>Afficher cette prédiction utilisera {price}. Aucun débit ne sera fait avant votre confirmation.</p>'
+                + balance_note +
+                f'<form method="post" action="{url_for("match_details", match_id=int(route_match_id))}">'
+                f'<input type="hidden" name="confirmation_token" value="{confirmation_token}">'
+                '<button type="submit" style="padding:12px 20px;border:0;border-radius:9px;'
+                'background:#a3e635;color:#17200f;font-weight:800;cursor:pointer">'
+                'Confirmer et afficher la prédiction</button></form></section>'
+            )
         elif prediction_access == "login":
             prediction_section_html = (
                 '<section style="margin:20px 0;padding:22px;border-radius:12px;'

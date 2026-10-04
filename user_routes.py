@@ -4,7 +4,7 @@
 Gestion des utilisateurs : inscription, connexion, notifications, etc.
 """
 
-from flask import Blueprint, request, render_template_string, session, redirect, url_for, jsonify, send_from_directory
+from flask import Blueprint, current_app, request, render_template_string, session, redirect, url_for, jsonify, send_from_directory
 from datetime import datetime
 import os
 
@@ -14,7 +14,7 @@ from models import (
 )
 from oracxpred_utils import (
     save_profile_photo, delete_profile_photo, create_persistent_session,
-    get_user_from_session_token, ensure_user_unique_id
+    ensure_user_unique_id, delete_persistent_session
 )
 from prediction_manager import log_action
 
@@ -86,19 +86,9 @@ def user_register():
 @user_bp.route('/login', methods=['GET', 'POST'])
 def user_login():
     """Connexion unifiée - Admin et utilisateur utilisent la même page"""
-    # Vérifier si une session persistante existe
-    persistent_token = request.cookies.get('persistent_session_token')
-    if persistent_token and not session.get('user_id'):
-        user = get_user_from_session_token(persistent_token)
-        if user and user.is_active:
-            session['user_id'] = user.id
-            session['username'] = user.username
-            return redirect(url_for('home'))
-
     if request.method == 'POST':
         username = request.form.get('username', '').strip()
         password = request.form.get('password', '').strip()
-        remember_me = request.form.get('remember_me') == 'on'
 
         user = User.query.filter_by(username=username).first()
         if user and user.check_password(password):
@@ -113,16 +103,19 @@ def user_login():
             # Créer la session
             session['user_id'] = user.id
             session['username'] = user.username
+            session.permanent = True
 
-            # Créer une session persistante si "Se souvenir de moi"
-            if remember_me:
-                token = create_persistent_session(
-                    user.id,
-                    ip_address=request.remote_addr,
-                    user_agent=request.headers.get('User-Agent'),
-                    duration_days=30
-                )
-                session['persistent_token'] = token
+            # La session reste liée à l'appareil pendant 30 jours, même après fermeture du navigateur.
+            old_token = request.cookies.get('persistent_session_token')
+            if old_token:
+                delete_persistent_session(old_token)
+            token = create_persistent_session(
+                user.id,
+                ip_address=request.remote_addr,
+                user_agent=request.headers.get('User-Agent'),
+                duration_days=30
+            )
+            session['persistent_token'] = token
 
             user.last_login_at = datetime.utcnow()
             ensure_user_unique_id(user)
@@ -131,7 +124,16 @@ def user_login():
             log_action('user_login', f"Connexion: {username} (Admin: {user.is_admin})", user_id=user.id, severity='info')
 
             # Toute connexion rejoint le même espace; les menus admin dépendent du rôle.
-            return redirect(url_for('home'))
+            response = redirect(url_for('home'))
+            response.set_cookie(
+                'persistent_session_token', token,
+                max_age=30 * 24 * 60 * 60,
+                httponly=True,
+                secure=current_app.config.get('SESSION_COOKIE_SECURE', False),
+                samesite='Lax',
+                path='/'
+            )
+            return response
 
         template = get_template('login')
         if not template:
@@ -154,13 +156,14 @@ def user_logout():
         log_action('user_logout', f"Déconnexion utilisateur: {user.username}", user_id=user.id, severity='info')
     
     # Supprimer la session persistante
-    token = session.get('persistent_token')
+    token = session.get('persistent_token') or request.cookies.get('persistent_session_token')
     if token:
-        from oracxpred_utils import delete_persistent_session
         delete_persistent_session(token)
     
     session.clear()
-    return redirect(url_for('home'))
+    response = redirect(url_for('home'))
+    response.delete_cookie('persistent_session_token', path='/')
+    return response
 
 
 @user_bp.route('/notifications')
