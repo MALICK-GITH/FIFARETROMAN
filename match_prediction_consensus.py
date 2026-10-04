@@ -1,6 +1,7 @@
 """Server-side aggregation for the match prediction providers."""
 
 from concurrent.futures import ThreadPoolExecutor
+import copy
 import html
 import json
 import os
@@ -8,6 +9,7 @@ import re
 import threading
 import time
 import unicodedata
+from datetime import datetime, timezone
 
 import requests
 from dotenv import load_dotenv
@@ -274,7 +276,9 @@ def analyze_match(match):
     with _CACHE_LOCK:
         cached = _CACHE.get(cache_key)
         if cached and now - cached[0] < _CACHE_TTL_SECONDS:
-            return cached[1]
+            result = copy.deepcopy(cached[1])
+            result["cache_hit"] = True
+            return result
     teams = {"home": match.get("O1", ""), "away": match.get("O2", ""),
              "league": match.get("L") or match.get("LE") or ""}
     provider_results = {}
@@ -378,11 +382,43 @@ def analyze_match(match):
             provider_picks.get(provider["name"], []),
             key=lambda item: item["probability"], reverse=True,
         )[:4]
+    kickoff = match.get("S")
+    match_context = {
+        "match_id": str(match.get("I", "")),
+        "home": str(match.get("O1") or ""),
+        "away": str(match.get("O2") or ""),
+        "league": str(match.get("L") or match.get("LE") or ""),
+        "kickoff_timestamp": kickoff,
+        "score": None,
+        "odds_1x2": {"home_1": None, "draw_N": None, "away_2": None},
+    }
+    score_data = match.get("SC") if isinstance(match.get("SC"), dict) else {}
+    full_score = score_data.get("FS") if isinstance(score_data.get("FS"), dict) else {}
+    if full_score:
+        match_context["score"] = {
+            "home": full_score.get("S1", full_score.get("1")),
+            "away": full_score.get("S2", full_score.get("2")),
+        }
+    odds_items = []
+    for odd in match.get("E") or []:
+        if isinstance(odd, dict) and odd.get("G") == 1:
+            odds_items.append(odd)
+    if not odds_items:
+        for group in match.get("AE") or []:
+            if isinstance(group, dict) and group.get("G") == 1:
+                odds_items.extend(item for item in (group.get("ME") or []) if isinstance(item, dict))
+    for odd in odds_items:
+        key = {1: "home_1", 2: "draw_N", 3: "away_2"}.get(odd.get("T"))
+        if key and odd.get("C") is not None:
+            match_context["odds_1x2"][key] = odd.get("C")
     result = {"providers": provider_views, "recommendations": recommendations,
               "market_probabilities": market_probabilities,
               "expected_goals": expected_goals, "providers_ok": sum(p["ok"] for p in provider_views),
               "providers_total": len(provider_views), "minimum_odds": MIN_FAIR_ODDS,
-              "has_consensus": any(item["provider_count"] >= 2 for item in recommendations)}
+              "has_consensus": any(item["provider_count"] >= 2 for item in recommendations),
+              "cache_hit": False,
+              "provenance": {"calculated_at": datetime.now(timezone.utc).isoformat(),
+                             "source": "888Starz", "input": match_context}}
     with _CACHE_LOCK:
         _CACHE[cache_key] = (now, result)
         for key, value in list(_CACHE.items()):

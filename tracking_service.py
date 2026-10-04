@@ -302,16 +302,26 @@ def save_coupon(user_id, picks, market="Automatique"):
     return coupon
 
 
-def tracking_data(status="all", league="all", limit=500):
-    query = TrackedPrediction.query
+def tracking_data(status="all", league="all", limit=500, user_id=None):
+    # Le suivi partagé expose les sélections automatiques; les coupons sont privés.
+    scoped_query = TrackedPrediction.query
+    if user_id is not None:
+        scoped_query = scoped_query.filter(or_(
+            TrackedPrediction.source == "auto",
+            TrackedPrediction.coupon.has(TrackingCoupon.user_id == user_id),
+        ))
+    query = scoped_query
     if status in ("pending", "won", "lost", "void"):
         query = query.filter_by(status=status)
     if league and league != "all":
         query = query.filter_by(league=league)
     rows = query.order_by(TrackedPrediction.created_at.desc()).limit(max(1, min(int(limit), 1000))).all()
-    all_rows = TrackedPrediction.query.all()
+    all_rows = scoped_query.all()
     counts = {key: sum(1 for row in all_rows if row.status == key) for key in ("won", "lost", "pending", "void")}
     decided = counts["won"] + counts["lost"]
+    resolved_rows = [row for row in all_rows if row.status in ("won", "lost")]
+    brier_score = (sum((row.probability - (1.0 if row.status == "won" else 0.0)) ** 2
+                       for row in resolved_rows) / len(resolved_rows)) if resolved_rows else None
     odds = [row.book_odds or row.fair_odds for row in all_rows if row.book_odds or row.fair_odds]
     leagues = sorted({row.league for row in all_rows if row.league})
     result_by_id = {row.match_id: row for row in TrackingMatchResult.query.all()}
@@ -323,6 +333,8 @@ def tracking_data(status="all", league="all", limit=500):
             "league": row.league, "kickoff": row.kickoff.isoformat() if row.kickoff else None,
             "market": row.market, "market_key": row.market_key, "selection": row.selection,
             "probability": row.probability, "fair_odds": row.fair_odds, "book_odds": row.book_odds,
+            "prediction_created_at": row.created_at.isoformat() if row.created_at else None,
+            "source": row.source, "engine": row.engine,
             "status": row.status, "home_score": row.home_score, "away_score": row.away_score,
             "settled_at": row.settled_at.isoformat() if row.settled_at else None,
             "coupon_code": row.coupon.code if row.coupon_id and row.coupon else None,
@@ -353,4 +365,5 @@ def tracking_data(status="all", league="all", limit=500):
     return {"rows": output, "leagues": leagues, "by_league": by_league,
             "stats": {"total": len(all_rows), **counts,
                       "win_rate": counts["won"] / decided if decided else 0,
+                      "brier_score": brier_score,
                       "avg_odds": sum(odds) / len(odds) if odds else 0}}

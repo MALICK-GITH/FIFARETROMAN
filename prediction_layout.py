@@ -103,6 +103,26 @@ def render_match_section(analysis, home, away):
     providers = analysis.get("providers") or []
     recommendations = analysis.get("recommendations") or []
     markets = analysis.get("market_probabilities") or recommendations
+    provenance = analysis.get("provenance") or {}
+    feed = provenance.get("feed") or {}
+    source_name = feed.get("source") or provenance.get("source") or "Source non précisée"
+    feed_time = feed.get("updated_at") or "heure indisponible"
+    analysis_time = provenance.get("calculated_at") or "heure indisponible"
+    source_age = " · cache" if feed.get("stale") else " · flux courant"
+    context = provenance.get("input") or {}
+    odds = context.get("odds_1x2") or {}
+    odds_summary = " · ".join(
+        f"{label} {odds.get(key)}" for key, label in
+        (("home_1", "1"), ("draw_N", "N"), ("away_2", "2")) if odds.get(key) is not None
+    ) or "cotes 1X2 indisponibles"
+    provenance_html = (
+        "<aside class='pl-provenance' aria-label='Origine et date de l’analyse'>"
+        f"<div><b>DONNÉES DU MATCH</b><span>{safe(str(source_name))}{safe(source_age)} · mise à jour {safe(str(feed_time))}</span>"
+        f"<small>{safe(str(context.get('league') or 'Compétition inconnue'))} · {safe(str(context.get('home') or home))} vs {safe(str(context.get('away') or away))} · {safe(odds_summary)}</small></div>"
+        f"<div><b>ESTIMATION DES MODÈLES</b><span>Calculée {safe(str(analysis_time))}{' · résultat en cache' if analysis.get('cache_hit') else ''}</span>"
+        f"<small>{analysis.get('providers_ok', 0)}/{analysis.get('providers_total', 0)} moteurs actifs. Les probabilités affichées sont leurs estimations agrégées.</small></div>"
+        "</aside>"
+    )
     labels = {
         "home": home, "1": home, "away": away, "2": away, "draw": "Nul", "x": "Nul",
         "even": "Pair", "odd": "Impair", "yes": "Oui", "no": "Non", "over": "Plus", "under": "Moins",
@@ -235,16 +255,18 @@ def render_match_section(analysis, home, away):
         .match-prediction-layout{{margin:20px 0;padding:18px;color:#edf4ff;border:1px solid rgba(144,190,213,.2);border-radius:18px;background:linear-gradient(145deg,#101b2d,#17283b 62%,#102b31);box-shadow:0 16px 40px #0b162533}}
         .pl-head{{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:14px}}.pl-head small{{color:#6ee7c0;font-size:9px;font-weight:850;letter-spacing:.12em;text-transform:uppercase}}.pl-head h3{{margin:5px 0;color:#fff;font-size:20px}}.pl-head p{{margin:0;color:#a9bdd0;font-size:11px}}.pl-count{{flex:none;padding:7px 9px;border:1px solid #6ee7c055;border-radius:30px;color:#8ff0cd;font-size:10px;font-weight:800}}
         .pl-section{{margin-top:12px;padding:13px;border:1px solid #d2e6f411;border-radius:13px;background:#07101b77;min-width:0}}.pl-section>header{{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:9px}}.pl-section h4{{margin:0;color:#fff;font-size:13px}}.pl-section>header small{{color:#94aabc;font-size:9px}}
+        .pl-provenance{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:12px 0;padding:11px;border:1px solid #ffffff18;border-radius:12px;background:#ffffff08}}.pl-provenance>div{{display:grid;gap:4px;min-width:0}}.pl-provenance b{{color:#82e8c2;font-size:9px;letter-spacing:.08em}}.pl-provenance span{{color:#e5edf4;font-size:10px;overflow-wrap:anywhere}}.pl-provenance small{{color:#9eb1c1;font-size:9px;line-height:1.4;overflow-wrap:anywhere}}
         .pl-model-grid{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}}.pl-model{{min-width:0;padding:10px;border:1px solid #d2e6f411;border-radius:11px;background:#ffffff09}}.pl-model>header{{display:flex;align-items:center;gap:6px}}.pl-model>header i{{width:7px;height:7px;flex:none;border-radius:50%;background:#42dfa9;box-shadow:0 0 8px #42dfa9}}.pl-model.bad>header i{{background:#f5a65c;box-shadow:none}}.pl-model>header b{{min-width:0;color:#f4f7fb;font-size:11px;overflow-wrap:anywhere}}.pl-model>header span{{margin-left:auto;color:#6ee7c0;font-size:8px;font-weight:850}}.pl-model.bad>header span{{color:#ffbe83}}.pl-meta{{display:block;margin:5px 0 7px;color:#91a9bc;font-size:9px;overflow-wrap:anywhere}}.pl-model-picks{{display:grid;gap:4px}}.pl-model-pick{{display:flex;justify-content:space-between;gap:6px;padding:5px 6px;border-radius:7px;background:#0003}}.pl-model-pick span,.pl-model-pick b{{font-size:9px;overflow-wrap:anywhere}}.pl-model-pick span{{color:#b8c9d8}}.pl-model-pick b{{color:#fff;text-align:right}}.pl-model-picks>small{{color:#9eb1c1;font-size:9px}}
         .pl-consensus{{display:grid;gap:4px;margin-top:11px;padding:13px;border:1px solid #6ee7c055;border-radius:12px;background:linear-gradient(110deg,#1c806933,#0d1a29bb)}}.pl-consensus small{{color:#79edc6;font-size:9px;font-weight:900;letter-spacing:.11em}}.pl-consensus>b{{color:#fff;font-size:19px}}.pl-consensus>span{{color:#afc3d2;font-size:10px}}.pl-consensus>em{{color:#f1cf80;font-size:10px;font-style:normal}}.pl-consensus.empty>b{{font-size:13px}}
         .pl-team-scores{{padding:11px;border-radius:10px;background:#ffffff09}}.pl-team-scores>small{{color:#9db6c9;font-size:9px;font-weight:800;letter-spacing:.08em}}.pl-team-scores>div{{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:8px;margin-top:9px}}.pl-team-scores span{{display:flex;align-items:center;gap:7px;color:#e5edf4;font-size:10px;overflow-wrap:anywhere}}.pl-team-scores span:last-child{{justify-content:flex-end}}.pl-team-scores b{{color:#70e9c4;font-size:21px}}.pl-team-scores i{{color:#8198aa;font-style:normal}}
         .pl-radar-wrap{{width:min(100%,440px);margin:0 auto}}.pl-radar{{display:block;width:100%;height:auto;overflow:visible}}.pl-radar-grid{{fill:none;stroke:#ffffff20;stroke-width:1}}.pl-radar-spoke{{stroke:#ffffff1c;stroke-width:1}}.pl-radar-label{{fill:#c4d1dc;font:9px Arial,sans-serif}}.pl-radar-home{{fill:#ef535033;stroke:#ef5350;stroke-width:2.5}}.pl-radar-away{{fill:#4c9aff33;stroke:#4c9aff;stroke-width:2.5}}.pl-radar-legend{{display:flex;justify-content:center;gap:16px;flex-wrap:wrap;color:#e2eaf1;font-size:10px}}.pl-radar-legend span{{display:inline-flex;align-items:center;gap:6px;max-width:45%;overflow-wrap:anywhere}}.pl-radar-legend i{{width:9px;height:9px;flex:none;border-radius:50%}}.pl-radar-legend i.home{{background:#ef5350}}.pl-radar-legend i.away{{background:#4c9aff}}
         .pl-probabilities{{display:grid;gap:10px}}.pl-prob>div{{display:flex;justify-content:space-between;margin-bottom:4px}}.pl-prob span,.pl-prob b{{font-size:10px}}.pl-prob span{{color:#dce7ef}}.pl-prob b{{color:#fff}}.pl-prob>i{{display:block;height:6px;overflow:hidden;border-radius:8px;background:#ffffff1a}}.pl-prob u{{display:block;height:100%;border-radius:8px;background:linear-gradient(90deg,#37c995,#80ebbd)}}
         .pl-market-grid{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}}.pl-market-grid>.pl-section{{margin-top:12px}}.pl-picks{{display:grid;gap:5px}}.pl-pick{{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px;border-radius:8px;background:#ffffff09}}.pl-pick>div{{display:grid;gap:3px;min-width:0}}.pl-pick b{{color:#eaf1f7;font-size:9px;overflow-wrap:anywhere}}.pl-pick small{{color:#91a8ba;font-size:8px}}.pl-pick>strong{{color:#75e8c4;font-size:10px;text-align:right;white-space:nowrap}}.pl-pick>strong small{{display:block;margin-top:2px;color:#f0cf83;font-weight:600}}.pl-empty{{padding:10px;color:#9eb1c1;font-size:10px}}.pl-notes{{color:#b9c9d6;font-size:10px;line-height:1.5}}.pl-notes p{{margin:5px 0}}.pl-foot{{margin-top:11px;color:#91a5b7;font-size:9px;line-height:1.5}}
-        @media(max-width:640px){{.match-prediction-layout{{margin:13px 0;padding:11px;border-radius:15px}}.pl-head h3{{font-size:17px}}.pl-head p{{font-size:9px}}.pl-count{{font-size:8px;padding:6px 7px}}.pl-model-grid,.pl-market-grid{{grid-template-columns:1fr}}.pl-section,.pl-market-grid>.pl-section{{margin-top:9px;padding:11px}}}}
+        @media(max-width:640px){{.match-prediction-layout{{margin:13px 0;padding:11px;border-radius:15px}}.pl-head h3{{font-size:17px}}.pl-head p{{font-size:9px}}.pl-count{{font-size:8px;padding:6px 7px}}.pl-model-grid,.pl-market-grid,.pl-provenance{{grid-template-columns:1fr}}.pl-section,.pl-market-grid>.pl-section{{margin-top:9px;padding:11px}}}}
       </style>
       <header class="pl-head"><div><small>Conseil de prédiction · moteurs</small><h3>Prédictions du match</h3><p>Comparaison des analyses reçues.</p></div>
         <span class="pl-count">{analysis.get('providers_ok', 0)}/{analysis.get('providers_total', 0)} actifs</span></header>
+      {provenance_html}
       {section('Prédictions par modèle', '<div class="pl-model-grid">' + ''.join(provider_html(p) for p in providers) + '</div>')}
       {section('Parlons des équipes', teams_html)}
       {section('Force des équipes · style PES', radar_html, 'Rouge : domicile · Bleu : extérieur')}

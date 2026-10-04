@@ -102,6 +102,8 @@ app.config['SESSION_COOKIE_SECURE'] = os.getenv('SESSION_COOKIE_SECURE', '').low
 APPLE_INSPIRED_UI_CSS = """
 :root{--ui-accent:#5b64d8;--ui-radius:16px;--ui-line:rgba(125,139,166,.2)}
 *{-webkit-tap-highlight-color:transparent}
+*,*::before,*::after{box-sizing:border-box}
+html,body{max-width:100%;overflow-x:clip}
 body{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI",sans-serif;letter-spacing:-.008em;text-rendering:optimizeLegibility;-webkit-font-smoothing:antialiased}
 h1,h2,h3,h4{letter-spacing:-.028em;line-height:1.2}
 button,input,select,textarea{font:inherit}
@@ -116,6 +118,7 @@ th,td{border-color:var(--ui-line)}
 .admin-section,.panel,.card,.form-card,.profile-card,.user-profile-section{border-radius:var(--ui-radius)}
 .admin-section,.panel,.card,.form-card{box-shadow:0 10px 32px rgba(25,35,60,.07)}
 img{max-width:100%}
+iframe,video,canvas,svg{max-width:100%}
 body[data-ui-screen="admin"]{background:#f4f6fa!important;color:#20283a!important}
 body[data-ui-screen="admin"] .header{background:#fff!important;color:#20283a!important;border:1px solid #e7eaf1;box-shadow:0 8px 28px rgba(25,35,60,.06)}
 body[data-ui-screen="admin"] .header h1{background:none!important;background-image:none!important;color:#20283a!important;-webkit-text-fill-color:#20283a!important}
@@ -129,7 +132,16 @@ body[data-ui-screen="admin"] table th{background:#f5f6fa!important;color:#657086
 body[data-ui-screen="admin"] table td{background:#fff!important;color:#354058!important;border-color:#edf0f5!important}
 body[data-ui-screen="admin"] table tr:hover td{background:#f8f9fd!important}
 body[data-ui-screen="admin"] input,body[data-ui-screen="admin"] select,body[data-ui-screen="admin"] textarea{background:#fff;color:#303b52;border-color:#dfe4ed}
-@media(max-width:640px){body[data-ui-screen="admin"] table{font-size:13px}}
+@media(max-width:760px){
+ body{font-size:15px}
+ button,[role=button],input[type=submit],input[type=button]{min-height:42px}
+ body[data-ui-screen="admin"] main{width:100%;max-width:100%;padding-left:12px!important;padding-right:12px!important}
+ body[data-ui-screen="admin"] table{font-size:13px}
+ body[data-ui-screen="admin"] .table-container,body[data-ui-screen="admin"] .table-wrap{max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}
+ body[data-ui-screen="site"] .detail-shell{width:100%;max-width:100%;padding-left:12px;padding-right:12px}
+ body[data-ui-screen="site"] .detail-shell .stats-table,body[data-ui-screen="site"] .detail-shell .alt-table,body[data-ui-screen="site"] .detail-shell .pred-table{display:block;width:100%;max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}
+ body[data-ui-screen="site"] .detail-shell th,body[data-ui-screen="site"] .detail-shell td{white-space:normal;overflow-wrap:anywhere}
+}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
 """
 
@@ -623,7 +635,8 @@ def api_tracking_data():
         return jsonify(success=True, **tracking_data(
             status=request.args.get("status", "all"),
             league=request.args.get("league", "all"),
-            limit=request.args.get("limit", 500)))
+            limit=request.args.get("limit", 500),
+            user_id=session.get("user_id")))
     except (TypeError, ValueError):
         return jsonify(success=False, error="Filtres de suivi invalides."), 400
 
@@ -952,6 +965,7 @@ def api_generate_coupon():
             if len(picks) >= match_count:
                 break
     picks = picks[:match_count]
+    feed_metadata["analysis_calculated_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
     total_odds = 1.0
     for pick in picks:
         if pick.get("fair_odds"):
@@ -1874,6 +1888,10 @@ def match_details(match_id):
             else:
                 session.pop('prediction_confirmation_token', None)
                 prediction_analysis = analyze_match(match)
+                prediction_analysis.setdefault("provenance", {})["feed"] = {
+                    "source": feed_source, "stale": bool(feed_is_stale),
+                    "updated_at": feed_updated_at.isoformat() if feed_updated_at else None,
+                }
                 consensus_available = prediction_analysis.get("has_consensus", False)
                 rendered_prediction = render_match_section(prediction_analysis, team1, team2)
                 charged = True
@@ -1910,6 +1928,10 @@ def match_details(match_id):
                         )
         elif reusable_access:
             prediction_analysis = analyze_match(match)
+            prediction_analysis.setdefault("provenance", {})["feed"] = {
+                "source": feed_source, "stale": bool(feed_is_stale),
+                "updated_at": feed_updated_at.isoformat() if feed_updated_at else None,
+            }
             prediction_section_html = render_match_section(prediction_analysis, team1, team2)
         elif chargeable_access:
             confirmation_token = secrets.token_urlsafe(32)

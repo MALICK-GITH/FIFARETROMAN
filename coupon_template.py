@@ -113,7 +113,7 @@ COUPON_TEMPLATE = r'''<!doctype html>
   }
   function appendCouponDiagnostics(result,data){
     if(data.providers&&data.providers.length){const status=makeNode('div','provider-status');status.textContent='ÉTAT DES MOTEURS · '+data.providers.map(p=>p.name+' '+p.ok+'/'+(p.ok+p.failed)).join(' · ');result.append(status)}
-    if(data.feed){const source=makeNode('div','feed-status');source.append(document.createTextNode('FLUX MATCHS · '));source.append(makeNode('strong','',data.feed.source||'indisponible'));source.append(document.createTextNode(data.feed.stale?' · cache de secours':' · flux courant'));result.append(source)}
+    if(data.feed){const source=makeNode('div','feed-status');source.append(document.createTextNode('FLUX MATCHS · '));source.append(makeNode('strong','',data.feed.source||'indisponible'));source.append(document.createTextNode(data.feed.stale?' · cache de secours':' · flux courant'));if(data.feed.updated_at)source.append(document.createTextNode(' · flux mis à jour '+new Date(data.feed.updated_at).toLocaleString('fr-FR')));if(data.feed.analysis_calculated_at)source.append(document.createTextNode(' · analyse '+new Date(data.feed.analysis_calculated_at).toLocaleTimeString('fr-FR')));result.append(source)}
   }
   function showCoupon(data){
     const result=$('#generated-result');result.replaceChildren();result.classList.add('show');
