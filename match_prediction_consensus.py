@@ -4,8 +4,10 @@ from concurrent.futures import ThreadPoolExecutor
 import html
 import json
 import os
+import re
 import threading
 import time
+import unicodedata
 
 import requests
 from dotenv import load_dotenv
@@ -13,7 +15,8 @@ from dotenv import load_dotenv
 load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 
 
-FURY_URL = "https://fury-insight-api.lovable.app/api/public/v1/predict"
+PATTERNO_URL = "https://pattern-match-finder.lovable.app/api/public/v1/predict"
+SCORE_LEAGUE_URL = "https://score-league-api.lovable.app/api/public/predict"
 GURU_URL = "https://ai-fifa-guru.lovable.app/api/public/predict"
 PARITY_URL = "https://fifa-ai-trainer.lovable.app/api/public/predict"
 MIN_FAIR_ODDS = 1.50
@@ -37,6 +40,23 @@ def _post_json(url, payload, headers=None):
     if not isinstance(data, dict):
         raise RuntimeError("Réponse JSON invalide")
     return data
+
+
+def _get_json(url, params):
+    response = requests.get(url, params=params, timeout=TIMEOUT_SECONDS)
+    try:
+        data = response.json()
+    except ValueError:
+        data = {}
+    if not response.ok or not isinstance(data, dict):
+        raise RuntimeError(f"HTTP {response.status_code} · réponse JSON invalide")
+    return data
+
+
+def _team_slug(team):
+    normalized = unicodedata.normalize("NFKD", str(team or ""))
+    ascii_name = "".join(char for char in normalized if not unicodedata.combining(char))
+    return re.sub(r"[^a-z0-9]+", "-", ascii_name.lower()).strip("-")
 
 
 def _market_key(family, line=None):
@@ -81,27 +101,40 @@ def _add_market(markets, provider, family, selection, probability, line=None, co
     }
 
 
-def _consume_fury(data, markets):
+def _consume_patterno(data, markets):
     prediction = data.get("prediction") or {}
-    for item in data.get("marketMetrics") or []:
-        if not isinstance(item, dict):
-            continue
-        _add_market(markets, "Fury X1", item.get("family"), item.get("selection"),
-                    item.get("probability"), item.get("line"), item.get("confidence"))
-    exact_scores = (prediction.get("exactScore") or {}).get("scores") or []
-    for item in exact_scores:
+    if not prediction:
+        raise RuntimeError("Aucune prédiction Patterno reçue")
+    confidence = prediction.get("confidence")
+    confidence = float(confidence) / 100 if confidence is not None else None
+    for key, selection in (("homeWin", "home"), ("draw", "draw"), ("awayWin", "away")):
+        probability = prediction.get(key)
+        if probability is not None:
+            probability = float(probability) / 100
+        _add_market(markets, "Patterno", "1X2", selection, probability, confidence=confidence)
+    for line in (1.5, 2.5, 3.5, 4.5):
+        probability = prediction.get(f"over{str(line).replace('.', '')}")
+        if probability is not None:
+            probability = float(probability) / 100
+            _add_market(markets, "Patterno", "Total de buts", "over", probability, line)
+            _add_market(markets, "Patterno", "Total de buts", "under", 1 - probability, line)
+    btts = prediction.get("btts")
+    if btts is not None:
+        btts = float(btts) / 100
+        _add_market(markets, "Patterno", "BTTS", "yes", btts)
+        _add_market(markets, "Patterno", "BTTS", "no", 1 - btts)
+    for item in prediction.get("scores") or []:
         if isinstance(item, dict):
-            _add_market(markets, "Fury X1", "Score exact", item.get("score"),
-                        item.get("probability"), confidence=item.get("confidence"))
-    expected = prediction.get("expectedGoals") or {}
-    quality = data.get("dataQuality") or {}
-    model = data.get("model") or {}
+            probability = item.get("prob")
+            if probability is not None:
+                probability = float(probability) / 100
+            _add_market(markets, "Patterno", "Score exact", item.get("score"), probability)
     return {
-        "expected": expected,
-        "level": model.get("level") or quality.get("model"),
-        "samples": model.get("trainingSamples") or quality.get("historicalSamples"),
-        "quality": quality.get("level"),
-        "explanation": data.get("explanation") or "",
+        "expected": {"home": prediction.get("lambdaHome"), "away": prediction.get("lambdaAway")},
+        "level": "Poisson · données Patterno",
+        "samples": prediction.get("sample"),
+        "quality": f"Confiance {prediction.get('confidence')}%" if confidence is not None else None,
+        "explanation": "",
     }
 
 
@@ -111,40 +144,83 @@ def _consume_guru(data, markets):
         raise RuntimeError("Aucun match reconnu par FIFA Guru")
     prediction = predictions[0]
     model = prediction.get("model") or {}
+    recommendation = prediction.get("recommendation") or {}
+    confidence = recommendation.get("confidenceScore")
     markets_data = prediction.get("markets") or {}
     winner = markets_data.get("matchWinner") or {}
     for selection in ("home", "draw", "away"):
-        _add_market(markets, "FIFA Guru", "1X2", selection, winner.get(selection))
+        _add_market(markets, "FIFA Guru", "1X2", selection, winner.get(selection), confidence=confidence)
     for selection, probability in (markets_data.get("doubleChance") or {}).items():
-        _add_market(markets, "FIFA Guru", "Double chance", selection, probability)
+        _add_market(markets, "FIFA Guru", "Double chance", selection, probability, confidence=confidence)
     btts = markets_data.get("bothTeamsToScore") or {}
     for selection in ("yes", "no"):
-        _add_market(markets, "FIFA Guru", "BTTS", selection, btts.get(selection))
+        _add_market(markets, "FIFA Guru", "BTTS", selection, btts.get(selection), confidence=confidence)
     for group in ("totals",):
         for item in markets_data.get(group) or []:
             if isinstance(item, dict):
                 for selection in ("over", "under"):
-                    _add_market(markets, "FIFA Guru", group, selection, item.get(selection), item.get("line"))
+                    _add_market(markets, "FIFA Guru", group, selection, item.get(selection), item.get("line"), confidence)
+    parity = markets_data.get("parity") or prediction.get("parity") or {}
+    for selection in ("even", "odd"):
+        _add_market(markets, "FIFA Guru", "Pair / impair", selection,
+                    parity.get(selection), confidence=confidence)
     for item in markets_data.get("correctScore") or []:
         if isinstance(item, dict):
-            _add_market(markets, "FIFA Guru", "Score exact", item.get("score"), item.get("probability"))
+            _add_market(markets, "FIFA Guru", "Score exact", item.get("score"), item.get("probability"), confidence=confidence)
     for side, values in (markets_data.get("teamTotals") or {}).items():
         for item in values or []:
             if isinstance(item, dict):
                 for selection in ("over", "under"):
-                    _add_market(markets, f"Total {side}", selection, selection,
-                                item.get(selection), item.get("line"))
+                    _add_market(markets, "FIFA Guru", f"Total {side}", selection,
+                                item.get(selection), item.get("line"), confidence)
     for item in markets_data.get("handicaps") or []:
         if isinstance(item, dict):
             for selection in ("home", "away"):
-                _add_market(markets, "Handicap", selection, item.get(selection), item.get("line"))
+                _add_market(markets, "FIFA Guru", "Handicap", selection,
+                            item.get(selection), item.get("line"), confidence)
     expected = prediction.get("expectedGoals") or {}
     return {
         "expected": expected,
         "level": model.get("level") or prediction.get("league"),
         "samples": model.get("matches") or (prediction.get("teams", {}).get("home", {}).get("samples")),
-        "quality": (prediction.get("recommendation") or {}).get("confidence"),
+        "quality": recommendation.get("confidence"),
         "explanation": prediction.get("explanation") or "",
+    }
+
+
+def _consume_score_league(data, markets):
+    if not isinstance(data.get("winner"), dict) or not isinstance(data.get("totalGoals"), dict):
+        raise RuntimeError("Réponse Score League incomplète")
+    winner = data.get("winner") or {}
+    for selection in ("home", "draw", "away"):
+        _add_market(markets, "Score League IA", "1X2", selection, winner.get(selection))
+    double_chance = data.get("doubleChance") or {}
+    for selection, field in (("1X", "homeOrDraw"), ("12", "homeOrAway"), ("X2", "drawOrAway")):
+        _add_market(markets, "Score League IA", "Double chance", selection, double_chance.get(field))
+    for item in (data.get("totalGoals") or {}).get("overUnder") or []:
+        if isinstance(item, dict):
+            for selection in ("over", "under"):
+                _add_market(markets, "Score League IA", "Total de buts", selection,
+                            item.get(selection), item.get("line"))
+    parity = data.get("parity") or {}
+    for selection in ("even", "odd"):
+        _add_market(markets, "Score League IA", "Pair / impair", selection, parity.get(selection))
+    btts = data.get("btts") or {}
+    for selection in ("yes", "no"):
+        _add_market(markets, "Score League IA", "BTTS", selection, btts.get(selection))
+    exact = data.get("exactScore") or {}
+    scores = exact.get("top") or ([exact.get("best")] if exact.get("best") else [])
+    for item in scores:
+        if isinstance(item, dict):
+            _add_market(markets, "Score League IA", "Score exact", item.get("score"), item.get("probability"))
+    info = data.get("modelInfo") or {}
+    known = data.get("knownTeams") or {}
+    return {
+        "expected": data.get("expectedGoals") or {},
+        "level": data.get("leagueModelUsed") or "modèle global",
+        "samples": info.get("leagueMatches") or info.get("trainMatches"),
+        "quality": "Équipes reconnues" if known.get("home") and known.get("away") else "Équipe(s) non reconnue(s)",
+        "explanation": "",
     }
 
 
@@ -196,28 +272,25 @@ def analyze_match(match):
     provider_results = {}
     jobs = {}
 
-    fury_key = os.getenv("FURY_X1_API_KEY", "").strip()
-    if fury_key:
-        fury_match = dict(match)
-        fury_match["L"] = teams["league"]
-        jobs["Fury X1"] = lambda: _post_json(
-            FURY_URL,
-            {"source": "oracxpred", "match": fury_match},
-            {"x-api-key": fury_key, "Content-Type": "application/json"},
-        )
-    else:
-        provider_results["Fury X1"] = {"ok": False, "reason": "Clé FURY_X1_API_KEY absente"}
-
+    jobs["Patterno"] = lambda: _get_json(
+        PATTERNO_URL,
+        {"home": _team_slug(teams["home"]), "away": _team_slug(teams["away"])},
+    )
+    jobs["Score League IA"] = lambda: _post_json(
+        SCORE_LEAGUE_URL,
+        {"league": teams["league"], "home": teams["home"], "away": teams["away"],
+         "lines": [1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9.5]},
+    )
     jobs["FIFA Guru"] = lambda: _post_json(
         GURU_URL,
-        {"league": teams["league"], "home": teams["home"], "away": teams["away"], "explain": True},
+        {"league": teams["league"], "home": teams["home"], "away": teams["away"]},
     )
     jobs["ParityAI"] = lambda: _post_json(
         PARITY_URL,
         {"league": teams["league"], "home": teams["home"], "away": teams["away"]},
     )
 
-    with ThreadPoolExecutor(max_workers=3) as executor:
+    with ThreadPoolExecutor(max_workers=4) as executor:
         futures = {executor.submit(call): name for name, call in jobs.items()}
         for future, name in ((future, name) for future, name in futures.items()):
             try:
@@ -226,10 +299,11 @@ def analyze_match(match):
                 provider_results[name] = {"ok": False, "reason": str(exc)[:180]}
 
     markets = {}
-    consumers = {"Fury X1": _consume_fury, "FIFA Guru": _consume_guru, "ParityAI": _consume_parity}
+    consumers = {"Patterno": _consume_patterno, "Score League IA": _consume_score_league,
+                 "FIFA Guru": _consume_guru, "ParityAI": _consume_parity}
     provider_views = []
     expected_goals = []
-    for name in ("Fury X1", "FIFA Guru", "ParityAI"):
+    for name in ("Patterno", "Score League IA", "FIFA Guru", "ParityAI"):
         item = provider_results.get(name, {"ok": False, "reason": "Fournisseur indisponible"})
         view = {"name": name, "ok": item["ok"], "reason": item.get("reason", "")}
         if item["ok"]:
@@ -265,6 +339,8 @@ def analyze_match(match):
         probability, selection, votes = max(averaged, key=lambda value: value[0])
         fair_odds = 1 / probability if probability > 0 else None
         agreement = sum(1 for vote, _ in provider_votes.values() if vote == selection)
+        confidences = [entry["confidence"] for entry in votes.values()
+                       if entry.get("confidence") is not None]
         recommendations.append({
             "family": family,
             "line": line,
@@ -273,13 +349,14 @@ def analyze_match(match):
             "fair_odds": fair_odds,
             "provider_count": agreement,
             "provider_total": len(provider_votes),
-            "confidence": sum((v.get("confidence") or 0) for v in votes.values()) / len(votes),
+            "confidence": sum(confidences) / len(confidences) if confidences else None,
         })
     recommendations.sort(key=lambda item: (item["provider_count"], item["probability"]), reverse=True)
     recommendations = [item for item in recommendations if item["fair_odds"] >= MIN_FAIR_ODDS]
     result = {"providers": provider_views, "recommendations": recommendations,
               "expected_goals": expected_goals, "providers_ok": sum(p["ok"] for p in provider_views),
-              "providers_total": len(provider_views), "minimum_odds": MIN_FAIR_ODDS}
+              "providers_total": len(provider_views), "minimum_odds": MIN_FAIR_ODDS,
+              "has_consensus": any(item["provider_count"] >= 2 for item in recommendations)}
     with _CACHE_LOCK:
         _CACHE[cache_key] = (now, result)
         for key, value in list(_CACHE.items()):
@@ -298,7 +375,8 @@ def render_match_section(analysis, home, away):
                    "odd": "Impair", "yes": "Oui", "no": "Non"}
         return aliases.get(key, str(selection))
 
-    recommendations = analysis.get("recommendations") or []
+    recommendations = [item for item in (analysis.get("recommendations") or [])
+                        if item.get("provider_count", 0) >= 2]
     top_pick = recommendations[0] if recommendations else None
     if top_pick and top_pick.get("provider_count", 0) >= 2:
         market_name = top_pick["family"] + (f" · {top_pick['line']}" if top_pick.get("line") else "")
@@ -349,6 +427,37 @@ def render_match_section(analysis, home, away):
                       f"<i>Buts attendus · moyenne modèles</i>"
                       f"<span><b>{away_avg:.2f}</b> {safe(away)}</span></div>")
 
+    def market_card(title, candidates, line_aware=False):
+        if not candidates:
+            return (f"<div class='mp-market'><div class='mp-market-label'>{safe(title)}</div>"
+                    "<div class='mp-market-pick'>Pas de signal</div>"
+                    "<div class='mp-market-meta'>Marché non couvert par les réponses IA</div></div>")
+        if title == "Total de buts" and goal_pairs:
+            target_line = sum(h + a for h, a in goal_pairs) / len(goal_pairs)
+            chosen = max(candidates, key=lambda item: (
+                item.get("provider_count", 0) >= 2,
+                item.get("provider_count", 0),
+                -abs(float(item.get("line") or 0) - target_line),
+            ))
+        else:
+            chosen = max(candidates, key=lambda item: (item.get("provider_count", 0), item.get("probability", 0)))
+        label = selection_label(chosen.get("selection", ""))
+        if line_aware and chosen.get("line"):
+            label += f" · {chosen['line']} buts"
+        fair_odds = f"{chosen['fair_odds']:.2f}" if chosen.get("fair_odds") is not None else "—"
+        agreement = f"{chosen.get('provider_count', 0)}/{chosen.get('provider_total', 0)} IA d’accord"
+        status = "Consensus IA · au moins deux moteurs d’accord"
+        pending = f"<div class='mp-market-pending'>{safe(status)}</div>"
+        return (f"<div class='mp-market'><div class='mp-market-label'>{safe(title)}</div>"
+                f"<div class='mp-market-pick'>{safe(label)}</div>"
+                f"<div class='mp-market-meta'><span>{chosen['probability'] * 100:.1f}% · {safe(agreement)}</span>"
+                f"<span>Cote juste <b>{fair_odds}</b></span></div>{pending}</div>")
+
+    market_cards = [market_card("Victoire · 1X2", [p for p in recommendations if p["family"] == "1X2"])]
+    market_cards.append(market_card("Total de buts", [p for p in recommendations if p["family"] == "Total de buts"], line_aware=True))
+    market_cards.append(market_card("Total pair / impair", [p for p in recommendations if p["family"] == "Pair / impair"]))
+    market_summary_html = "<div class='mp-markets'>" + "".join(market_cards) + "</div>"
+
     rows = []
     for pick in recommendations:
         label = pick["family"] + (f" · {pick['line']}" if pick.get("line") else "")
@@ -380,7 +489,7 @@ def render_match_section(analysis, home, away):
         .mp-sub {{ color:#a9bdd0; font-size:13px; }}
         .mp-count {{ white-space:nowrap; border:1px solid rgba(110,231,192,.38); color:#8ff0cd; border-radius:999px;
           padding:8px 12px; font-size:12px; font-weight:700; }}
-        .mp-providers {{ display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin:20px 0 16px; }}
+    .mp-providers {{ display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; margin:20px 0 16px; }}
         .mp-provider {{ display:grid; grid-template-columns:12px 1fr auto; gap:4px 8px; align-items:center;
           padding:12px; border-radius:12px; background:rgba(255,255,255,.055); border:1px solid rgba(210,230,244,.09); }}
         .mp-provider small {{ grid-column:2/4; color:#9cb2c6; overflow-wrap:anywhere; }}
@@ -405,6 +514,14 @@ def render_match_section(analysis, home, away):
         .mp-no-verdict {{ display:grid; gap:5px; margin:18px 0 22px; padding:16px 18px; border-radius:13px;
           border:1px solid rgba(210,230,244,.15); background:rgba(255,255,255,.04); }}
         .mp-no-verdict b {{ color:#fff; }} .mp-no-verdict span {{ color:#a9bdd0; font-size:12px; }}
+        .mp-markets {{ display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin:18px 0 20px; }}
+        .mp-market {{ min-width:0; padding:15px; border:1px solid rgba(210,230,244,.12); border-radius:14px;
+          background:rgba(255,255,255,.045); }}
+        .mp-market-label {{ color:#9db6c9; font-size:10px; font-weight:850; letter-spacing:.1em; text-transform:uppercase; }}
+        .mp-market-pick {{ margin:8px 0 5px; color:#fff; font-size:19px; font-weight:850; overflow-wrap:anywhere; }}
+        .mp-market-meta {{ display:flex; justify-content:space-between; gap:8px; color:#9bb1c4; font-size:10px; }}
+        .mp-market-meta b {{ color:#f3ca78; }}
+        .mp-market-pending {{ margin-top:7px; color:#ffcd91; font-size:10px; }}
         .mp-section-label {{ display:flex; justify-content:space-between; align-items:baseline; margin:20px 0 10px; }}
         .mp-section-label strong {{ color:#fff; font-size:15px; }} .mp-section-label span {{ color:#94aabc; font-size:11px; }}
         .mp-table-wrap {{ overflow-x:auto; border-radius:12px; border:1px solid rgba(210,230,244,.1); }}
@@ -419,15 +536,17 @@ def render_match_section(analysis, home, away):
           background:rgba(255,255,255,.045); color:#bccddd; font-size:12px; line-height:1.55; }}
         .mp-explanation strong {{ display:block; color:#83ebc9; margin-bottom:6px; }}
         .mp-foot {{ display:flex; justify-content:space-between; gap:12px; color:#8fa5b8; font-size:10px; margin-top:12px; }}
+        @media(max-width:800px) {{ .mp-providers {{ grid-template-columns:repeat(2,minmax(0,1fr)); }} }}
         @media(max-width:650px) {{ .match-prediction {{ padding:17px; }} .mp-head h3 {{ font-size:20px; }}
-          .mp-providers {{ grid-template-columns:1fr; }} .mp-goals {{ gap:8px; flex-wrap:wrap; }} .mp-foot {{ flex-direction:column; }}
+          .mp-providers,.mp-markets {{ grid-template-columns:1fr; }} .mp-goals {{ gap:8px; flex-wrap:wrap; }} .mp-foot {{ flex-direction:column; }}
           .mp-verdict {{ align-items:flex-start; flex-direction:column; padding:17px; }} .mp-verdict-main {{ font-size:23px; }} }}
       </style>
       <div class="mp-head"><div><div class="mp-kicker">Analyse multi-modèles · serveur</div>
-        <h3>Consensus prédictif</h3><div class="mp-sub">Fury X1, FIFA Guru et ParityAI confrontent leurs marchés.</div></div>
+        <h3>Consensus prédictif IA</h3><div class="mp-sub">Patterno, Score League, FIFA Guru et ParityAI confrontent leurs marchés.</div></div>
         <div class="mp-count">{analysis['providers_ok']} / {analysis['providers_total']} moteurs</div></div>
       <div class="mp-providers">{''.join(provider_cards)}</div>
       {goals_html}
+      {market_summary_html}
       {consensus_html}
       <div class="mp-section-label"><strong>Sélections par marché</strong>
         <span>Cote juste minimale : {analysis['minimum_odds']:.2f}</span></div>

@@ -276,17 +276,22 @@ USER_PROFILE_TEMPLATE = """<!doctype html>
 <html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mon profil - ORACXPRED</title>
 <style>
-body{font-family:system-ui,sans-serif;background:#f3f4f6;color:#172033;margin:0;padding:2rem}
-main{max-width:760px;margin:auto;background:#fff;padding:2rem;border-radius:16px;box-shadow:0 8px 30px #17203312}
-h1{margin-top:0}.muted{color:#657086}.row{padding:1rem 0;border-top:1px solid #e5e7eb}
-a{color:#315eea}
+*{box-sizing:border-box}body{font-family:Inter,system-ui,-apple-system,Segoe UI,sans-serif;background:#f3f5fa;color:#20283a;margin:0;padding:clamp(14px,4vw,38px)}
+main{max-width:920px;margin:auto}.topnav{display:flex;justify-content:space-between;align-items:center;gap:12px;margin:0 0 18px;color:#667188;font-size:13px}.topnav a{color:#5363c7;text-decoration:none;font-weight:700}
+.profile-card,.panel{background:#fff;border:1px solid #e5e8f1;border-radius:18px;overflow:hidden;box-shadow:0 8px 28px #1f29410d}.cover{height:155px;background:linear-gradient(120deg,#667eea,#7165c7 52%,#8755a5);position:relative;overflow:hidden}.cover:after,.cover:before{content:'';position:absolute;border:1px solid #ffffff30;border-radius:50%}.cover:before{width:240px;height:240px;right:9%;top:-150px}.cover:after{width:150px;height:150px;right:4%;top:65px}
+.identity{display:flex;align-items:flex-end;gap:18px;padding:0 28px 20px}.avatar-wrap{flex:none;margin-top:-52px;position:relative}.avatar,.avatar-placeholder{width:104px;height:104px;border-radius:50%;border:5px solid #fff;object-fit:cover;background:#eef0fa;box-shadow:0 4px 18px #19233c22}.avatar-placeholder{display:grid;place-items:center;font-size:40px;color:#667188}.identity-copy{min-width:0;flex:1;padding:12px 0 4px}.identity h1{margin:0 0 6px;font-size:clamp(22px,4vw,30px);line-height:1.15}.subline{color:#748096;font-size:14px;overflow-wrap:anywhere}.role{display:inline-block;margin-left:7px;padding:5px 9px;border-radius:30px;background:#f0edff;color:#6654b3;font-size:11px;font-weight:800;vertical-align:2px}.member{margin-top:6px;color:#929bad;font-size:12px}.actions{display:flex;gap:9px;flex-wrap:wrap;padding-bottom:5px}.btn{display:inline-flex;align-items:center;justify-content:center;min-height:40px;padding:0 15px;border:1px solid #e0e3ff;border-radius:10px;background:#eef0ff;color:#4d58ab;text-decoration:none;font-size:13px;font-weight:750}.btn.secondary{background:#fff;color:#667188;border-color:#e5e8f1}
+.panel{margin-top:16px;padding:22px}.panel h2{margin:0 0 16px;font-size:17px}.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:11px}.stat{padding:15px;border:1px solid #edf0f5;border-radius:13px;background:#fafbfe;min-width:0}.stat strong{display:block;color:#5363c7;font-size:23px;line-height:1.2}.stat span{display:block;margin-top:7px;color:#768197;font-size:12px;line-height:1.35}.trial{display:inline-flex;padding:5px 9px;border-radius:20px;background:{{ '#fff1f0' if trial_used else '#eaf8ef' }};color:{{ '#b34b49' if trial_used else '#2d8651' }};font-size:12px;font-weight:750}
+@media(max-width:680px){.cover{height:122px}.identity{padding:0 17px 16px;gap:12px;flex-wrap:wrap}.avatar-wrap{margin-top:-42px}.avatar,.avatar-placeholder{width:82px;height:82px}.identity-copy{flex:1 1 calc(100% - 100px);padding-top:9px}.actions{width:100%;padding:5px 0 0}.actions .btn{flex:1}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.panel{padding:17px}.topnav{font-size:12px}}
 </style></head><body><main>
-<h1>Mon profil</h1>
-<div class="row"><strong>Nom d'utilisateur</strong><div>{{ user.username }}</div></div>
-<div class="row"><strong>E-mail</strong><div>{{ user.email or 'Non renseigné' }}</div></div>
-<div class="row"><strong>Prédiction d’essai</strong><div>{{ 'Utilisée' if trial_used else 'Disponible' }}</div></div>
-<div class="row"><strong>Prédictions restantes</strong><div>{{ prediction_credits }}</div></div>
-<div class="row"><strong>Prédictions déjà utilisées</strong><div>{{ predictions_used }}</div></div>
-<div class="row"><strong>Prédictions consultées aujourd’hui</strong><div>{{ predictions_viewed_today }}</div></div>
-<p class="muted"><a href="/subscription">Voir les forfaits de prédictions</a> · <a href="{{ url_for('home') }}">Retour aux matchs</a> · <a href="{{ url_for('user.user_logout') }}">Se déconnecter</a></p>
-</main></body></html>"""
+<nav class="topnav"><a href="{{ url_for('home') }}">← ORACXPRED</a><span>Mon espace personnel</span></nav>
+<section class="profile-card" aria-label="Profil utilisateur"><div class="cover"></div><div class="identity">
+<div class="avatar-wrap">{% if user.profile_photo %}<img class="avatar" src="{{ user.profile_photo }}" alt="Photo de profil de {{ user.username }}">{% else %}<div class="avatar-placeholder" aria-hidden="true">👤</div>{% endif %}</div>
+<div class="identity-copy"><h1>{{ user.username }}{% if user.is_admin %}<span class="role">♛ Administrateur</span>{% endif %}</h1><div class="subline">{{ user.email or 'Adresse e-mail non renseignée' }}</div><div class="member">Membre depuis {{ user.created_at.strftime('%d/%m/%Y') if user.created_at else 'récemment' }}</div></div>
+<div class="actions"><a class="btn" href="/subscription">＋ Obtenir des prédictions</a><a class="btn secondary" href="{{ url_for('user.user_logout') }}">Se déconnecter</a></div>
+</div></section>
+<section class="panel"><h2>Mon activité prédictions</h2><div style="margin:0 0 13px"><span class="trial">Essai {{ 'déjà utilisé' if trial_used else 'disponible' }}</span></div><div class="stats">
+<div class="stat"><strong>{{ prediction_credits }}</strong><span>Prédictions restantes</span></div>
+<div class="stat"><strong>{{ predictions_used }}</strong><span>Prédictions utilisées</span></div>
+<div class="stat"><strong>{{ predictions_viewed_today }}</strong><span>Consultées aujourd’hui</span></div>
+<div class="stat"><strong>{{ 'Admin' if user.is_admin else 'Membre' }}</strong><span>Type de compte</span></div>
+</div></section></main></body></html>"""

@@ -90,6 +90,65 @@ app.config['SESSION_REFRESH_EACH_REQUEST'] = True
 app.config['SESSION_COOKIE_HTTPONLY'] = True
 app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
 app.config['SESSION_COOKIE_SECURE'] = os.getenv('SESSION_COOKIE_SECURE', '').lower() in ('1', 'true', 'yes')
+
+# Couche visuelle partagée : mêmes détails typographiques et interactions sur toutes les pages HTML.
+APPLE_INSPIRED_UI_CSS = """
+:root{--ui-accent:#5b64d8;--ui-radius:16px;--ui-line:rgba(125,139,166,.2)}
+*{-webkit-tap-highlight-color:transparent}
+body{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI",sans-serif;letter-spacing:-.008em;text-rendering:optimizeLegibility;-webkit-font-smoothing:antialiased}
+h1,h2,h3,h4{letter-spacing:-.028em;line-height:1.2}
+button,input,select,textarea{font:inherit}
+input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]),select,textarea{border-radius:11px;transition:border-color .18s ease,box-shadow .18s ease}
+input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-visible,a:focus-visible{outline:3px solid rgba(91,100,216,.28);outline-offset:2px}
+button{border-radius:11px;transition:filter .18s ease,transform .18s ease,box-shadow .18s ease}
+button:not(:disabled):hover{filter:brightness(1.045)}
+button:disabled{cursor:not-allowed}
+a{ text-underline-offset:3px; transition:color .18s ease,opacity .18s ease }
+table{border-collapse:separate;border-spacing:0;border-radius:14px;overflow:hidden}
+th,td{border-color:var(--ui-line)}
+.admin-section,.panel,.card,.form-card,.profile-card,.user-profile-section{border-radius:var(--ui-radius)}
+.admin-section,.panel,.card,.form-card{box-shadow:0 10px 32px rgba(25,35,60,.07)}
+img{max-width:100%}
+body[data-ui-screen="admin"]{background:#f4f6fa!important;color:#20283a!important}
+body[data-ui-screen="admin"] .header{background:#fff!important;color:#20283a!important;border:1px solid #e7eaf1;box-shadow:0 8px 28px rgba(25,35,60,.06)}
+body[data-ui-screen="admin"] .header h1{background:none!important;background-image:none!important;color:#20283a!important;-webkit-text-fill-color:#20283a!important}
+body[data-ui-screen="admin"] .header p{color:#778197!important}
+body[data-ui-screen="admin"] .top-links a,body[data-ui-screen="admin"] .nav-bar a{color:#5965c9}
+body[data-ui-screen="admin"] .stats-bar,body[data-ui-screen="admin"] .stats-grid .stat-card,body[data-ui-screen="admin"] .table-container,body[data-ui-screen="admin"] .filters,body[data-ui-screen="admin"] .nav-bar,body[data-ui-screen="admin"] .matches-table,body[data-ui-screen="admin"] .logs-section{background:#fff!important;color:#303b52!important;border:1px solid #e8ebf2!important;border-radius:16px;box-shadow:0 8px 24px rgba(25,35,60,.045)}
+body[data-ui-screen="admin"] .stats-bar .stat-card{background:#fafbfe!important;color:#303b52!important;border:1px solid #edf0f5!important;border-radius:14px}
+body[data-ui-screen="admin"] .stat-label,body[data-ui-screen="admin"] .stat-number,body[data-ui-screen="admin"] .stat-value{color:#5363c7!important;-webkit-text-fill-color:#5363c7!important}
+body[data-ui-screen="admin"] table{background:#fff!important;color:#354058!important}
+body[data-ui-screen="admin"] table th{background:#f5f6fa!important;color:#657086!important;border-color:#e8ebf2!important}
+body[data-ui-screen="admin"] table td{background:#fff!important;color:#354058!important;border-color:#edf0f5!important}
+body[data-ui-screen="admin"] table tr:hover td{background:#f8f9fd!important}
+body[data-ui-screen="admin"] input,body[data-ui-screen="admin"] select,body[data-ui-screen="admin"] textarea{background:#fff;color:#303b52;border-color:#dfe4ed}
+@media(max-width:640px){body[data-ui-screen="admin"] table{font-size:13px}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
+"""
+
+
+@app.after_request
+def apply_shared_apple_inspired_design(response):
+    """Apply shared typographic, spacing and focus refinements to every HTML screen."""
+    if response.mimetype != 'text/html':
+        return response
+    try:
+        html = response.get_data(as_text=True)
+        screen = ('admin' if request.path.startswith('/admin') else
+                  'auth' if request.path in ('/login', '/register') else
+                  'coupon' if request.path.startswith('/coupon') else 'site')
+        html = re.sub(r'<body\b([^>]*)>',
+                      lambda match: '<body' + match.group(1) + f' data-ui-screen="{screen}">',
+                      html, count=1, flags=re.IGNORECASE)
+        if re.search(r'</head\s*>', html, flags=re.IGNORECASE):
+            style_tag = f'<style id="shared-app-design">{APPLE_INSPIRED_UI_CSS}</style>'
+            html = re.sub(r'</head\s*>', style_tag + '</head>', html, count=1, flags=re.IGNORECASE)
+            response.set_data(html)
+    except (RuntimeError, UnicodeDecodeError):
+        # Leave unusual or streamed responses untouched.
+        pass
+    return response
+
 from site_audit import register_site_audit
 register_site_audit(app)
 db.init_app(app)
@@ -592,7 +651,8 @@ def api_generate_coupon():
                     summary = provider_summary.setdefault(provider["name"], {"ok": 0, "failed": 0})
                     summary["ok" if provider.get("ok") else "failed"] += 1
                 eligible = [item for item in analysis.get("recommendations", [])
-                            if item.get("probability", 0) >= minimum_probability
+                            if item.get("provider_count", 0) >= 2
+                            and item.get("probability", 0) >= minimum_probability
                             and coupon_market_matches(item, market, auto_type)]
                 if not eligible:
                     continue
@@ -1537,20 +1597,21 @@ def match_details(match_id):
             else:
                 session.pop('prediction_confirmation_token', None)
                 prediction_analysis = analyze_match(match)
-                providers_ok = prediction_analysis.get("providers_ok", 0) > 0
-                rendered_prediction = (render_match_section(prediction_analysis, team1, team2)
-                                       if providers_ok else None)
+                consensus_available = prediction_analysis.get("has_consensus", False)
+                rendered_prediction = render_match_section(prediction_analysis, team1, team2)
                 charged = True
-                if providers_ok and prediction_access == "trial":
+                if consensus_available and prediction_access == "trial":
                     charged = record_free_prediction(current_user, route_match_id)
-                elif providers_ok and prediction_access == "credit":
+                elif consensus_available and prediction_access == "credit":
                     charged = consume_prediction_credit(current_user, route_match_id)
-                if not providers_ok:
+                if not consensus_available:
                     prediction_section_html = (
                         '<section style="margin:20px 0;padding:18px;border-radius:12px;'
                         'background:#fff7ed;color:#7c2d12;text-align:center">'
-                        '<h3>Analyse indisponible</h3><p>Aucun crédit n’a été utilisé. Réessayez.</p>'
-                        '<a href="' + url_for('match_details', match_id=int(route_match_id)) + '">Réessayer</a></section>'
+                        '<h3>Consensus IA indisponible</h3><p>Les moteurs ne sont pas encore d’accord. '
+                        'Aucun crédit n’a été utilisé.</p>'
+                        '<a href="' + url_for('match_details', match_id=int(route_match_id)) + '">Réessayer plus tard</a></section>'
+                        + rendered_prediction
                     )
                 elif not charged:
                     prediction_section_html = prediction_contact_html()
@@ -2411,10 +2472,7 @@ def match_details(match_id):
                 <div class="chart-tabs">
                     <button class="tab-btn active" onclick="showChart('stats')">📊 Statistiques</button>
                     <button class="tab-btn" onclick="showChart('odds')">💰 Évolution Cotes</button>
-                    <button class="tab-btn" onclick="showChart('predictions')">🎯 Prédictions</button>
                     <button class="tab-btn" onclick="showChart('comparison')">⚖️ Comparaison</button>
-                    <button class="tab-btn" onclick="showChart('aiPredictions')">🤖 IA Prédictive</button>
-                    <button class="tab-btn" onclick="showChart('scenarios')">🎲 Scénarios</button>
                 </div>
 
                 <!-- Conteneurs des graphiques -->
@@ -2426,91 +2484,10 @@ def match_details(match_id):
                     <canvas id="oddsChart" height="300"></canvas>
                 </div>
 
-                <div id="predictionsChart-container" class="chart-container">
-                    <canvas id="predictionsChart" height="300"></canvas>
-                </div>
-
                 <div id="comparisonChart-container" class="chart-container">
                     <canvas id="comparisonChart" height="300"></canvas>
                 </div>
-
-                <div id="aiPredictionsChart-container" class="chart-container">
-                    <div class="chart-title">🤖 Système de Prédiction IA Multi-Algorithmes</div>
-                    <canvas id="aiPredictionsChart" height="300"></canvas>
-                    <div class="prediction-summary" id="predictionSummary"></div>
-                </div>
-
-                <div id="scenariosChart-container" class="chart-container">
-                    <div class="chart-title">🎲 Simulation de Scénarios de Match</div>
-                    <canvas id="scenariosChart" height="300"></canvas>
-                    <div class="scenario-controls">
-                        <button onclick="runSimulation()" class="sim-btn">🔄 Nouvelle Simulation</button>
-                        <button onclick="showProbabilities()" class="sim-btn">📊 Probabilités</button>
-                    </div>
-                </div>
-
-                <h3>📊 Cotes et marchés disponibles</h3>
-
-                <!-- Onglets pour les catégories de prédictions -->
-                <div class="prediction-tabs">
-                    <button class="pred-tab-btn active" onclick="showPredictionCategory('pair-impair')">🔢 Pair/Impair</button>
-                    <button class="pred-tab-btn" onclick="showPredictionCategory('corners')">⚽ Corners</button>
-                    <button class="pred-tab-btn" onclick="showPredictionCategory('mi-temps')">⏰ Mi-temps</button>
-                    <button class="pred-tab-btn" onclick="showPredictionCategory('handicaps')">⚖️ Handicaps</button>
-                    <button class="pred-tab-btn" onclick="showPredictionCategory('totaux')">📊 Totaux</button>
-                    <button class="pred-tab-btn" onclick="showPredictionCategory('autres')">📋 Autres</button>
-                </div>
-
-                <!-- Conteneurs des prédictions par catégorie -->
-                <div id="pair-impair-container" class="prediction-container active">
-                    <h4>🔢 Prédictions Pair/Impair</h4>
-                    <table class="pred-table">
-                        <tr><th>Type</th><th>Valeur</th><th>Cote</th><th>Prédiction IA</th><th>Probabilité</th></tr>
-                        <tbody id="pair-impair-content"></tbody>
-                    </table>
-                </div>
-
-                <div id="corners-container" class="prediction-container">
-                    <h4>⚽ Prédictions Corners</h4>
-                    <table class="pred-table">
-                        <tr><th>Type</th><th>Valeur</th><th>Cote</th><th>Prédiction IA</th><th>Probabilité</th></tr>
-                        <tbody id="corners-content"></tbody>
-                    </table>
-                </div>
-
-                <div id="mi-temps-container" class="prediction-container">
-                    <h4>⏰ Prédictions Mi-temps</h4>
-                    <table class="pred-table">
-                        <tr><th>Type</th><th>Valeur</th><th>Cote</th><th>Prédiction IA</th><th>Probabilité</th></tr>
-                        <tbody id="mi-temps-content"></tbody>
-                    </table>
-                </div>
-
-                <div id="handicaps-container" class="prediction-container">
-                    <h4>⚖️ Prédictions Handicaps</h4>
-                    <table class="pred-table">
-                        <tr><th>Type</th><th>Valeur</th><th>Cote</th><th>Prédiction IA</th><th>Probabilité</th></tr>
-                        <tbody id="handicaps-content"></tbody>
-                    </table>
-                </div>
-
-                <div id="totaux-container" class="prediction-container">
-                    <h4>📊 Prédictions Totaux (Over/Under)</h4>
-                    <table class="pred-table">
-                        <tr><th>Type</th><th>Valeur</th><th>Cote</th><th>Prédiction IA</th><th>Probabilité</th></tr>
-                        <tbody id="totaux-content"></tbody>
-                    </table>
-                </div>
-
-                <div id="autres-container" class="prediction-container">
-                    <h4>📋 Autres Prédictions</h4>
-                    <table class="pred-table">
-                        <tr><th>Type</th><th>Valeur</th><th>Cote</th><th>Prédiction IA</th><th>Probabilité</th></tr>
-                        <tbody id="autres-content"></tbody>
-                    </table>
-                </div>
-
-                <h3>📊 Tableau des Paris Alternatifs (Filtré)</h3>
+                <h3>📊 Cotes réelles du bookmaker</h3>
                 <table class="alt-table">
                     <tr><th>Type de pari</th><th>Valeur</th><th>Cote</th></tr>
                     {''.join(f'<tr><td>{p["nom"]}</td><td>{p["valeur"]}</td><td>{p["cote"]}</td></tr>' for p in paris_alternatifs_filtres)}
@@ -3281,9 +3258,6 @@ def match_details(match_id):
                 // Initialiser le premier graphique et les prédictions
                 document.addEventListener('DOMContentLoaded', function() {{
                     createChart('stats');
-                    organizePredictions();
-                    updateUnifiedPreview();
-                    updateAlternativePreview();
                     startAutoRefreshDetails();
                 }});
 
@@ -4854,19 +4828,38 @@ TEMPLATE = """<!DOCTYPE html>
             text-transform: uppercase;
         }
         
-        /* Section Profil Utilisateur */
+        /* Profil présenté comme une vraie carte sociale (couverture, avatar, identité, actions). */
         .user-profile-section {
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-            border-radius: 20px;
-            padding: 30px;
-            margin-bottom: 30px;
-            box-shadow: 0 10px 40px rgba(102, 126, 234, 0.3);
-            color: white;
-            display: flex;
-            align-items: center;
-            gap: 25px;
-            animation: slideInDown 0.6s ease-out;
+            position: relative;
+            display: block;
+            overflow: hidden;
+            max-width: 1100px;
+            margin: 0 auto 26px;
+            padding: 0;
+            color: #20283a;
+            background: #fff;
+            border: 1px solid #e5e8f1;
+            border-radius: 18px;
+            box-shadow: 0 8px 28px rgba(31, 41, 65, .09);
+            animation: slideInDown .45s ease-out;
         }
+        .profile-cover {
+            position: relative;
+            height: 118px;
+            overflow: hidden;
+            background: linear-gradient(120deg, #667eea 0%, #7165c7 50%, #8755a5 100%);
+        }
+        .profile-cover::before, .profile-cover::after {
+            position: absolute;
+            content: '';
+            border: 1px solid rgba(255,255,255,.18);
+            border-radius: 50%;
+        }
+        .profile-cover::before { width: 190px; height: 190px; right: 10%; top: -120px; }
+        .profile-cover::after { width: 120px; height: 120px; right: 5%; top: 42px; }
+        .profile-content { padding: 0 24px 20px; }
+        .profile-identity-row { display:flex; align-items:flex-end; gap:16px; min-height:76px; }
+        .profile-avatar-wrap { flex:none; margin-top:-48px; position:relative; z-index:1; }
         @keyframes slideInDown {
             from {
                 opacity: 0;
@@ -4878,64 +4871,94 @@ TEMPLATE = """<!DOCTYPE html>
             }
         }
         .user-avatar {
-            width: 100px;
-            height: 100px;
+            width: 92px;
+            height: 92px;
             border-radius: 50%;
-            border: 4px solid rgba(255,255,255,0.3);
+            border: 4px solid #fff;
             object-fit: cover;
-            box-shadow: 0 8px 20px rgba(0,0,0,0.2);
-            transition: transform 0.3s;
-        }
-        .user-avatar:hover {
-            transform: scale(1.1);
+            box-shadow: 0 4px 16px rgba(25,35,60,.2);
+            background:#eef0fa;
         }
         .user-info {
             flex: 1;
+            min-width:0;
+            padding: 10px 0 4px;
         }
         .user-name {
-            font-size: 28px;
-            font-weight: 700;
-            margin-bottom: 8px;
-            text-shadow: 0 2px 10px rgba(0,0,0,0.2);
+            color:#20283a;
+            font-size: 23px;
+            font-weight: 800;
+            line-height:1.2;
+            margin-bottom: 5px;
         }
         .user-details {
-            font-size: 16px;
-            opacity: 0.95;
-            margin-top: 5px;
+            color:#657086;
+            font-size: 13px;
+            overflow-wrap:anywhere;
+            margin-top: 4px;
         }
         .user-actions {
             display: flex;
-            gap: 12px;
+            gap: 8px;
             flex-wrap: wrap;
+            align-items:center;
+            margin-left:auto;
+            padding-bottom:7px;
         }
         .user-btn {
-            padding: 12px 24px;
-            background: rgba(255,255,255,0.2);
-            backdrop-filter: blur(10px);
-            color: white;
+            display:inline-flex;
+            align-items:center;
+            justify-content:center;
+            padding: 10px 16px;
+            background: #eef0ff;
+            color: #4d58ab;
             text-decoration: none;
-            border-radius: 12px;
-            font-weight: 600;
-            font-size: 15px;
-            transition: all 0.3s;
-            border: 2px solid rgba(255,255,255,0.3);
+            border-radius: 10px;
+            font-weight: 700;
+            font-size: 13px;
+            transition: background .2s, transform .2s;
+            border: 1px solid #e0e3ff;
         }
         .user-btn:hover {
-            background: rgba(255,255,255,0.3);
-            transform: translateY(-2px);
-            box-shadow: 0 6px 20px rgba(0,0,0,0.2);
+            background: #e3e6ff;
+            transform: translateY(-1px);
+        }
+        .user-btn.logout { background:#fff; color:#657086; border-color:#e5e8f1; }
+        .profile-facts { display:flex; flex-wrap:wrap; gap:8px 18px; padding:10px 0 0 108px; border-top:1px solid #edf0f5; }
+        .profile-fact { color:#738096; font-size:12px; }
+        .profile-fact strong { color:#48536a; font-weight:650; }
+        .profile-role { display:inline-flex; align-items:center; gap:5px; margin-left:7px; padding:4px 8px; border-radius:20px; background:#f0edff; color:#6654b3; font-size:10px; font-weight:800; vertical-align:middle; }
+        .profile-guest { display:flex; align-items:center; justify-content:space-between; gap:16px; padding:23px 26px; }
+        .profile-guest .user-name { margin:0; }
+        .profile-guest .user-info { padding:0; }
+        .profile-guest .user-actions { padding:0; }
+        @media (max-width:560px) {
+            .profile-cover { height:96px; }
+            .profile-content { padding:0 15px 15px; }
+            .profile-identity-row { align-items:center; flex-wrap:wrap; gap:8px 12px; padding-bottom:8px; }
+            .profile-avatar-wrap { margin-top:-38px; }
+            .user-avatar,.default-avatar { width:74px; height:74px; font-size:30px; }
+            .user-info { padding:8px 0 0; }
+            .user-name { font-size:20px; }
+            .profile-identity-row .user-info { flex:1 1 calc(100% - 90px); }
+            .user-actions { width:100%; margin:0; padding:3px 0 8px; }
+            .user-actions .user-btn { flex:1; }
+            .profile-facts { padding:10px 0 0; gap:7px 14px; }
+            .profile-guest { align-items:flex-start; flex-direction:column; padding:19px; }
+            .profile-guest .user-actions { width:100%; }
         }
         .default-avatar {
-            width: 100px;
-            height: 100px;
+            width: 92px;
+            height: 92px;
             border-radius: 50%;
-            background: rgba(255,255,255,0.2);
+            background: #eef0fa;
+            color:#657086;
             display: flex;
             align-items: center;
             justify-content: center;
-            font-size: 40px;
-            border: 4px solid rgba(255,255,255,0.3);
-            box-shadow: 0 8px 20px rgba(0,0,0,0.2);
+            font-size: 36px;
+            border: 4px solid #fff;
+            box-shadow: 0 4px 16px rgba(25,35,60,.2);
         }
         
         /* Section Admin */
@@ -5004,22 +5027,6 @@ TEMPLATE = """<!DOCTYPE html>
                 font-size: 22px;
                 letter-spacing: 5px;
             }
-            .user-profile-section {
-                flex-direction: column;
-                text-align: center;
-                padding: 25px;
-            }
-            .user-info {
-                text-align: center;
-            }
-            .user-actions {
-                justify-content: center;
-                width: 100%;
-            }
-            .user-btn {
-                flex: 1;
-                min-width: 120px;
-            }
             .admin-links {
                 flex-direction: column;
             }
@@ -5056,29 +5063,35 @@ TEMPLATE = """<!DOCTYPE html>
     <!-- Section Profil Utilisateur -->
     {% if current_user %}
     <div class="user-profile-section">
-        <div>
+        <div class="profile-cover" aria-hidden="true"></div>
+        <div class="profile-content">
+          <div class="profile-identity-row">
+            <div class="profile-avatar-wrap">
             {% if current_user.profile_photo %}
                 <img src="{{ current_user.profile_photo }}" alt="Avatar" class="user-avatar">
             {% else %}
                 <div class="default-avatar">👤</div>
             {% endif %}
-        </div>
-        <div class="user-info">
+            </div>
+            <div class="user-info">
             <div class="user-name">{{ current_user.username }}</div>
-            <div class="user-details">
-                {% if current_user.email %}📧 {{ current_user.email }}{% endif %}
-                {% if current_user.is_admin %} | 👑 Administrateur{% endif %}
+            <div class="user-details">{{ current_user.email or 'Bienvenue dans votre espace ORACXPRED' }}
+                {% if current_user.is_admin %}<span class="profile-role">♛ Administrateur</span>{% endif %}
             </div>
-            <div class="user-details" style="font-size: 14px; margin-top: 8px; opacity: 0.8;">
-                Membre depuis {{ current_user.created_at.strftime('%d/%m/%Y') if current_user.created_at else 'Récemment' }}
             </div>
-        </div>
-        <div class="user-actions">
-            <a href="/logout" class="user-btn">Déconnexion</a>
+            <div class="user-actions">
+                <a href="/profile" class="user-btn">Voir mon profil</a>
+                <a href="/logout" class="user-btn logout">Déconnexion</a>
+            </div>
+          </div>
+          <div class="profile-facts">
+            <span class="profile-fact"><strong>Inscrit depuis</strong> {{ current_user.created_at.strftime('%d/%m/%Y') if current_user.created_at else 'Récemment' }}</span>
+            <span class="profile-fact"><strong>Compte</strong> {{ 'Administrateur' if current_user.is_admin else 'Membre' }}</span>
+          </div>
         </div>
     </div>
     {% else %}
-    <div class="user-profile-section" style="justify-content: center;">
+    <div class="user-profile-section profile-guest">
         <div class="user-info" style="text-align: center;">
             <div class="user-name">Bienvenue sur ORACXPRED</div>
             <div class="user-details">Connectez-vous pour accéder à votre profil</div>
