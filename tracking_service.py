@@ -29,11 +29,12 @@ def _match_score(match):
 
 
 def _finished_hint(match):
-    if match.get("F") is True:
+    if match.get("F") is True or match.get("HS") == 3:
         return True
     sc = match.get("SC") if isinstance(match.get("SC"), dict) else {}
     status = " ".join(str(value or "") for value in
-                      (sc.get("CPS"), sc.get("I"), sc.get("SLS"), match.get("SS"))).lower()
+                      (sc.get("CPS"), sc.get("I"), sc.get("SLS"), match.get("SS"),
+                       match.get("TN"), match.get("TNS"))).lower()
     status = status.replace("é", "e").replace("è", "e")
     status_parts = set(status.replace("-", " ").replace("_", " ").split())
     return "ft" in status_parts or any(token in status for token in
@@ -145,20 +146,10 @@ def settle_pick(market_key, side, line, home_score, away_score):
 
 def _settle_saved_rows():
     now = _utcnow()
-    # A feed can temporarily omit fixtures. Wait long enough to avoid prematurely
-    # closing a live virtual match, then void predictions if no score was captured.
-    for result in TrackingMatchResult.query.filter_by(finished=False).all():
-        age = (now - result.last_seen_at).total_seconds()
-        if age < 8 * 60 or not result.kickoff:
-            continue
-        since_kickoff = (now - result.kickoff).total_seconds()
-        if since_kickoff >= 20 * 60 and result.home_score is not None and result.away_score is not None:
-            result.finished = True
-        elif since_kickoff >= 30 * 60:
-            result.finished = True
-
+    # Les résultats décidés sont immuables : une omission temporaire du flux
+    # ne doit jamais effacer un gain ou une perte déjà enregistrés.
     rows = TrackedPrediction.query.filter(
-        or_(TrackedPrediction.status == "pending", TrackedPrediction.settled_at >= now - dt.timedelta(hours=6))
+        TrackedPrediction.status.in_(("pending", "unknown"))
     ).all()
     settled = 0
     results = {r.match_id: r for r in TrackingMatchResult.query.filter(
@@ -166,21 +157,27 @@ def _settle_saved_rows():
     ).all()}
     for pick in rows:
         result = results.get(pick.match_id)
-        if not result or not result.finished:
-            if pick.status in ("won", "lost", "void"):
-                pick.status, pick.home_score, pick.away_score, pick.settled_at = "pending", None, None, None
+        if not result:
+            if pick.status != "unknown" and pick.kickoff and (now - pick.kickoff).total_seconds() >= 30 * 60:
+                pick.status, pick.settled_at = "unknown", now
+            continue
+        if not result.finished:
+            age = (now - result.last_seen_at).total_seconds() if result.last_seen_at else float("inf")
+            since_kickoff = (now - result.kickoff).total_seconds() if result.kickoff else 0
+            if pick.status != "unknown" and age >= 8 * 60 and since_kickoff >= 30 * 60:
+                # Dernier score incomplet : le marquer à vérifier, jamais comme final.
+                pick.status, pick.settled_at = "unknown", now
             continue
         has_score = result.home_score is not None and result.away_score is not None
         status = (settle_pick(pick.market_key, pick.side, pick.line,
-                              result.home_score, result.away_score) if has_score else "void")
+                              result.home_score, result.away_score) if has_score else "unknown")
         if (pick.status, pick.home_score, pick.away_score) != (status, result.home_score, result.away_score):
             pick.status = status
             pick.home_score = result.home_score
             pick.away_score = result.away_score
             pick.settled_at = now
             settled += 1
-    coupon_ids = {pick.coupon_id for pick in rows if pick.coupon_id}
-    for coupon in TrackingCoupon.query.filter(TrackingCoupon.id.in_(coupon_ids or {-1})).all():
+    for coupon in TrackingCoupon.query.all():
         statuses = [pick.status for pick in coupon.picks.all()]
         if statuses and all(status == "won" for status in statuses):
             coupon.status = "won"
@@ -188,18 +185,20 @@ def _settle_saved_rows():
             coupon.status = "lost"
         elif statuses and all(status in ("won", "void") for status in statuses):
             coupon.status = "void"
+        elif statuses and all(status in ("won", "lost", "void") for status in statuses):
+            coupon.status = "lost" if "lost" in statuses else "void"
+        elif statuses and all(status in ("won", "void", "unknown") for status in statuses):
+            coupon.status = "unknown"
         else:
             coupon.status = "pending"
     return settled
 
 
-def sync_tracking(matches, analyzer, analyze_limit=3):
-    now = _utcnow()
-    fixtures = [m for m in matches if isinstance(m, dict) and m.get("I") and m.get("O1") and m.get("O2")]
-    seen_ids = set()
+def _record_match_results(fixtures, observed_at=None):
+    """Persist the latest score/status snapshot without deleting old results."""
+    now = observed_at.replace(tzinfo=None) if observed_at and observed_at.tzinfo else (observed_at or _utcnow())
     for match in fixtures:
         match_id = str(match["I"])
-        seen_ids.add(match_id)
         row = TrackingMatchResult.query.get(match_id)
         if row is None:
             row = TrackingMatchResult(match_id=match_id, home=str(match["O1"]), away=str(match["O2"]),
@@ -212,11 +211,27 @@ def sync_tracking(matches, analyzer, analyze_limit=3):
         if home_score is not None and away_score is not None:
             row.home_score, row.away_score = home_score, away_score
         row.finished = row.finished or _finished_hint(match)
-        row.last_seen_at = now
+        if row.last_seen_at is None or now > row.last_seen_at:
+            row.last_seen_at = now
+
+
+def refresh_saved_results(matches, stale=False, observed_at=None):
+    """Refresh and settle existing coupon picks without generating new predictions."""
+    fixtures = [m for m in (matches or []) if isinstance(m, dict) and m.get("I") and m.get("O1") and m.get("O2")]
+    _record_match_results(fixtures, observed_at=observed_at if stale else None)
+    settled = _settle_saved_rows()
+    db.session.commit()
+    return {"matches": len(fixtures), "settled": settled}
+
+
+def sync_tracking(matches, analyzer, analyze_limit=3, stale=False, observed_at=None):
+    now = _utcnow()
+    fixtures = [m for m in matches if isinstance(m, dict) and m.get("I") and m.get("O1") and m.get("O2")]
+    _record_match_results(fixtures, observed_at=observed_at if stale else None)
     db.session.commit()
 
     now_epoch = now.replace(tzinfo=dt.timezone.utc).timestamp()
-    upcoming = sorted((m for m in fixtures if not _finished_hint(m)
+    upcoming = sorted((m for m in fixtures if not stale and not _finished_hint(m)
                        and (_as_float(m.get("S")) or 0) > now_epoch + 30),
                       key=lambda m: _as_float(m.get("S")) or 0)
     already = {row[0] for row in db.session.query(TrackedPrediction.match_id)
@@ -311,13 +326,14 @@ def tracking_data(status="all", league="all", limit=500, user_id=None):
             TrackedPrediction.coupon.has(TrackingCoupon.user_id == user_id),
         ))
     query = scoped_query
-    if status in ("pending", "won", "lost", "void"):
+    if status in ("pending", "won", "lost", "void", "unknown"):
         query = query.filter_by(status=status)
     if league and league != "all":
         query = query.filter_by(league=league)
     rows = query.order_by(TrackedPrediction.created_at.desc()).limit(max(1, min(int(limit), 1000))).all()
     all_rows = scoped_query.all()
-    counts = {key: sum(1 for row in all_rows if row.status == key) for key in ("won", "lost", "pending", "void")}
+    counts = {key: sum(1 for row in all_rows if row.status == key)
+              for key in ("won", "lost", "pending", "void", "unknown")}
     decided = counts["won"] + counts["lost"]
     resolved_rows = [row for row in all_rows if row.status in ("won", "lost")]
     brier_score = (sum((row.probability - (1.0 if row.status == "won" else 0.0)) ** 2

@@ -14,7 +14,8 @@ from collections import defaultdict
 from dotenv import load_dotenv
 from match_prediction_consensus import analyze_match, render_match_section
 from coupon_template import COUPON_TEMPLATE
-from tracking_service import market_key_for, save_coupon as save_tracked_coupon, side_for, sync_tracking, tracking_data
+from tracking_service import (market_key_for, refresh_saved_results,
+                              save_coupon as save_tracked_coupon, side_for, sync_tracking, tracking_data)
 from tracking_template import TRACKING_TEMPLATE
 
 # Configurer l'encodage UTF-8 pour Windows
@@ -239,9 +240,19 @@ def _match_logo_assets(match):
             sport_logo = "https://888starz.bet" + urllib.parse.quote(safe_path, safe="/._-")
     if not sport_logo:
         sport_logo = _888starz_logo_url(match, "SIMG", folder="logo_leagues")
+    team1_logo = _888starz_logo_url(match, "O1IMG", "O1I")
+    team2_logo = _888starz_logo_url(match, "O2IMG", "O2I")
+    # O1IMG/O2IMG win; if those exact CDN files are missing, retry the numeric
+    # 888Starz team asset before showing the initials.
+    team1_id = match.get("O1I")
+    team2_id = match.get("O2I")
+    team1_id_logo = _888starz_logo_url({"O1I": team1_id}, "O1IMG", "O1I")
+    team2_id_logo = _888starz_logo_url({"O2I": team2_id}, "O2IMG", "O2I")
     return {
-        "team1_logo": _888starz_logo_url(match, "O1IMG", "O1I"),
-        "team2_logo": _888starz_logo_url(match, "O2IMG", "O2I"),
+        "team1_logo": team1_logo,
+        "team2_logo": team2_logo,
+        "team1_logo_fallback": team1_id_logo if team1_id_logo != team1_logo else "",
+        "team2_logo_fallback": team2_id_logo if team2_id_logo != team2_logo else "",
         "league_logo": _888starz_logo_url(match, "CHIMG", folder="logo_leagues"),
         "sport_logo": sport_logo,
     }
@@ -254,7 +265,8 @@ def _same_origin_888starz_logo(url):
         if parsed.scheme != "https" or parsed.hostname != "888starz.bet":
             return ""
         asset_path = parsed.path.lstrip("/")
-        if not re.fullmatch(r"sfiles/(?:logo_teams|logo_leagues)/[A-Za-z0-9][A-Za-z0-9._-]{0,127}", asset_path):
+        if not (re.fullmatch(r"sfiles/(?:logo_teams|logo_leagues)/[A-Za-z0-9][A-Za-z0-9._-]{0,127}", asset_path)
+                or re.fullmatch(r"genfiles/cms/[A-Za-z0-9][A-Za-z0-9._-]{0,127}", asset_path)):
             return ""
         return "/api/888starz-logo/" + urllib.parse.quote(asset_path, safe="/._-")
     except (TypeError, ValueError):
@@ -264,7 +276,8 @@ def _same_origin_888starz_logo(url):
 @app.route('/api/888starz-logo/<path:asset_path>')
 def proxy_888starz_logo(asset_path):
     """Serve known public logo assets same-origin so browser canvas can export them."""
-    if not re.fullmatch(r"sfiles/(?:logo_teams|logo_leagues)/[A-Za-z0-9][A-Za-z0-9._-]{0,127}", asset_path):
+    if not (re.fullmatch(r"sfiles/(?:logo_teams|logo_leagues)/[A-Za-z0-9][A-Za-z0-9._-]{0,127}", asset_path)
+            or re.fullmatch(r"genfiles/cms/[A-Za-z0-9][A-Za-z0-9._-]{0,127}", asset_path)):
         return "Logo introuvable", 404
     try:
         upstream = requests.get(
@@ -310,17 +323,21 @@ def _match_1x2_odds(match):
     return [{"label": label, "cote": odds[label]} for label in ("1", "X", "2") if label in odds]
 
 
-def _render_feed_logo(url, alt="", fallback=None, class_name="feed-logo"):
+def _render_feed_logo(url, alt="", fallback=None, class_name="feed-logo", image_fallback=None):
     """Render a 888Starz CDN image and a local letter fallback without mirror hosts."""
     fallback_html = html.escape(str(fallback or ""))
     if not url:
         return f'<span class="{class_name}">{fallback_html}</span>' if fallback is not None else ""
     # Réutilise le relais même origine déjà employé dans le coupon et son image.
     url = _same_origin_888starz_logo(url) or url
+    image_fallback = _same_origin_888starz_logo(image_fallback)
+    error_handler = (f"if(this.dataset.fallback && !this.dataset.triedFallback){{this.dataset.triedFallback='1';this.src=this.dataset.fallback}}else{{this.hidden=true;this.nextElementSibling.hidden=false}}"
+                     if image_fallback else "this.hidden=true;this.nextElementSibling.hidden=false")
     image = (
         f'<img src="{html.escape(url, quote=True)}" alt="{html.escape(str(alt), quote=True)}" '
+        f'data-fallback="{html.escape(image_fallback, quote=True)}" '
         'loading="lazy" decoding="async" '
-        'onerror="this.hidden=true;this.nextElementSibling.hidden=false">'
+        f'onerror="{error_handler}">'
     )
     if fallback is None:
         return f'<span class="{class_name}">{image}</span>'
@@ -694,8 +711,9 @@ def api_sync_tracking():
     if not _TRACKING_SYNC_LOCK.acquire(blocking=False):
         return jsonify(success=True, busy=True, analyzed=0, saved=0, settled=0)
     try:
-        matches = fetch_live_matches()
-        result = sync_tracking(matches, analyze_match, analyze_limit=3)
+        matches, feed_is_stale, feed_updated_at, _feed_source = fetch_live_matches(with_metadata=True)
+        result = sync_tracking(matches, analyze_match, analyze_limit=3,
+                               stale=feed_is_stale, observed_at=feed_updated_at)
         return jsonify(success=True, **result)
     except requests.RequestException as exc:
         app.logger.warning("Échec du flux pendant la synchronisation du suivi: %s", exc)
@@ -711,6 +729,16 @@ def api_sync_tracking():
 @app.route('/api/coupon/history')
 @require_login
 def api_coupon_history():
+    # À l'ouverture de l'historique, règle les matchs déjà archivés avec le
+    # dernier flux disponible. Cela n'analyse ni ne crée de nouvelles sélections.
+    try:
+        matches, feed_is_stale, feed_updated_at, _feed_source = fetch_live_matches(with_metadata=True)
+        refresh_saved_results(matches, stale=feed_is_stale, observed_at=feed_updated_at)
+    except requests.RequestException:
+        refresh_saved_results([])
+    except Exception:
+        db.session.rollback()
+        app.logger.exception("Impossible d'actualiser les résultats de l'historique des coupons")
     coupons = (TrackingCoupon.query.filter_by(user_id=get_current_user().id)
                .order_by(TrackingCoupon.created_at.desc()).limit(30).all())
     result = []
@@ -721,8 +749,12 @@ def api_coupon_history():
             "avg_probability": coupon.avg_probability, "status": coupon.status,
             "created_at": coupon.created_at.isoformat(),
             "picks": [{"home": pick.home, "away": pick.away, "league": pick.league,
-                       "selection": pick.selection, "status": pick.status,
-                       "home_score": pick.home_score, "away_score": pick.away_score}
+                       "kickoff": pick.kickoff.isoformat() if pick.kickoff else None,
+                       "market": pick.market, "selection": pick.selection,
+                       "probability": pick.probability, "odds": pick.book_odds or pick.fair_odds,
+                       "status": pick.status, "home_score": pick.home_score,
+                       "away_score": pick.away_score,
+                       "settled_at": pick.settled_at.isoformat() if pick.settled_at else None}
                       for pick in coupon.picks.order_by(TrackedPrediction.id.asc()).all()],
         })
     return jsonify(success=True, coupons=result)
@@ -980,6 +1012,8 @@ def api_generate_coupon():
                     "home": str(match.get("O1")), "away": str(match.get("O2")),
                     "home_logo": _same_origin_888starz_logo(logo_assets["team1_logo"]),
                     "away_logo": _same_origin_888starz_logo(logo_assets["team2_logo"]),
+                    "home_logo_fallback": _same_origin_888starz_logo(logo_assets["team1_logo_fallback"]),
+                    "away_logo_fallback": _same_origin_888starz_logo(logo_assets["team2_logo_fallback"]),
                     "league_logo": _same_origin_888starz_logo(logo_assets["league_logo"]),
                     "odds_1x2": _match_1x2_odds(match),
                     "league": str(match.get("LE") or match.get("L") or "Football virtuel"),
@@ -1689,8 +1723,8 @@ def match_details(match_id):
         team2_initial = str(team2 or "?").strip()[:1].upper() or "?"
         league = match.get("LE", "–")
         sport = detect_sport(league)
-        team1_logo_html = _render_feed_logo(logo_assets["team1_logo"], team1, team1_initial, "team-logo")
-        team2_logo_html = _render_feed_logo(logo_assets["team2_logo"], team2, team2_initial, "team-logo")
+        team1_logo_html = _render_feed_logo(logo_assets["team1_logo"], team1, team1_initial, "team-logo", logo_assets["team1_logo_fallback"])
+        team2_logo_html = _render_feed_logo(logo_assets["team2_logo"], team2, team2_initial, "team-logo", logo_assets["team2_logo_fallback"])
         league_logo_html = _render_feed_logo(logo_assets["league_logo"], league, class_name="competition-logo")
         sport_logo_html = _render_feed_logo(logo_assets["sport_logo"], sport, class_name="competition-logo")
         # Scores (structure corrigée)
@@ -2580,6 +2614,8 @@ def match_details(match_id):
             "kickoff": kickoff_label,
             "home_logo": _same_origin_888starz_logo(logo_assets["team1_logo"]),
             "away_logo": _same_origin_888starz_logo(logo_assets["team2_logo"]),
+            "home_logo_fallback": _same_origin_888starz_logo(logo_assets["team1_logo_fallback"]),
+            "away_logo_fallback": _same_origin_888starz_logo(logo_assets["team2_logo_fallback"]),
             "league_logo": _same_origin_888starz_logo(logo_assets["league_logo"]),
             "odds_1x2": _match_1x2_odds(match),
             "predictions": image_predictions,
@@ -2592,12 +2628,12 @@ def match_details(match_id):
             const button=document.getElementById('create-match-image');
             if(!button)return;
             const data=JSON.parse(document.getElementById('match-image-data').textContent);
-            const loadImage=src=>new Promise(resolve=>{if(!src)return resolve(null);const img=new Image();img.onload=()=>resolve(img);img.onerror=()=>resolve(null);img.src=src});
+            const loadImage=(src,fallback)=>new Promise(resolve=>{if(!src&&!fallback)return resolve(null);const img=new Image();img.onload=()=>resolve(img);img.onerror=()=>{if(fallback&&img.src!==new URL(fallback,location.href).href){img.src=fallback}else resolve(null)};img.src=src||fallback});
             const fit=(ctx,value,max)=>{let text=String(value||'');while(text.length>3&&ctx.measureText(text).width>max)text=text.slice(0,-2)+'…';return text};
             button.addEventListener('click',async()=>{
               button.disabled=true;button.textContent='Création de l’image…';
               try{
-                const [homeLogo,awayLogo,leagueLogo]=await Promise.all([data.home_logo,data.away_logo,data.league_logo].map(loadImage));
+                const [homeLogo,awayLogo,leagueLogo]=await Promise.all([loadImage(data.home_logo,data.home_logo_fallback),loadImage(data.away_logo,data.away_logo_fallback),loadImage(data.league_logo)]);
                 const canvas=document.createElement('canvas'),width=1080,height=900;canvas.width=width;canvas.height=height;
                 const ctx=canvas.getContext('2d');
                 const box=(x,y,w,h,r,fill,stroke)=>{ctx.beginPath();ctx.roundRect(x,y,w,h,r);ctx.fillStyle=fill;ctx.fill();if(stroke){ctx.strokeStyle=stroke;ctx.lineWidth=2;ctx.stroke()}};
@@ -5761,13 +5797,13 @@ TEMPLATE = """<!DOCTYPE html>
             <div class="fixture-time">{{ m.datetime }}</div>
             <div class="fixture-scoreline">
                 <div class="fixture-team">
-                    {% if m.team1_logo %}<span class="team-logo"><img src="{{ m.team1_logo }}" alt="{{ m.team1 }}" loading="lazy" decoding="async" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><span class="feed-logo-fallback" hidden>{{ m.team1_initial }}</span></span>
+                    {% if m.team1_logo %}<span class="team-logo"><img src="{{ m.team1_logo }}" alt="{{ m.team1 }}" data-fallback="{{ m.team1_logo_fallback }}" loading="lazy" decoding="async" onerror="if(this.dataset.fallback&&!this.dataset.triedFallback){this.dataset.triedFallback='1';this.src=this.dataset.fallback}else{this.hidden=true;this.nextElementSibling.hidden=false}"><span class="feed-logo-fallback" hidden>{{ m.team1_initial }}</span></span>
                     {% else %}<span class="team-logo">{{ m.team1_initial }}</span>{% endif %}
                     <span class="fixture-team-name">{{ m.team1 }}</span>
                 </div>
                 <div class="fixture-score">{{ m.score1 if m.has_started else '–' }} : {{ m.score2 if m.has_started else '–' }}</div>
                 <div class="fixture-team fixture-team-away">
-                    {% if m.team2_logo %}<span class="team-logo"><img src="{{ m.team2_logo }}" alt="{{ m.team2 }}" loading="lazy" decoding="async" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><span class="feed-logo-fallback" hidden>{{ m.team2_initial }}</span></span>
+                    {% if m.team2_logo %}<span class="team-logo"><img src="{{ m.team2_logo }}" alt="{{ m.team2 }}" data-fallback="{{ m.team2_logo_fallback }}" loading="lazy" decoding="async" onerror="if(this.dataset.fallback&&!this.dataset.triedFallback){this.dataset.triedFallback='1';this.src=this.dataset.fallback}else{this.hidden=true;this.nextElementSibling.hidden=false}"><span class="feed-logo-fallback" hidden>{{ m.team2_initial }}</span></span>
                     {% else %}<span class="team-logo">{{ m.team2_initial }}</span>{% endif %}
                     <span class="fixture-team-name">{{ m.team2 }}</span>
                 </div>
