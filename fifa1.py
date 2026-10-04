@@ -207,8 +207,12 @@ def _888starz_logo_url(match, file_key, id_key=None, folder="logo_teams"):
     image = match.get(file_key)
     if isinstance(image, (list, tuple)):
         image = image[0] if image else None
+    if isinstance(image, dict):
+        image = image.get("File") or image.get("F") or image.get("Name") or image.get("N")
     if isinstance(image, str):
         filename = image.strip().replace("\\", "/").rsplit("/", 1)[-1]
+        if filename.isdigit():
+            filename += ".png"
     else:
         filename = ""
 
@@ -216,6 +220,8 @@ def _888starz_logo_url(match, file_key, id_key=None, folder="logo_teams"):
         image_id = match.get(id_key)
         if isinstance(image_id, int) and not isinstance(image_id, bool) and image_id > 0:
             filename = f"{image_id}.png"
+        elif isinstance(image_id, str) and image_id.strip().isdigit() and int(image_id.strip()) > 0:
+            filename = f"{int(image_id.strip())}.png"
 
     if not filename or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", filename):
         return ""
@@ -263,12 +269,18 @@ def proxy_888starz_logo(asset_path):
         upstream = requests.get(
             "https://888starz.bet/" + asset_path,
             headers={"Accept": "image/avif,image/webp,image/png,image/*,*/*;q=0.8",
-                     "User-Agent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 Chrome/139.0.0.0 Mobile Safari/537.36"},
+                     "User-Agent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 Chrome/139.0.0.0 Mobile Safari/537.36",
+                     "Referer": "https://888starz.bet/"},
             timeout=6,
         )
         content_type = upstream.headers.get("Content-Type", "").split(";", 1)[0].lower()
-        if upstream.status_code != 200 or not content_type.startswith("image/"):
+        image_signatures = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a")
+        is_image = content_type.startswith("image/") or any(
+            upstream.content.startswith(signature) for signature in image_signatures)
+        if upstream.status_code != 200 or not is_image:
             return "Logo introuvable", 404
+        if not content_type.startswith("image/"):
+            content_type = "image/png" if upstream.content.startswith(image_signatures[0]) else "image/jpeg"
         return Response(upstream.content, mimetype=content_type,
                         headers={"Cache-Control": "public, max-age=86400"})
     except requests.RequestException:
@@ -1036,6 +1048,10 @@ def home():
                 team1 = match.get("O1", "–")
                 team2 = match.get("O2", "–")
                 logo_assets = _match_logo_assets(match)
+                # Le serveur relaie les logos 888Starz pour éviter les blocages
+                # d'intégration directe du CDN dans le navigateur.
+                logo_assets = {key: _same_origin_888starz_logo(value)
+                               for key, value in logo_assets.items()}
                 sport = detect_sport(league).strip()
                 sports_detected.add(sport)
                 leagues_detected.add(league)
