@@ -153,7 +153,8 @@ def apply_shared_apple_inspired_design(response):
         if response.status_code == 200 and not request.path.startswith('/api/'):
             if re.search(r'</body\s*>', html, flags=re.IGNORECASE):
                 from assistant_routes import FLOATING_WIDGET
-                html = re.sub(r'</body\s*>', FLOATING_WIDGET + '</body>', html, count=1, flags=re.IGNORECASE)
+                html = re.sub(r'</body\s*>', lambda _match: FLOATING_WIDGET + '</body>',
+                              html, count=1, flags=re.IGNORECASE)
         response.set_data(html)
     except (RuntimeError, UnicodeDecodeError):
         # Leave unusual or streamed responses untouched.
@@ -5562,6 +5563,7 @@ TEMPLATE = """<!DOCTYPE html>
         document.addEventListener('DOMContentLoaded', function() {
             var forms = document.querySelectorAll('form');
             forms.forEach(function(form) {
+                if (form.id === 'oracx-chat-form' || form.closest('#oracx-chat-panel')) return;
                 form.addEventListener('submit', function() {
                     document.getElementById('loader').style.display = 'flex';
                 });
@@ -5576,7 +5578,6 @@ TEMPLATE = """<!DOCTYPE html>
         <div class="main-logo-main">ORACXPRED</div>
         <div class="main-logo-sub">METAPHORE</div>
     <a href="/coupon" style="display:inline-flex;align-items:center;margin:8px 0 0;padding:9px 14px;border-radius:10px;background:linear-gradient(135deg,#667eea,#764ba2);color:#fff;font-size:12px;font-weight:800;text-decoration:none;box-shadow:0 4px 14px #667eea55;">✦ Générateur de coupons Luna</a>
-    <a href="/assistant" style="display:inline-flex;align-items:center;margin:8px 0 0 6px;padding:9px 14px;border-radius:10px;background:linear-gradient(135deg,#667eea,#764ba2);color:#fff;font-size:12px;font-weight:800;text-decoration:none;">✦ Assistant IA</a>
     <a href="/suivi" style="display:inline-flex;align-items:center;margin:8px 0 0 6px;padding:9px 14px;border-radius:10px;background:#eef0ff;color:#515db3;font-size:12px;font-weight:800;text-decoration:none;">Suivi des prédictions</a>
     </div>
     {% if feed_source != '888starz' %}

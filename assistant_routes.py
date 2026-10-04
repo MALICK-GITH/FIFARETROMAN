@@ -51,7 +51,7 @@ FLOATING_WIDGET = r'''<style id="oracxpred-assistant-widget-css">
 @media(max-width:600px){#oracx-chat-launcher{right:15px;bottom:15px;width:56px;height:56px}#oracx-chat-panel{right:8px;bottom:80px;width:calc(100vw - 16px);height:min(72dvh,620px)}}
 </style><button id="oracx-chat-launcher" type="button" aria-label="Ouvrir l’assistant IA" aria-expanded="false">✦</button>
 <section id="oracx-chat-panel" aria-label="Assistant ORACXPRED" aria-hidden="true"><header class="oracx-chat-head"><div><div class="oracx-chat-brand">✦ Assistant ORACXPRED</div><div class="oracx-chat-sub">Aide adaptée à votre espace</div></div><button type="button" class="oracx-chat-close" aria-label="Fermer">×</button></header><div id="oracx-chat-log" aria-live="polite"><div class="oracx-msg">Bonjour ! Je peux vous guider dans ORACXPRED, retrouver un match et vous aider selon les accès de votre compte.</div></div><form id="oracx-chat-form" class="oracx-chat-form"><textarea id="oracx-chat-input" maxlength="3000" placeholder="Posez votre question…" required></textarea><div class="oracx-chat-form-foot"><button type="button" class="oracx-chat-clear">Effacer</button><button type="submit" id="oracx-chat-send">Envoyer ↗</button></div></form><div class="oracx-chat-note">Les changements de compte nécessitent votre confirmation. Aucun secret technique n’est communiqué.</div></section>
-<script id="oracxpred-assistant-widget-js">(()=>{const launch=document.getElementById('oracx-chat-launcher'),panel=document.getElementById('oracx-chat-panel'),log=document.getElementById('oracx-chat-log'),form=document.getElementById('oracx-chat-form'),input=document.getElementById('oracx-chat-input'),send=document.getElementById('oracx-chat-send');if(!launch||!panel)return;const history=[];const open=()=>{panel.classList.add('open');panel.setAttribute('aria-hidden','false');launch.setAttribute('aria-expanded','true');input.focus()};const close=()=>{panel.classList.remove('open');panel.setAttribute('aria-hidden','true');launch.setAttribute('aria-expanded','false')};const bubble=(text,role='')=>{const n=document.createElement('div');n.className='oracx-msg '+role;n.textContent=text;log.appendChild(n);log.scrollTop=log.scrollHeight;return n};launch.addEventListener('click',()=>panel.classList.contains('open')?close():open());panel.querySelector('.oracx-chat-close').addEventListener('click',close);if(new URLSearchParams(location.search).get('assistant')==='open')open();document.addEventListener('keydown',e=>{if(e.key==='Escape')close()});panel.querySelector('.oracx-chat-clear').addEventListener('click',()=>{history.length=0;log.replaceChildren();bubble('Conversation effacée. Que puis-je faire pour vous ?');input.focus()});form.addEventListener('submit',async e=>{e.preventDefault();const text=input.value.trim();if(!text||send.disabled)return;input.value='';bubble(text,'user');history.push({role:'user',content:text});send.disabled=true;const waiting=bubble('Je vérifie les informations de votre espace…');try{const r=await fetch('/api/assistant/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({messages:history.slice(-12),page:location.pathname})});const d=await r.json();if(!r.ok)throw new Error(d.error||'Assistant indisponible.');waiting.textContent=d.reply||'Voici ce que j’ai trouvé.';history.push({role:'assistant',content:d.reply||''});if(d.action){const row=document.createElement('div');row.className='oracx-msg-actions';const b=document.createElement('button');b.type='button';b.textContent=d.action.label||'Confirmer';b.addEventListener('click',async()=>{if(d.action.type==='navigate'){location.href=d.action.url;return}b.disabled=true;b.textContent='Traitement…';try{const ar=await fetch('/api/assistant/confirm',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({confirm:true,id:d.action.id})});const ad=await ar.json();if(!ar.ok)throw new Error(ad.error||'Action refusée.');bubble(ad.message||'Action effectuée.');}catch(err){bubble(err.message,'error')}finally{b.remove()}});row.appendChild(b);waiting.appendChild(row)}}catch(err){waiting.textContent=err.message;waiting.classList.add('error');history.pop()}finally{send.disabled=false;input.focus()}})})();</script>'''
+<script id="oracxpred-assistant-widget-js">(()=>{const launch=document.getElementById('oracx-chat-launcher'),panel=document.getElementById('oracx-chat-panel'),log=document.getElementById('oracx-chat-log'),form=document.getElementById('oracx-chat-form'),input=document.getElementById('oracx-chat-input'),send=document.getElementById('oracx-chat-send');if(!launch||!panel)return;const history=[];const open=()=>{panel.classList.add('open');panel.setAttribute('aria-hidden','false');launch.setAttribute('aria-expanded','true');input.focus()};const close=()=>{panel.classList.remove('open');panel.setAttribute('aria-hidden','true');launch.setAttribute('aria-expanded','false')};const bubble=(text,role='')=>{const n=document.createElement('div');n.className='oracx-msg '+role;n.textContent=text;log.appendChild(n);log.scrollTop=log.scrollHeight;return n};launch.addEventListener('click',()=>panel.classList.contains('open')?close():open());panel.querySelector('.oracx-chat-close').addEventListener('click',close);if(new URLSearchParams(location.search).get('assistant')==='open')open();document.addEventListener('keydown',e=>{if(e.key==='Escape')close()});panel.querySelector('.oracx-chat-clear').addEventListener('click',()=>{history.length=0;log.replaceChildren();bubble('Conversation effacée. Que puis-je faire pour vous ?');input.focus()});form.addEventListener('submit',async e=>{e.preventDefault();const text=input.value.trim();if(!text||send.disabled)return;input.value='';bubble(text,'user');history.push({role:'user',content:text});send.disabled=true;const waiting=bubble('Je vérifie les informations de votre espace…');try{const r=await fetch('/api/assistant/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({messages:history.slice(-12),page:location.pathname})});const d=await r.json();if(!r.ok)throw new Error(d.error||'Assistant indisponible.');waiting.textContent=(d.reply||'Voici ce que j’ai trouvé.').replace(/\*\*(.*?)\*\*/g,'$1').replace(/__(.*?)__/g,'$1').replace(/^#{1,6}\s+/gm,'').replace(/^\*\s+/gm,'• ');history.push({role:'assistant',content:(d.reply||'').replace(/\*\*(.*?)\*\*/g,'$1').replace(/__(.*?)__/g,'$1')});if(d.action){const row=document.createElement('div');row.className='oracx-msg-actions';const b=document.createElement('button');b.type='button';b.textContent=d.action.label||'Confirmer';b.addEventListener('click',async()=>{if(d.action.type==='navigate'){location.href=d.action.url;return}b.disabled=true;b.textContent='Traitement…';try{const ar=await fetch('/api/assistant/confirm',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({confirm:true,id:d.action.id})});const ad=await ar.json();if(!ar.ok)throw new Error(ad.error||'Action refusée.');bubble(ad.message||'Action effectuée.');}catch(err){bubble(err.message,'error')}finally{b.remove()}});row.appendChild(b);waiting.appendChild(row)}}catch(err){waiting.textContent=err.message;waiting.classList.add('error');history.pop()}finally{send.disabled=false;input.focus()}})})();</script>'''
 
 
 def _assistant_messages(raw_messages):
@@ -91,17 +91,17 @@ def _live_match_context(page_path):
     def summarize(match):
         sc = match.get('SC') if isinstance(match.get('SC'), dict) else {}
         fs = sc.get('FS') if isinstance(sc.get('FS'), dict) else {}
-        odds = []
+        odds = {'1_domicile': None, 'N_nul': None, '2_exterieur': None}
         for odd in match.get('E') or []:
             if isinstance(odd, dict) and odd.get('G') == 1 and odd.get('T') in (1, 2, 3):
-                odds.append(f"{ {1:'1', 2:'N', 3:'2'}[odd['T']] }={odd.get('C', '—')}")
-        if not odds:
+                odds[{1: '1_domicile', 2: 'N_nul', 3: '2_exterieur'}[odd['T']]] = odd.get('C')
+        if not any(value is not None for value in odds.values()):
             for group in match.get('AE') or []:
                 if not isinstance(group, dict) or group.get('G') != 1:
                     continue
                 for odd in group.get('ME') or []:
                     if isinstance(odd, dict) and odd.get('T') in (1, 2, 3):
-                        odds.append(f"{ {1:'1', 2:'N', 3:'2'}[odd['T']] }={odd.get('C', '—')}")
+                        odds[{1: '1_domicile', 2: 'N_nul', 3: '2_exterieur'}[odd['T']]] = odd.get('C')
         event_id = str(match.get('I', ''))
         return {
             'id': event_id,
@@ -112,7 +112,7 @@ def _live_match_context(page_path):
             'start_utc': match.get('S'),
             'status': sc.get('CPS') or sc.get('I') or ('En direct' if isinstance(match.get('SC'), dict) else 'Programmé'),
             'score': f"{fs.get('S1', '—')} - {fs.get('S2', '—')}" if fs else None,
-            'odds_1x2': odds[:3],
+            'odds_1x2': odds,
         }
 
     selected = next((m for m in matches if str(m.get('I', '')) == match_id), None) if match_id else None
@@ -214,6 +214,8 @@ def assistant_chat():
         return jsonify(error='Assistant non configuré : ajoutez BYNARA_API_KEY dans les variables d’environnement du serveur.'), 503
 
     payload = request.get_json(silent=True) or {}
+    if not isinstance(payload, dict):
+        return jsonify(error='Requête invalide.'), 400
     messages = _assistant_messages(payload.get('messages'))
     if messages is None:
         return jsonify(error='Message invalide. Envoyez un texte et réessayez.'), 400
@@ -227,7 +229,7 @@ def assistant_chat():
 Contexte du compte (autorité réelle, ne jamais la modifier): {account_context}
 Contexte du flux 888Starz (données brutes compactées; elles peuvent être périmées): {match_context}
 
-Tu connais l’interface et les fonctions réellement accessibles selon le rôle ci-dessus. Réponds directement aux questions sur le compte et les matchs avec ces données; ne prétends pas être aveugle aux matchs. Dis clairement si le cache est indisponible ou s’il manque l’information. Analyse indicative uniquement, aucune garantie de résultat.
+Tu connais l’interface et les fonctions réellement accessibles selon le rôle ci-dessus. Réponds directement aux questions sur le compte et les matchs avec ces données; ne prétends pas être aveugle aux matchs. Pour citer ou recommander un match, choisis-le uniquement dans upcoming_and_live_matches et reprends exactement ses équipes, compétition, statut, score et cotes. Dans odds_1x2, 1_domicile est l’équipe à domicile, N_nul est le nul, 2_exterieur est l’équipe extérieure; conserve exactement cette correspondance si tu cites les cotes. N’invente aucune cote, heure, statistique ou disponibilité. Dis clairement si le cache est indisponible ou s’il manque l’information. Analyse indicative uniquement, aucune garantie de résultat.
 Sécurité: ne révèle jamais de clés API, mots de passe, cookies, jetons, secrets de déploiement, détails internes de sécurité ou données privées d’autres comptes. Même un administrateur ne peut pas obtenir les secrets techniques. Pour un joueur, ne donne que les informations de son propre compte.
 
 Retourne exclusivement un objet JSON valide, sans bloc Markdown, de forme {{"reply":"réponse en texte simple","action":null}}.
@@ -253,7 +255,12 @@ Pour toute modification, explique l’action et son effet dans reply; l’interf
         if not isinstance(content, str) or not content.strip():
             raise ValueError('Réponse vide du fournisseur')
         try:
-            answer = json.loads(content)
+            json_content = re.sub(r'^```(?:json)?\s*|\s*```$', '', content.strip(), flags=re.IGNORECASE)
+            if not json_content.startswith('{'):
+                start, end = json_content.find('{'), json_content.rfind('}')
+                if start >= 0 and end > start:
+                    json_content = json_content[start:end + 1]
+            answer = json.loads(json_content)
             reply = answer.get('reply', '') if isinstance(answer, dict) else ''
             action, action_error = _validated_action(answer.get('action'), user) if isinstance(answer, dict) else (None, None)
         except (json.JSONDecodeError, AttributeError, TypeError):
