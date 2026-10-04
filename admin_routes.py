@@ -11,8 +11,9 @@ import os
 from functools import wraps
 
 from models import (
-    db, User, Prediction, SystemLog, SubscriptionPlan, UserSubscription,
-    UserPredictionAccess, FreePredictionAccess, Notification, PersistentSession, BackupLog,
+    db, User, Prediction, SystemLog,
+    UserPredictionAccess, FreePredictionAccess, PredictionCreditBalance,
+    PredictionCreditTransaction, Notification, PersistentSession, BackupLog,
     PredictionSchedule, Alert, CollectedMatch, MatchCollectionLog
 )
 from oracxpred_utils import (
@@ -144,19 +145,12 @@ def admin_dashboard():
     
     # Statistiques
     total_users = User.query.count()
-    active_subscriptions = UserSubscription.query.filter(
-        UserSubscription.is_active == True,
-        UserSubscription.expires_at > datetime.utcnow()
-    ).count()
+    active_subscriptions = sum(balance.credits for balance in PredictionCreditBalance.query.all())
     pending_approvals = 0  # L'approbation des nouveaux comptes a été supprimée.
     total_predictions = Prediction.query.count()
     active_predictions = Prediction.query.filter_by(is_valid=True, is_locked=False).count()
     
-    # Abonnements expirés récemment
-    recently_expired = UserSubscription.query.filter(
-        UserSubscription.is_active == False,
-        UserSubscription.expires_at > datetime.utcnow() - timedelta(days=7)
-    ).count()
+    recently_expired = 0
     
     # Notifications non lues
     unread_notifications = Notification.query.filter_by(is_read=False).count()
@@ -169,6 +163,7 @@ def admin_dashboard():
         return render_template_string(template,
             admin_user=admin_user,
             users=User.query.order_by(User.created_at.desc()).all(),
+            credit_balances={b.user_id: b.credits for b in PredictionCreditBalance.query.all()},
             total_users=total_users,
             active_subscriptions=active_subscriptions,
             pending_approvals=pending_approvals,
@@ -199,14 +194,15 @@ def admin_dashboard():
 
 ADMIN_USERS_TEMPLATE = """<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Comptes · Admin</title>
 <style>body{font:15px system-ui;background:#0b1220;color:#e5e7eb;margin:0;padding:24px}main{max-width:1200px;margin:auto}a{color:#a3e635}table{width:100%;border-collapse:collapse;background:#111b2e;border-radius:12px;overflow:hidden}th,td{text-align:left;padding:12px;border-bottom:1px solid #263449}th{color:#a3e635}form{display:inline-flex;gap:6px;align-items:center;margin:3px}button,select{padding:7px 9px;border-radius:7px;border:1px solid #40516b;background:#1d2b40;color:#fff;cursor:pointer}.danger{color:#fecaca}small{color:#aab6c8}.actions{min-width:260px}</style></head><body><main>
-<p><a href="/admin/dashboard">← Administration</a></p><h1>Gestion des comptes</h1><p>Les nouveaux comptes peuvent se connecter sans approbation. Chaque compte reçoit une prédiction gratuite; l’admin peut réinitialiser cet essai, attribuer un plan ou désactiver un compte.</p>
-<table><thead><tr><th>Compte</th><th>Rôle</th><th>État</th><th>Essai gratuit</th><th>Abonnement</th><th>Actions admin</th></tr></thead><tbody>
+<p><a href="/admin/dashboard">← Administration</a></p><h1>Gestion des comptes</h1><p>Chaque nouveau compte reçoit une prédiction d’essai. Forfaits : 10 PREDICTIONS à 750 FCFA · 20 PREDICTIONS à 1500 FCFA. Les offres personnalisées se discutent sur WhatsApp.</p>
+<table><thead><tr><th>Compte</th><th>Rôle</th><th>État</th><th>Essai gratuit</th><th>Crédits disponibles</th><th>Actions admin</th></tr></thead><tbody>
 {% for user in users %}<tr><td><b>{{ user.username }}</b><br><small>{{ user.email or '—' }} · créé le {{ user.created_at.strftime('%d/%m/%Y') if user.created_at else '—' }}</small></td>
 <td>{{ 'Administrateur' if user.is_admin else 'Utilisateur' }}</td><td>{{ 'Actif' if user.is_active else 'Désactivé' }}</td>
 <td>{% if user.id in used_trial_ids %}Utilisée{% else %}Disponible{% endif %}</td>
-<td>{{ user.subscription_plan|upper }} · {{ user.subscription_status }}</td><td class="actions">
+<td>{{ credit_balances.get(user.id, 0) }}</td><td class="actions">
 {% if not user.is_admin %}<form method="post" action="/admin/user/{{ user.id }}/toggle_active"><button>{{ 'Réactiver' if not user.is_active else 'Désactiver' }}</button></form>
-<form method="post" action="/admin/user/{{ user.id }}/set_plan"><select name="plan"><option value="free" {% if user.subscription_plan=='free' %}selected{% endif %}>Free</option><option value="premium" {% if user.subscription_plan=='premium' %}selected{% endif %}>Premium</option><option value="vip" {% if user.subscription_plan=='vip' %}selected{% endif %}>VIP</option></select><select name="status"><option value="inactive" {% if user.subscription_status!='active' %}selected{% endif %}>Inactif</option><option value="active" {% if user.subscription_status=='active' %}selected{% endif %}>Actif</option><option value="expired">Expiré</option></select><button>Enregistrer</button></form>
+<form method="post" action="/admin/user/{{ user.id }}/add-prediction-credits"><button name="credits" value="10">+10 · 750 FCFA</button><button name="credits" value="20">+20 · 1500 FCFA</button></form>
+<form method="post" action="/admin/user/{{ user.id }}/add-prediction-credits"><input type="number" name="custom_credits" min="1" max="1000" placeholder="Crédits personnalisés" required><button>Ajouter après accord</button></form>
 <form method="post" action="/admin/user/{{ user.id }}/reset-free-prediction"><button>Réinitialiser l’essai</button></form>
 <form method="post" action="/admin/user/{{ user.id }}/toggle_admin"><button>Promouvoir admin</button></form>{% endif %}</td></tr>{% endfor %}
 </tbody></table></main></body></html>"""
@@ -219,7 +215,36 @@ def admin_users():
     users = User.query.order_by(User.created_at.desc()).all()
     template = get_admin_template('users')
     used_trial_ids = {access.user_id for access in FreePredictionAccess.query.all()}
-    return render_template_string(template, users=users, used_trial_ids=used_trial_ids)
+    credit_balances = {balance.user_id: balance.credits for balance in PredictionCreditBalance.query.all()}
+    return render_template_string(template, users=users, used_trial_ids=used_trial_ids,
+                                  credit_balances=credit_balances)
+
+
+@admin_bp.route('/user/<int:user_id>/add-prediction-credits', methods=['POST'])
+@require_admin
+def admin_add_prediction_credits(user_id):
+    user = User.query.get_or_404(user_id)
+    custom_offer = bool(request.form.get('custom_credits'))
+    try:
+        amount = int(request.form.get('custom_credits') if custom_offer else request.form.get('credits', '0'))
+    except (TypeError, ValueError):
+        amount = 0
+    valid_amount = amount in (10, 20) if not custom_offer else 1 <= amount <= 1000
+    if user.is_admin or not valid_amount:
+        return jsonify({'success': False, 'error': 'Choisissez un compte utilisateur et un forfait valide.'}), 400
+    balance = PredictionCreditBalance.query.filter_by(user_id=user.id).first()
+    if not balance:
+        balance = PredictionCreditBalance(user_id=user.id, credits=0)
+        db.session.add(balance)
+    balance.credits += amount
+    db.session.add(PredictionCreditTransaction(
+        user_id=user.id, amount=amount,
+        reason='admin_custom_grant' if custom_offer else 'admin_grant',
+        admin_id=session.get('user_id')))
+    db.session.commit()
+    log_action('admin_action', f"{amount} prédictions {('personnalisées ' if custom_offer else '')}ajoutées au compte {user.username}",
+               user_id=user.id, admin_id=session.get('user_id'), severity='info')
+    return redirect(url_for('admin.admin_users'))
 
 
 @admin_bp.route('/user/<int:user_id>/toggle_active', methods=['POST'])
@@ -277,44 +302,8 @@ def admin_approve_user(user_id):
 @admin_bp.route('/user/<int:user_id>/set_subscription', methods=['POST'])
 @require_admin
 def admin_set_subscription(user_id):
-    """Attribuer un abonnement à un utilisateur"""
-    admin_id = session.get('user_id')
-    user = User.query.get_or_404(user_id)
-    
-    plan_id = request.json.get('plan_id')
-    if not plan_id:
-        return jsonify({'error': 'Plan ID requis'}), 400
-    
-    plan = SubscriptionPlan.query.get(plan_id)
-    if not plan or not plan.is_active:
-        return jsonify({'error': 'Plan invalide'}), 400
-    
-    # Désactiver les anciens abonnements actifs
-    old_subscriptions = UserSubscription.query.filter_by(
-        user_id=user_id,
-        is_active=True
-    ).all()
-    for sub in old_subscriptions:
-        sub.is_active = False
-    
-    # Créer le nouvel abonnement
-    start_date = datetime.utcnow()
-    expires_at = start_date + timedelta(days=plan.duration_days)
-    
-    subscription = UserSubscription(
-        user_id=user_id,
-        plan_id=plan_id,
-        start_date=start_date,
-        expires_at=expires_at,
-        is_active=True
-    )
-    db.session.add(subscription)
-    db.session.commit()
-    
-    log_action('admin_action', f"Abonnement {plan.name} attribué à {user.username}", 
-               user_id=user_id, admin_id=admin_id, severity='info')
-    
-    return jsonify({'success': True, 'expires_at': expires_at.isoformat()})
+    """Refuse l'ancien mécanisme d'activation d'abonnement."""
+    return jsonify({'success': False, 'error': 'Les accès se gèrent par crédits de prédiction.'}), 410
 
 
 # ========== GESTION DES PLANS TARIFAIRES ==========
@@ -322,90 +311,26 @@ def admin_set_subscription(user_id):
 @admin_bp.route('/plans')
 @require_admin
 def admin_plans():
-    """Gestion des plans tarifaires"""
-    plans = SubscriptionPlan.query.order_by(SubscriptionPlan.created_at.desc()).all()
-    template = get_admin_template('plans')
-    return render_template_string(template, plans=plans)
+    """Redirige l'ancienne page d'abonnements vers la gestion des crédits."""
+    return redirect(url_for('admin.admin_users'))
 
 
 @admin_bp.route('/plan/create', methods=['POST'])
 @require_admin
 def admin_create_plan():
-    """Créer un nouveau plan tarifaire"""
-    admin_id = session.get('user_id')
-    
-    name = request.json.get('name', '').strip()
-    description = request.json.get('description', '').strip()
-    predictions_per_day = int(request.json.get('predictions_per_day', 3))
-    duration_days = int(request.json.get('duration_days', 7))
-    duration_type = request.json.get('duration_type', 'week')
-    price_fcfa = float(request.json.get('price_fcfa', 0))
-    
-    if not name or price_fcfa <= 0:
-        return jsonify({'error': 'Données invalides'}), 400
-    
-    # Vérifier si le nom existe déjà
-    if SubscriptionPlan.query.filter_by(name=name).first():
-        return jsonify({'error': 'Un plan avec ce nom existe déjà'}), 400
-    
-    plan = SubscriptionPlan(
-        name=name,
-        description=description,
-        predictions_per_day=predictions_per_day,
-        duration_days=duration_days,
-        duration_type=duration_type,
-        price_fcfa=price_fcfa,
-        is_active=True,
-        created_by=admin_id
-    )
-    db.session.add(plan)
-    db.session.commit()
-    
-    log_action('admin_action', f"Plan créé: {name}", admin_id=admin_id, severity='info')
-    
-    return jsonify({'success': True, 'plan_id': plan.id})
+    return jsonify({'success': False, 'error': 'La gestion des accès se fait par crédits de prédiction.'}), 410
 
 
 @admin_bp.route('/plan/<int:plan_id>/update', methods=['POST'])
 @require_admin
 def admin_update_plan(plan_id):
-    """Modifier un plan tarifaire"""
-    admin_id = session.get('user_id')
-    plan = SubscriptionPlan.query.get_or_404(plan_id)
-    
-    plan.name = request.json.get('name', plan.name).strip()
-    plan.description = request.json.get('description', plan.description).strip()
-    plan.predictions_per_day = int(request.json.get('predictions_per_day', plan.predictions_per_day))
-    plan.duration_days = int(request.json.get('duration_days', plan.duration_days))
-    plan.duration_type = request.json.get('duration_type', plan.duration_type)
-    plan.price_fcfa = float(request.json.get('price_fcfa', plan.price_fcfa))
-    plan.is_active = request.json.get('is_active', plan.is_active)
-    
-    db.session.commit()
-    
-    log_action('admin_action', f"Plan modifié: {plan.name}", admin_id=admin_id, severity='info')
-    
-    return jsonify({'success': True})
+    return jsonify({'success': False, 'error': 'La gestion des accès se fait par crédits de prédiction.'}), 410
 
 
 @admin_bp.route('/plan/<int:plan_id>/delete', methods=['POST'])
 @require_admin
 def admin_delete_plan(plan_id):
-    """Supprimer un plan tarifaire"""
-    admin_id = session.get('user_id')
-    plan = SubscriptionPlan.query.get_or_404(plan_id)
-    
-    # Vérifier s'il y a des abonnements actifs
-    active_subs = UserSubscription.query.filter_by(plan_id=plan_id, is_active=True).count()
-    if active_subs > 0:
-        return jsonify({'error': f'Impossible de supprimer: {active_subs} abonnements actifs'}), 400
-    
-    plan.is_active = False
-    db.session.commit()
-    
-    log_action('admin_action', f"Plan désactivé: {plan.name}", admin_id=admin_id, severity='info')
-    
-    return jsonify({'success': True})
+    return jsonify({'success': False, 'error': 'La gestion des accès se fait par crédits de prédiction.'}), 410
 
 
 # ========== GESTION DES PRÉDICTIONS ==========

@@ -10,7 +10,7 @@ import os
 
 from models import (
     db, User, Prediction, Notification, UserPredictionAccess,
-    UserSubscription, SubscriptionPlan
+    FreePredictionAccess, PredictionCreditBalance, CreditPredictionAccess
 )
 from oracxpred_utils import (
     save_profile_photo, delete_profile_photo, create_persistent_session,
@@ -225,23 +225,10 @@ def user_profile():
     if not user:
         return redirect(url_for('user.user_login'))
     
-    # Récupérer l'abonnement actif
-    subscription = UserSubscription.query.filter_by(
-        user_id=user_id,
-        is_active=True
-    ).filter(
-        UserSubscription.expires_at > datetime.utcnow()
-    ).first()
-    
-    plan_info = None
-    if subscription and subscription.plan:
-        plan_info = {
-            'name': subscription.plan.name,
-            'predictions_per_day': subscription.plan.predictions_per_day,
-            'expires_at': subscription.expires_at.isoformat()
-        }
-    
-    # Statistiques
+    trial_used = bool(FreePredictionAccess.query.filter_by(user_id=user_id).first())
+    balance = PredictionCreditBalance.query.filter_by(user_id=user_id).first()
+    prediction_credits = balance.credits if balance else 0
+    predictions_used = CreditPredictionAccess.query.filter_by(user_id=user_id).count() + int(trial_used)
     predictions_viewed_today = UserPredictionAccess.query.filter_by(
         user_id=user_id,
         access_date=datetime.utcnow().date()
@@ -249,9 +236,10 @@ def user_profile():
     
     return render_template_string(USER_PROFILE_TEMPLATE,
         user=user,
-        subscription=subscription,
-        plan_info=plan_info,
-        predictions_viewed_today=predictions_viewed_today
+        trial_used=trial_used,
+        prediction_credits=prediction_credits,
+        predictions_used=predictions_used,
+        predictions_viewed_today=predictions_viewed_today,
     )
 
 
@@ -293,7 +281,9 @@ a{color:#315eea}
 <h1>Mon profil</h1>
 <div class="row"><strong>Nom d'utilisateur</strong><div>{{ user.username }}</div></div>
 <div class="row"><strong>E-mail</strong><div>{{ user.email or 'Non renseigné' }}</div></div>
-<div class="row"><strong>Abonnement</strong><div>{% if plan_info %}{{ plan_info.name }} — {{ plan_info.predictions_per_day }} prédictions par jour, jusqu'au {{ plan_info.expires_at[:10] }}{% else %}Aucun abonnement actif{% endif %}</div></div>
-<div class="row"><strong>Prédictions consultées aujourd'hui</strong><div>{{ predictions_viewed_today }}</div></div>
-<p class="muted"><a href="{{ url_for('home') }}">Retour à l'accueil</a> · <a href="{{ url_for('user.user_logout') }}">Se déconnecter</a></p>
+<div class="row"><strong>Prédiction d’essai</strong><div>{{ 'Utilisée' if trial_used else 'Disponible' }}</div></div>
+<div class="row"><strong>Prédictions restantes</strong><div>{{ prediction_credits }}</div></div>
+<div class="row"><strong>Prédictions déjà utilisées</strong><div>{{ predictions_used }}</div></div>
+<div class="row"><strong>Prédictions consultées aujourd’hui</strong><div>{{ predictions_viewed_today }}</div></div>
+<p class="muted"><a href="/subscription">Voir les forfaits de prédictions</a> · <a href="{{ url_for('home') }}">Retour aux matchs</a> · <a href="{{ url_for('user.user_logout') }}">Se déconnecter</a></p>
 </main></body></html>"""

@@ -48,30 +48,10 @@ class User(db.Model):
         return False
 
     def has_paid_access(self):
-        """Vérifie si l'utilisateur a un accès payant actif (nouveau système)"""
+        """Les anciens abonnements ne donnent plus accès; seul l'admin est illimité."""
         if not self.is_active:
             return False
-        if self.is_admin:
-            return True
-        
-        # Vérifier les abonnements actifs
-        active_subscription = UserSubscription.query.filter_by(
-            user_id=self.id,
-            is_active=True
-        ).filter(
-            UserSubscription.expires_at > datetime.utcnow()
-        ).first()
-        
-        if active_subscription:
-            return True
-        
-        # Fallback sur l'ancien système (legacy)
-        if self.subscription_status == 'active':
-            if self.subscription_expires_at and self.subscription_expires_at < datetime.utcnow():
-                return False
-            return self.subscription_plan in ['premium', 'vip']
-        
-        return False
+        return bool(self.is_admin)
 
     def get_active_subscription(self):
         """Récupère l'abonnement actif de l'utilisateur"""
@@ -98,9 +78,11 @@ class User(db.Model):
             return False
         if self.is_admin:
             return True
-        if self.has_paid_access():
+        trial = FreePredictionAccess.query.filter_by(user_id=self.id).first()
+        if not trial:
             return True
-        return FreePredictionAccess.query.filter_by(user_id=self.id).first() is None
+        balance = PredictionCreditBalance.query.filter_by(user_id=self.id).first()
+        return bool(balance and balance.credits > 0)
     
     def get_predictions_viewed_today(self):
         """Compte le nombre de prédictions consultées aujourd'hui"""
@@ -111,16 +93,8 @@ class User(db.Model):
         ).count()
     
     def can_view_more_predictions_today(self):
-        """Vérifie si l'utilisateur peut encore voir des prédictions aujourd'hui"""
-        if self.is_admin:
-            return True
-        
-        plan_limits = self.get_plan_limits()
-        if not plan_limits:
-            return False
-        
-        viewed_today = self.get_predictions_viewed_today()
-        return viewed_today < plan_limits['predictions_per_day']
+        """Compatibilité: les droits reposent désormais sur l'essai et les crédits."""
+        return self.can_view_predictions()
 
     def __repr__(self) -> str:
         return f"<User {self.username}>"
@@ -475,6 +449,40 @@ class FreePredictionAccess(db.Model):
 
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, unique=True, index=True)
+    match_id = db.Column(db.String(80), nullable=False)
+    accessed_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+
+class PredictionCreditBalance(db.Model):
+    """Solde de prédictions prépayées attribué par l'administrateur."""
+    __tablename__ = "prediction_credit_balances"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, unique=True, index=True)
+    credits = db.Column(db.Integer, nullable=False, default=0)
+    updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class PredictionCreditTransaction(db.Model):
+    """Historique des crédits ajoutés et des prédictions consommées."""
+    __tablename__ = "prediction_credit_transactions"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
+    amount = db.Column(db.Integer, nullable=False)  # Positif pour achat, -1 à chaque prédiction
+    reason = db.Column(db.String(40), nullable=False)
+    match_id = db.Column(db.String(80), nullable=True)
+    admin_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+
+class CreditPredictionAccess(db.Model):
+    """Évite de débiter de nouveau un utilisateur qui rouvre la même prédiction."""
+    __tablename__ = "credit_prediction_access"
+    __table_args__ = (db.UniqueConstraint('user_id', 'match_id', name='uq_credit_prediction_user_match'),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
     match_id = db.Column(db.String(80), nullable=False)
     accessed_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
 

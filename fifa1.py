@@ -6,6 +6,7 @@ import datetime
 import random
 import re
 import json
+import urllib.parse
 import secrets
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -38,7 +39,8 @@ NUMPY_DISPONIBLE = False
 
 from models import (
     db, User, SystemLog, Prediction, Alert, AccessLog,
-    SubscriptionPlan, UserSubscription, UserPredictionAccess, FreePredictionAccess, Notification,
+    UserPredictionAccess, FreePredictionAccess,
+    PredictionCreditBalance, PredictionCreditTransaction, CreditPredictionAccess, Notification,
     PersistentSession, BackupLog, PredictionSchedule, CollectedMatch, MatchCollectionLog
 )
 from prediction_manager import (
@@ -222,34 +224,6 @@ with app.app_context():
     except Exception as e:
         print(f"⚠️ Erreur lors de l'initialisation des unique_id: {e}")
     
-    # Créer les plans par défaut s'ils n'existent pas et si un admin existe
-    if SubscriptionPlan.query.count() == 0:
-        admin_user = User.query.filter_by(is_admin=True).first()
-        if admin_user:
-            default_plans = [
-                {'name': 'Plan 1 Semaine', 'predictions_per_day': 3, 'duration_days': 7,
-                 'duration_type': 'week', 'price_fcfa': 5000, 'description': '3 prédictions/jour - 1 semaine'},
-                {'name': 'Plan 1 Mois', 'predictions_per_day': 3, 'duration_days': 30,
-                 'duration_type': 'month', 'price_fcfa': 9500, 'description': '3 prédictions/jour - 1 mois'},
-                {'name': 'Plan Longue Durée', 'predictions_per_day': 3, 'duration_days': 90,
-                 'duration_type': 'long', 'price_fcfa': 18000, 'description': '3 prédictions/jour - durée longue'},
-            ]
-
-            for plan_data in default_plans:
-                plan = SubscriptionPlan(
-                    name=plan_data['name'],
-                    description=plan_data['description'],
-                    predictions_per_day=plan_data['predictions_per_day'],
-                    duration_days=plan_data['duration_days'],
-                    duration_type=plan_data['duration_type'],
-                    price_fcfa=plan_data['price_fcfa'],
-                    is_active=True,
-                    created_by=admin_user.id
-                )
-                db.session.add(plan)
-            db.session.commit()
-            print("Plans d'abonnement par défaut créés")
-
 # Enregistrer les blueprints
 try:
     from admin_routes import admin_bp
@@ -287,29 +261,34 @@ def require_paid_access(f):
         if not user:
             return redirect(url_for('user_login'))
         if not user.can_view_predictions():
-            session['error_message'] = "Votre prédiction gratuite a été utilisée. Contactez l'administrateur pour continuer."
+            session['error_message'] = "Aucun crédit de prédiction disponible. Contactez l'administrateur pour recharger votre solde."
             return redirect(url_for('subscription_plans'))
         return f(*args, **kwargs)
     return decorated_function
 
 
 def prediction_access_for(user, match_id):
-    """Autorise l'admin/abonné, ou l'unique match gratuit déjà attribué au compte."""
+    """Applique l'essai unique puis les crédits prépayés; seul l'admin est illimité."""
     if not user:
         return "login"
     if not user.is_active:
         return "disabled"
-    if user.is_admin or user.has_paid_access():
+    if user.is_admin:
         return "unlimited"
-    access = FreePredictionAccess.query.filter_by(user_id=user.id).first()
-    if not access:
+    trial = FreePredictionAccess.query.filter_by(user_id=user.id).first()
+    if not trial:
         return "trial"
-    return "same_match" if access.match_id == str(match_id) else "contact_admin"
+    if trial.match_id == str(match_id):
+        return "same_trial"
+    if CreditPredictionAccess.query.filter_by(user_id=user.id, match_id=str(match_id)).first():
+        return "same_credit"
+    balance = PredictionCreditBalance.query.filter_by(user_id=user.id).first()
+    return "credit" if balance and balance.credits > 0 else "no_credits"
 
 
 def record_free_prediction(user, match_id):
     """Consomme l'essai après réception effective d'une analyse fournisseur."""
-    if not user or user.is_admin or user.has_paid_access():
+    if not user or user.is_admin:
         return True
     access = FreePredictionAccess.query.filter_by(user_id=user.id).first()
     if access:
@@ -322,6 +301,61 @@ def record_free_prediction(user, match_id):
         db.session.rollback()
         access = FreePredictionAccess.query.filter_by(user_id=user.id).first()
         return bool(access and access.match_id == str(match_id))
+
+
+def prediction_credit_balance(user_id):
+    balance = PredictionCreditBalance.query.filter_by(user_id=user_id).first()
+    return balance.credits if balance else 0
+
+
+def consume_prediction_credit(user, match_id):
+    """Débite atomiquement un crédit pour une nouvelle prédiction de match."""
+    match_id = str(match_id)
+    if CreditPredictionAccess.query.filter_by(user_id=user.id, match_id=match_id).first():
+        return True
+    try:
+        changed = (PredictionCreditBalance.query.filter_by(user_id=user.id)
+                   .filter(PredictionCreditBalance.credits > 0)
+                   .update({PredictionCreditBalance.credits: PredictionCreditBalance.credits - 1},
+                           synchronize_session=False))
+        if changed != 1:
+            db.session.rollback()
+            return False
+        db.session.add(CreditPredictionAccess(user_id=user.id, match_id=match_id))
+        db.session.add(PredictionCreditTransaction(
+            user_id=user.id, amount=-1, reason="prediction", match_id=match_id))
+        db.session.commit()
+        return True
+    except Exception:
+        db.session.rollback()
+        return bool(CreditPredictionAccess.query.filter_by(user_id=user.id, match_id=match_id).first())
+
+
+def prediction_contact_details():
+    """Coordonnées et tarifs du support; le numéro se configure via ADMIN_WHATSAPP."""
+    number = re.sub(r"\D", "", os.getenv("ADMIN_WHATSAPP", "2250100150593"))
+    message = "Bonjour, je souhaite acheter des prédictions : 10 pour 750 FCFA ou 20 pour 1500 FCFA."
+    custom_message = "Bonjour, je souhaite discuter d'une offre personnalisée de prédictions."
+    url = f"https://wa.me/{number}?text={urllib.parse.quote(message)}" if number else None
+    custom_url = f"https://wa.me/{number}?text={urllib.parse.quote(custom_message)}" if number else None
+    return {"number": number or None, "url": url, "custom_url": custom_url,
+            "prices": [{"credits": 10, "price_fcfa": 750}, {"credits": 20, "price_fcfa": 1500}]}
+
+
+def prediction_contact_html():
+    contact = prediction_contact_details()
+    whatsapp = (f'<a href="{contact["url"]}" target="_blank" rel="noopener">Contacter l’administrateur sur WhatsApp</a>'
+                if contact["url"] else '<p>Contact WhatsApp de l’administrateur non configuré.</p>')
+    return (
+        '<section style="margin:20px 0;padding:22px;border-radius:12px;'
+        'background:#fff7ed;color:#7c2d12;text-align:center">'
+        '<h3>Plus de prédictions disponibles</h3>'
+        '<p>Contactez l’administrateur pour créditer votre compte :</p>'
+        '<p><strong>10 PREDICTIONS : 750 FCFA</strong><br><strong>20 PREDICTIONS : 1500 FCFA</strong></p>'
+        f'{whatsapp}'
+        + (f'<p><a href="{contact["custom_url"]}" target="_blank" rel="noopener">Discuter d’une offre personnalisée avec l’administrateur</a></p>' if contact["custom_url"] else '')
+        + '</section>'
+    )
 
 @app.route('/coupon')
 def coupon_generator():
@@ -386,22 +420,19 @@ def api_generate_coupon():
     """Generate one real, API-backed recommendation per requested fixture."""
     user = get_current_user()
     access_state = prediction_access_for(user, "coupon")
-    if access_state == "contact_admin" and user:
-        # Un coupon gratuit peut être revu pour le même match, jamais étendu à d'autres matchs.
-        access_state = "same_match"
     if access_state == "login":
         return jsonify(success=False, error="Connectez-vous pour générer un coupon."), 401
     if access_state == "disabled":
         return jsonify(success=False, error="Ce compte est désactivé. Contactez l'administrateur."), 403
-    if access_state == "contact_admin":
-        return jsonify(success=False, error="Votre prédiction gratuite a été utilisée. Contactez l'administrateur pour continuer."), 403
+    if access_state == "no_credits":
+        access_state = "reuse"
     payload = request.get_json(silent=True) or {}
     try:
         match_count = max(1, min(10, int(payload.get("count", 3))))
         minimum_probability = max(0.0, min(1.0, float(payload.get("risk_threshold", 55)) / 100))
     except (TypeError, ValueError):
         return jsonify(success=False, error="Paramètres de coupon invalides."), 400
-    if access_state in ("trial", "same_match"):
+    if access_state == "trial":
         match_count = 1
 
     league_family = str(payload.get("league", "Toutes"))[:40]
@@ -421,9 +452,12 @@ def api_generate_coupon():
     }
     now = datetime.datetime.now(datetime.timezone.utc).timestamp()
     matches = coupon_league_matches(matches, league_family)
-    if access_state == "same_match":
-        free_access = FreePredictionAccess.query.filter_by(user_id=user.id).first()
-        matches = [match for match in matches if str(match.get("I")) == free_access.match_id]
+    if access_state == "reuse":
+        reusable_match_ids = {a.match_id for a in CreditPredictionAccess.query.filter_by(user_id=user.id).all()}
+        trial_match = FreePredictionAccess.query.filter_by(user_id=user.id).first()
+        if trial_match:
+            reusable_match_ids.add(trial_match.match_id)
+        matches = [match for match in matches if str(match.get("I")) in reusable_match_ids]
     upcoming = []
     for match in matches:
         if not isinstance(match, dict) or not match.get("I") or not match.get("O1") or not match.get("O2"):
@@ -436,6 +470,11 @@ def api_generate_coupon():
             upcoming.append(match)
     upcoming.sort(key=lambda match: float(match.get("S") or 0))
     if not upcoming:
+        if access_state == "reuse":
+            contact = prediction_contact_details()
+            return jsonify(success=False,
+                           error="Aucun crédit disponible. Contactez l’administrateur : 10 PREDICTIONS pour 750 FCFA ou 20 PREDICTIONS pour 1500 FCFA.",
+                           contact=contact), 403
         return jsonify(success=True, picks=[], providers=[], feed=feed_metadata, total_odds=None,
                        message="Aucun match à venir ne correspond à cette famille de ligue.")
 
@@ -498,8 +537,30 @@ def api_generate_coupon():
             if len(picks) >= match_count:
                 break
     picks = picks[:match_count]
-    if picks and access_state == "trial" and not record_free_prediction(user, picks[0]["match_id"]):
-        return jsonify(success=False, error="Votre prédiction gratuite a été utilisée. Contactez l'administrateur pour continuer."), 403
+    had_generated_picks = bool(picks)
+    granted_picks = []
+    for pick in picks:
+        match_key = pick["match_id"]
+        trial_use = FreePredictionAccess.query.filter_by(user_id=user.id, match_id=match_key).first()
+        credit_use = CreditPredictionAccess.query.filter_by(user_id=user.id, match_id=match_key).first()
+        if trial_use or credit_use or user.is_admin:
+            granted_picks.append(pick)
+        elif access_state == "trial":
+            if record_free_prediction(user, match_key):
+                granted_picks.append(pick)
+        elif consume_prediction_credit(user, match_key):
+            granted_picks.append(pick)
+    picks = granted_picks
+    if had_generated_picks and not picks:
+        contact = prediction_contact_details()
+        return jsonify(success=False,
+                       error="Votre solde est épuisé. Contactez l’administrateur : 10 PREDICTIONS pour 750 FCFA ou 20 PREDICTIONS pour 1500 FCFA.",
+                       contact=contact), 403
+    if not picks and access_state == "reuse":
+        contact = prediction_contact_details()
+        return jsonify(success=False,
+                       error="Aucun nouveau crédit disponible. Contactez l’administrateur : 10 PREDICTIONS pour 750 FCFA ou 20 PREDICTIONS pour 1500 FCFA.",
+                       contact=contact), 403
     total_odds = 1.0
     for pick in picks:
         if pick.get("fair_odds"):
@@ -767,7 +828,8 @@ def admin_dashboard():
         return redirect(url_for('user_login'))
 
     users = User.query.order_by(User.created_at.desc()).all()
-    return render_template_string(ADMIN_DASHBOARD_TEMPLATE, users=users)
+    credit_balances = {b.user_id: b.credits for b in PredictionCreditBalance.query.all()}
+    return render_template_string(ADMIN_DASHBOARD_TEMPLATE, users=users, credit_balances=credit_balances)
 
 
 @app.route('/admin/user/<int:user_id>/delete', methods=['POST'])
@@ -820,27 +882,10 @@ def admin_approve_user(user_id):
 
 @app.route('/admin/user/<int:user_id>/set_plan', methods=['POST'])
 def admin_set_plan(user_id):
-    """Définir le plan d'abonnement d'un utilisateur"""
+    """Ancienne route conservée pour compatibilité; l'accès se gère désormais en crédits."""
     if not is_admin():
         return redirect(url_for('user_login'))
-    
-    user = User.query.get_or_404(user_id)
-    admin_user = User.query.get(session.get('admin_id'))
-    plan = request.form.get('plan', 'free')
-    status = request.form.get('status', 'inactive')
-    
-    if plan in ['free', 'premium', 'vip']:
-        user.subscription_plan = plan
-        user.subscription_status = status
-        if status == 'active':
-            # Ajouter 30 jours par défaut
-            from datetime import timedelta
-            user.subscription_expires_at = datetime.datetime.utcnow() + timedelta(days=30)
-        db.session.commit()
-        log_action('admin_action', f"Plan modifié pour {user.username}: {plan} ({status})", 
-                   admin_id=admin_user.id if admin_user else None, user_id=user_id, severity='info')
-    
-    return redirect(url_for('admin_dashboard'))
+    return redirect(url_for('admin.admin_users'))
 
 
 # Route d'inscription gérée par user_bp
@@ -865,16 +910,24 @@ def user_logout():
     from user_routes import user_bp
     return user_bp.view_functions['user_logout']()
 
+PREDICTION_CREDITS_TEMPLATE = """<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Crédits de prédiction · Luna</title>
+<style>*{box-sizing:border-box}body{margin:0;min-height:100vh;padding:24px;background:#0f172a;color:#f8fafc;font:16px system-ui,sans-serif;display:grid;place-items:center}.card{width:min(720px,100%);background:#172033;border:1px solid #2d3b53;border-radius:24px;padding:clamp(24px,5vw,48px);box-shadow:0 24px 80px #0005}a{color:#a3e635}.eyebrow{color:#a3e635;font-weight:700;letter-spacing:.12em;text-transform:uppercase}h1{font-size:clamp(30px,6vw,46px);margin:12px 0}.muted{color:#b6c1d2;line-height:1.65}.balance{padding:15px 18px;margin:22px 0;background:#202d43;border-radius:14px}.prices{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin:24px 0}.price{padding:20px;border:1px solid #3c4a62;border-radius:16px;background:#111a2a}.price b{display:block;color:#a3e635;font-size:26px;margin-top:8px}.button{display:inline-flex;padding:14px 20px;background:#a3e635;color:#152009;border-radius:12px;text-decoration:none;font-weight:800;margin-top:8px}.button:hover{background:#bef264}.foot{margin-top:24px;font-size:13px;color:#9aa8bd}</style></head><body><main class="card"><div class="eyebrow">Luna · prédictions</div><h1>Des prédictions à la carte</h1>
+<p class="muted">Votre compte reçoit une prédiction d’essai. Ensuite, l’administrateur ajoute des prédictions à votre solde après votre demande WhatsApp.</p>
+{% if current_user %}<div class="balance">Solde actuel : <strong>{{ credits }} prédiction{{ 's' if credits != 1 else '' }}</strong> · Essai gratuit : {{ 'déjà utilisé' if trial_used else 'disponible' }}</div>{% else %}<div class="balance">Connectez-vous ou créez un compte pour recevoir votre prédiction d’essai.</div>{% endif %}
+<div class="prices"><section class="price"><span>OFFRE</span><b>10 PREDICTIONS</b><span>750 FCFA</span></section><section class="price"><span>OFFRE</span><b>20 PREDICTIONS</b><span>1500 FCFA</span></section><section class="price"><span>OFFRE PERSONNALISÉE</span><b>À discuter</b><span>Échange direct avec l’administrateur</span></section></div>
+{% if contact.url %}<a class="button" href="{{ contact.url }}" target="_blank" rel="noopener">Choisir une offre WhatsApp</a>{% elif contact.number %}<p>WhatsApp : +{{ contact.number }}</p>{% endif %}
+{% if contact.custom_url %}<p><a href="{{ contact.custom_url }}" target="_blank" rel="noopener">Discuter d’une offre personnalisée avec l’administrateur</a></p>{% endif %}
+<p class="foot">L’administrateur crédite votre compte après confirmation. <a href="/">Retour aux matchs</a></p></main></body></html>"""
+
 @app.route('/subscription')
 def subscription_plans():
-    """Page des plans d'abonnement"""
+    """Page des crédits prépayés, les anciens abonnements ne gèrent plus l'accès."""
     current_user = get_current_user()
-    error_message = session.pop('error_message', None)
-    
-    return render_template_string(SUBSCRIPTION_PLANS_TEMPLATE, 
-        current_user=current_user,
-        error_message=error_message
-    )
+    trial_used = bool(current_user and FreePredictionAccess.query.filter_by(user_id=current_user.id).first())
+    credits = prediction_credit_balance(current_user.id) if current_user else 0
+    return render_template_string(PREDICTION_CREDITS_TEMPLATE, current_user=current_user,
+                                  trial_used=trial_used, credits=credits,
+                                  contact=prediction_contact_details())
 
 @app.route('/admin/oracx-admin')
 def oracx_admin():
@@ -884,7 +937,7 @@ def oracx_admin():
     
     # Récupérer les statistiques
     total_users = User.query.count()
-    active_subscriptions = User.query.filter_by(subscription_status='active').count()
+    active_subscriptions = sum(b.credits for b in PredictionCreditBalance.query.all())
     pending_approvals = 0  # L'approbation des comptes n'est plus requise.
     recent_logs = SystemLog.query.order_by(SystemLog.created_at.desc()).limit(50).all()
     
@@ -1375,25 +1428,29 @@ def match_details(match_id):
         # Une prédiction d'essai est accordée au premier match analysé du compte.
         current_user = get_current_user()
         prediction_access = prediction_access_for(current_user, route_match_id)
-        if prediction_access in ("unlimited", "trial", "same_match"):
+        if prediction_access in ("unlimited", "trial", "same_trial", "same_credit", "credit"):
             prediction_analysis = analyze_match(match)
             prediction_section_html = render_match_section(prediction_analysis, team1, team2)
             trial_granted = True
             if (prediction_access == "trial" and prediction_analysis.get("providers_ok", 0) > 0):
                 trial_granted = record_free_prediction(current_user, route_match_id)
-            if prediction_access == "trial" and not trial_granted:
-                prediction_section_html = (
-                    '<section style="margin:20px 0;padding:22px;border-radius:12px;'
-                    'background:#fff7ed;color:#7c2d12;text-align:center">'
-                    '<h3>Accès aux prédictions</h3><p>Votre prédiction gratuite a déjà été utilisée. '
-                    'Contactez l’administrateur pour continuer.</p></section>'
-                )
+            if (prediction_access == "credit" and prediction_analysis.get("providers_ok", 0) > 0):
+                trial_granted = consume_prediction_credit(current_user, route_match_id)
+            if not trial_granted:
+                prediction_section_html = prediction_contact_html()
             elif prediction_access == "trial" and prediction_analysis.get("providers_ok", 0) > 0:
                 prediction_section_html = (
                     '<div style="margin:12px 0;padding:12px 16px;border-radius:10px;'
                     'background:#ecfdf5;color:#166534;font-weight:600">'
-                    'Votre prédiction gratuite a été utilisée. Contactez l’administrateur '
-                    'pour accéder aux prochaines prédictions.</div>' + prediction_section_html
+                    'Prédiction d’essai utilisée. Pour continuer, choisissez un forfait ci-dessous.'
+                    '</div>' + prediction_contact_html() + prediction_section_html
+                )
+            elif prediction_access == "credit" and prediction_analysis.get("providers_ok", 0) > 0:
+                prediction_section_html = (
+                    f'<div style="margin:12px 0;padding:12px 16px;border-radius:10px;'
+                    f'background:#ecfdf5;color:#166534;font-weight:600">'
+                    f'1 prédiction utilisée · solde restant : {prediction_credit_balance(current_user.id)}.'
+                    f'</div>' + prediction_section_html
                 )
         elif prediction_access == "login":
             prediction_section_html = (
@@ -1406,12 +1463,7 @@ def match_details(match_id):
         elif prediction_access == "disabled":
             prediction_section_html = '<p>Ce compte est désactivé. Contactez l’administrateur.</p>'
         else:
-            prediction_section_html = (
-                '<section style="margin:20px 0;padding:22px;border-radius:12px;'
-                'background:#fff7ed;color:#7c2d12;text-align:center">'
-                '<h3>Accès aux prédictions</h3><p>Votre prédiction gratuite a déjà été utilisée. '
-                'Contactez l’administrateur pour continuer.</p></section>'
-            )
+            prediction_section_html = prediction_contact_html()
         # --- Paris alternatifs ---
         paris_alternatifs = []
         # 1. E (marchés principaux et alternatifs)
@@ -3639,7 +3691,7 @@ ADMIN_DASHBOARD_TEMPLATE = """<!DOCTYPE html>
                     <th>Username</th>
                     <th>Email</th>
                     <th>Rôle</th>
-                    <th>Plan</th>
+                    <th>Prédictions disponibles</th>
                     <th>Créé le</th>
                     <th>Dernière connexion</th>
                     <th>Actions</th>
@@ -3666,11 +3718,7 @@ ADMIN_DASHBOARD_TEMPLATE = """<!DOCTYPE html>
                     {% endif %}
                 </td>
                 <td>
-                    <strong style="text-transform:uppercase;">{{ u.subscription_plan }}</strong>
-                    <br><small style="color:#666;">{{ u.subscription_status }}</small>
-                    {% if u.subscription_expires_at %}
-                        <br><small style="color:#999; font-size:11px;">Exp: {{ u.subscription_expires_at.strftime('%d/%m/%Y') if u.subscription_expires_at else '—' }}</small>
-                    {% endif %}
+                    <strong>{{ credit_balances.get(u.id, 0) }}</strong>
                 </td>
                 <td>{{ u.created_at.strftime('%d/%m/%Y') if u.created_at else '—' }}</td>
                 <td>{{ u.last_login_at.strftime('%d/%m/%Y %H:%M') if u.last_login_at else 'Jamais' }}</td>
@@ -3683,19 +3731,14 @@ ADMIN_DASHBOARD_TEMPLATE = """<!DOCTYPE html>
                         <button class="btn btn-toggle" type="submit">🎯 Réinitialiser l’essai</button>
                     </form>
                     {% endif %}
-                    <form method="post" action="/admin/user/{{ u.id }}/set_plan" style="display:inline;">
-                        <select name="plan" style="padding:6px; border-radius:6px; margin-right:5px;">
-                            <option value="free" {% if u.subscription_plan=='free' %}selected{% endif %}>Free</option>
-                            <option value="premium" {% if u.subscription_plan=='premium' %}selected{% endif %}>Premium</option>
-                            <option value="vip" {% if u.subscription_plan=='vip' %}selected{% endif %}>VIP</option>
-                        </select>
-                        <select name="status" style="padding:6px; border-radius:6px; margin-right:5px;">
-                            <option value="inactive" {% if u.subscription_status=='inactive' %}selected{% endif %}>Inactif</option>
-                            <option value="active" {% if u.subscription_status=='active' %}selected{% endif %}>Actif</option>
-                            <option value="expired" {% if u.subscription_status=='expired' %}selected{% endif %}>Expiré</option>
-                        </select>
-                        <button class="btn btn-toggle" type="submit">💳 Modifier Plan</button>
-                    </form>
+                    {% if not u.is_admin %}<form method="post" action="/admin/user/{{ u.id }}/add-prediction-credits" style="display:inline;">
+                        <button class="btn btn-toggle" type="submit" name="credits" value="10">+10 · 750 FCFA</button>
+                        <button class="btn btn-toggle" type="submit" name="credits" value="20">+20 · 1500 FCFA</button>
+                    </form>{% endif %}
+                    {% if not u.is_admin %}<form method="post" action="/admin/user/{{ u.id }}/add-prediction-credits" style="display:inline;">
+                        <input type="number" name="custom_credits" min="1" max="1000" placeholder="Crédits personnalisés" required>
+                        <button class="btn btn-toggle" type="submit">Ajouter après accord</button>
+                    </form>{% endif %}
                     {% if not u.is_admin %}
                     <form method="post" action="/admin/user/{{ u.id }}/delete" style="display:inline;">
                         <button class="btn btn-danger" type="submit" onclick="return confirm('Êtes-vous sûr de vouloir supprimer cet utilisateur ?')">🗑️ Supprimer</button>
@@ -4462,11 +4505,7 @@ ORACX_ADMIN_TEMPLATE = """<!DOCTYPE html>
         </div>
         <div class="stat-card">
             <div class="stat-value">{{ active_subscriptions }}</div>
-            <div class="stat-label">Abonnements Actifs</div>
-        </div>
-        <div class="stat-card">
-            <div class="stat-value">{{ pending_approvals }}</div>
-            <div class="stat-label">Validation des comptes non requise</div>
+            <div class="stat-label">Prédictions restantes</div>
         </div>
     </div>
     
