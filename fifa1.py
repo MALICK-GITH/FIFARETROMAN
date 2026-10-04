@@ -447,8 +447,10 @@ with app.app_context():
 try:
     from admin_routes import admin_bp
     from user_routes import user_bp
+    from assistant_routes import assistant_bp
     app.register_blueprint(admin_bp)
     app.register_blueprint(user_bp)
+    app.register_blueprint(assistant_bp)
 except ImportError as e:
     print(f"⚠️ Impossible de charger les blueprints: {e}")
 
@@ -5570,6 +5572,7 @@ TEMPLATE = """<!DOCTYPE html>
         <div class="main-logo-main">ORACXPRED</div>
         <div class="main-logo-sub">METAPHORE</div>
     <a href="/coupon" style="display:inline-flex;align-items:center;margin:8px 0 0;padding:9px 14px;border-radius:10px;background:linear-gradient(135deg,#667eea,#764ba2);color:#fff;font-size:12px;font-weight:800;text-decoration:none;box-shadow:0 4px 14px #667eea55;">✦ Générateur de coupons Luna</a>
+    <a href="/assistant" style="display:inline-flex;align-items:center;margin:8px 0 0 6px;padding:9px 14px;border-radius:10px;background:linear-gradient(135deg,#667eea,#764ba2);color:#fff;font-size:12px;font-weight:800;text-decoration:none;">✦ Assistant IA</a>
     <a href="/suivi" style="display:inline-flex;align-items:center;margin:8px 0 0 6px;padding:9px 14px;border-radius:10px;background:#eef0ff;color:#515db3;font-size:12px;font-weight:800;text-decoration:none;">Suivi des prédictions</a>
     </div>
     {% if feed_source != '888starz' %}

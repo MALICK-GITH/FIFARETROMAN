@@ -9,3 +9,9 @@ services:
         value: 3.11.0
       - key: PORT
         value: 10000
+      - key: BYNARA_API_KEY
+        sync: false
+      - key: BYNARA_API_BASE
+        value: https://router.bynara.id/v1
+      - key: BYNARA_MODEL
+        value: laguna-s-2.1
