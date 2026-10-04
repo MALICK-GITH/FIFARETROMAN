@@ -202,11 +202,11 @@ ADMIN_USERS_TEMPLATE = """<!doctype html><html lang="fr"><head><meta charset="ut
 <td>{{ 'Administrateur' if user.is_admin else 'Utilisateur' }}</td><td>{{ 'Actif' if user.is_active else 'Désactivé' }}</td>
 <td>{% if user.id in used_trial_ids %}Utilisée{% else %}Disponible{% endif %}</td>
 <td>{{ credit_balances.get(user.id, 0) }}</td><td class="actions">
-{% if not user.is_admin %}<form method="post" action="/admin/user/{{ user.id }}/toggle_active"><button>{{ 'Réactiver' if not user.is_active else 'Désactiver' }}</button></form>
-<form method="post" action="/admin/user/{{ user.id }}/add-prediction-credits"><button name="credits" value="10">+10 · 750 FCFA</button><button name="credits" value="20">+20 · 1500 FCFA</button></form>
-<form method="post" action="/admin/user/{{ user.id }}/add-prediction-credits"><input type="number" name="custom_credits" min="1" max="1000" placeholder="Crédits personnalisés" required><button>Ajouter après accord</button></form>
-<form method="post" action="/admin/user/{{ user.id }}/reset-free-prediction"><button>Réinitialiser l’essai</button></form>
-<form method="post" action="/admin/user/{{ user.id }}/toggle_admin"><button>Promouvoir admin</button></form>{% endif %}</td></tr>{% endfor %}
+{% if not user.is_admin %}<form method="post" action="/admin/user/{{ user.id }}/toggle_active"><button class="admin-action--toggle">{{ 'Réactiver' if not user.is_active else 'Désactiver' }}</button></form>
+<form method="post" action="/admin/user/{{ user.id }}/add-prediction-credits"><button class="admin-action--credit" name="credits" value="10">+10 · 750 FCFA</button><button class="admin-action--credit" name="credits" value="20">+20 · 1500 FCFA</button></form>
+<form method="post" action="/admin/user/{{ user.id }}/add-prediction-credits"><input type="number" name="custom_credits" min="1" max="1000" placeholder="Crédits personnalisés" required><button class="admin-action--custom">Ajouter après accord</button></form>
+<form method="post" action="/admin/user/{{ user.id }}/reset-free-prediction"><button class="admin-action--trial">Réinitialiser l’essai</button></form>
+<form method="post" action="/admin/user/{{ user.id }}/toggle_admin"><button class="admin-action--role">Promouvoir admin</button></form>{% endif %}</td></tr>{% endfor %}
 </tbody></table></main></body></html>"""
 
 

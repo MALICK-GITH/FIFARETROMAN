@@ -516,7 +516,7 @@ class SystemePredictionQuantique:
         print(f"      🔍 Détection: '{nom_pari}' | G={groupe} | T={type_pari}")
 
         # PRIORITÉ ABSOLUE : Détection des TOTAUX de l'API
-        if groupe == 17:  # Groupe TOTAUX selon l'API 1xbet
+        if groupe == 17:  # Groupe des totaux du flux BetB2B
             print(f"      ✅ TOTAL API détecté (Groupe 17)")
             return 'TOTAL_BUTS'
 

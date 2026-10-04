@@ -106,26 +106,16 @@ def test_app_startup():
         return False
 
 def test_api_connection():
-    """Tester la connexion à l'API 1xbet"""
-    print("\n🌐 Test de connexion à l'API...")
+    """Tester le flux 888Starz via le relais backend de l'application."""
+    print("\n🌐 Test de connexion au flux 888Starz...")
     try:
-        api_url = "https://1xbet.com/service-api/LiveFeed/Get1x2_VZip?sports=85&count=40&lng=fr&gr=285&mode=4&country=96&getEmpty=true&virtualSports=true&noFilterBlockEvent=true"
-        
-        print("   - Tentative de connexion à l'API 1xbet...")
-        response = requests.get(api_url, timeout=10)
-        
-        if response.status_code == 200:
-            data = response.json()
-            if data.get("Value"):
-                print(f"✅ API accessible - {len(data['Value'])} matchs récupérés")
-                return True
-            else:
-                print("⚠️ API accessible mais aucune donnée")
-                return False
-        else:
-            print(f"❌ API non accessible - Code: {response.status_code}")
-            return False
-            
+        import fifa1
+        matches = fifa1.fetch_live_matches()
+        if matches:
+            print(f"✅ Flux 888Starz accessible - {len(matches)} matchs récupérés")
+            return True
+        print("⚠️ Flux 888Starz accessible mais aucune donnée")
+        return False
     except requests.exceptions.Timeout:
         print("❌ Timeout lors de la connexion à l'API")
         return False

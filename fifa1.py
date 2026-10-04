@@ -55,6 +55,8 @@ from oracxpred_utils import (
 import uuid
 
 app = Flask(__name__)
+from admin_ui import install_admin_ui
+install_admin_ui(app)
 app.config["SQLALCHEMY_DATABASE_URI"] = os.getenv("DATABASE_URL", "sqlite:///oracxpred.db")
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
 
@@ -158,11 +160,6 @@ MATCH_API_URL = (
     "?sports=85&count=40&lng=fr&gr=789&mode=4&country=96&partner=233"
     "&getEmpty=true&virtualSports=true&noFilterBlockEvent=true"
 )
-MATCH_API_FALLBACK_URL = (
-    "https://1xbet.mobi/service-api/LiveFeed/Get1x2_VZip"
-    "?sports=85&count=40&lng=fr&gr=285&mode=4&country=96&partner=233"
-    "&getEmpty=true&virtualSports=true&noFilterBlockEvent=true"
-)
 MATCH_API_HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
@@ -170,6 +167,7 @@ MATCH_API_HEADERS = {
     ),
     "Accept": "application/json, text/plain, */*",
     "Accept-Language": "fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7",
+    "Cache-Control": "public, max-age=5",
 }
 MATCH_FEED_PROXY = os.getenv("MATCH_FEED_PROXY", "").strip()
 MATCH_FEED_MIN_INTERVAL = datetime.timedelta(seconds=12)
@@ -183,7 +181,7 @@ _MATCH_FEED_LAST_FAILURE = None
 
 
 def fetch_live_matches(with_metadata=False):
-    """Charge les matchs en mobile UA, bascule sur 1xBet et limite le débit."""
+    """Charge exclusivement le flux 888Starz et limite le débit des appels."""
     global _MATCH_FEED_MEMORY, _MATCH_FEED_MEMORY_AT, _MATCH_FEED_MEMORY_SOURCE
     global _MATCH_FEED_MEMORY_STALE, _MATCH_FEED_LAST_ATTEMPT_AT, _MATCH_FEED_LAST_FAILURE
     cache_path = os.path.join(app.instance_path, "live_matches_cache.json")
@@ -201,56 +199,52 @@ def fetch_live_matches(with_metadata=False):
         _MATCH_FEED_LAST_ATTEMPT_AT = now
         _MATCH_FEED_LAST_FAILURE = None
 
-        failures = []
         proxies = {"http": MATCH_FEED_PROXY, "https": MATCH_FEED_PROXY} if MATCH_FEED_PROXY else None
-        feeds = (("888starz", MATCH_API_URL, "https://888starz.bet/"),
-                 ("1xbet.mobi", MATCH_API_FALLBACK_URL, "https://1xbet.mobi/"))
-        for source, feed_url, referer in feeds:
-            headers = {**MATCH_API_HEADERS, "Referer": referer}
+        try:
+            response = requests.get(
+                MATCH_API_URL,
+                headers={**MATCH_API_HEADERS, "Referer": "https://888starz.bet/"},
+                proxies=proxies,
+                timeout=12,
+            )
+            response.raise_for_status()
+            payload = response.json()
+            if not isinstance(payload, dict) or payload.get("Success") is not True:
+                raise ValueError("Le flux 888Starz n'a pas confirmé Success=true")
+            matches = payload.get("Value")
+            if not isinstance(matches, list):
+                raise ValueError("Le champ Value du flux 888Starz n'est pas un tableau")
+
+            fetched_at = datetime.datetime.now(datetime.timezone.utc)
+            source = "888starz"
+            _MATCH_FEED_MEMORY = matches
+            _MATCH_FEED_MEMORY_AT = fetched_at
+            _MATCH_FEED_MEMORY_SOURCE = source
+            _MATCH_FEED_MEMORY_STALE = False
             try:
-                response = requests.get(
-                    feed_url,
-                    headers=headers,
-                    proxies=proxies,
-                    timeout=12,
-                )
-                response.raise_for_status()
-                payload = response.json()
-                if not isinstance(payload, dict) or payload.get("Success") is not True:
-                    raise ValueError("Le flux n'a pas confirmé Success=true")
-                matches = payload.get("Value")
-                if not isinstance(matches, list):
-                    raise ValueError("Le champ Value du flux n'est pas un tableau")
+                os.makedirs(app.instance_path, exist_ok=True)
+                temp_path = cache_path + ".tmp"
+                with open(temp_path, "w", encoding="utf-8") as cache_file:
+                    json.dump({"fetched_at": fetched_at.isoformat(), "source": source,
+                               "matches": matches}, cache_file)
+                os.replace(temp_path, cache_path)
+            except (OSError, TypeError, ValueError) as cache_error:
+                app.logger.warning("Impossible d'écrire le cache 888Starz: %s", cache_error)
 
-                fetched_at = datetime.datetime.now(datetime.timezone.utc)
-                _MATCH_FEED_MEMORY = matches
-                _MATCH_FEED_MEMORY_AT = fetched_at
-                _MATCH_FEED_MEMORY_SOURCE = source
-                _MATCH_FEED_MEMORY_STALE = False
-                try:
-                    os.makedirs(app.instance_path, exist_ok=True)
-                    temp_path = cache_path + ".tmp"
-                    with open(temp_path, "w", encoding="utf-8") as cache_file:
-                        json.dump({"fetched_at": fetched_at.isoformat(), "source": source,
-                                   "matches": matches}, cache_file)
-                    os.replace(temp_path, cache_path)
-                except (OSError, TypeError, ValueError) as cache_error:
-                    app.logger.warning("Impossible d'écrire le cache des matchs: %s", cache_error)
-
-                if source != "888starz":
-                    app.logger.warning("Flux principal indisponible; bascule réussie vers %s", source)
-                metadata = (False, fetched_at, source)
-                return (matches, *metadata) if with_metadata else matches
-            except Exception as feed_error:
-                failures.append(f"{source}: {feed_error}")
-                app.logger.warning("Échec du flux %s: %s", source, feed_error)
+            metadata = (False, fetched_at, source)
+            return (matches, *metadata) if with_metadata else matches
+        except Exception as feed_error:
+            failure = f"888Starz: {feed_error}"
+            app.logger.warning("Échec du flux %s", failure)
 
         try:
             with open(cache_path, "r", encoding="utf-8") as cache_file:
                 cached = json.load(cache_file)
             fetched_at = datetime.datetime.fromisoformat(cached["fetched_at"])
             matches = cached["matches"]
-            source = cached.get("source", "888starz")
+            source = cached.get("source")
+            if source != "888starz":
+                raise ValueError("Cache ignoré : il ne provient pas de 888Starz")
             if fetched_at.tzinfo is None:
                 fetched_at = fetched_at.replace(tzinfo=datetime.timezone.utc)
             if isinstance(matches, list) and now - fetched_at <= cache_max_age:
@@ -263,8 +257,31 @@ def fetch_live_matches(with_metadata=False):
                 return (matches, *metadata) if with_metadata else matches
         except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
             pass
-        _MATCH_FEED_LAST_FAILURE = "Aucun flux de matchs disponible; " + " | ".join(failures)
+        _MATCH_FEED_LAST_FAILURE = "Flux 888Starz indisponible; " + failure
         raise requests.RequestException(_MATCH_FEED_LAST_FAILURE)
+
+
+@app.route("/api/feed")
+def api_live_feed():
+    """Relais serveur du flux 888Starz, avec un cache HTTP court côté client."""
+    try:
+        matches, is_stale, updated_at, source = fetch_live_matches(with_metadata=True)
+        response = jsonify(
+            Success=True,
+            Value=matches,
+            source=source,
+            stale=is_stale,
+            updated_at=updated_at.isoformat() if updated_at else None,
+        )
+        response.headers["Cache-Control"] = "public, max-age=5"
+        response.headers["X-Match-Feed-Source"] = "888Starz"
+        return response
+    except requests.RequestException as feed_error:
+        response = jsonify(Success=False, Value=[], error=str(feed_error))
+        response.status_code = 503
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Retry-After"] = str(int(MATCH_FEED_MIN_INTERVAL.total_seconds()))
+        return response
 
 
 def match_feed_unavailable_page(retry_url, page_name):
@@ -872,6 +889,10 @@ def home():
                     formatted_odds = ["Pas de cotes disponibles"]
                 else:
                     formatted_odds = [f"{od['type']}: {od['cote']}" for od in odds_data]
+                odds_by_type = {
+                    key: next((od["cote"] for od in odds_data if od["type"] == key), None)
+                    for key in ("1", "X", "2")
+                }
 
                 # Les systèmes de prédiction sont désactivés.
                 prediction = "Prédictions désactivées"
@@ -899,8 +920,12 @@ def home():
                     "temp": temp,
                     "humid": humid,
                     "odds": formatted_odds,
+                    "odds_by_type": odds_by_type,
                     "prediction": prediction,
-                    "id": match.get("I", None)
+                    "id": match.get("I", None),
+                    "has_started": is_live or is_finished,
+                    "is_live": is_live,
+                    "is_finished": is_finished,
                 })
             except Exception as e:
                 print(f"Erreur lors du traitement d'un match: {e}")
@@ -1184,9 +1209,9 @@ def detecter_contexte_pari(match_data):
 
 def traduire_pari_type_groupe(type_pari, groupe, param, team1=None, team2=None, contexte="match_complet"):
     """
-    Traduit le type de pari selon T, G et P (structure 1xbet) avec mapping canonique complet.
+    Traduit le type de pari selon T, G et P (structure BetB2B du flux 888Starz).
 
-    STRUCTURE CANONIQUE 1XBET :
+    STRUCTURE CANONIQUE DU FLUX :
     ===========================
     Groupe 1 (1X2) : T=1→Victoire O1, T=2→Nul, T=3→Victoire O2
     Groupe 2 (Handicap asiatique) : T=7→O1, T=8→O2 (avec P=handicap)
@@ -2240,6 +2265,19 @@ def match_details(match_id):
                 .highlight-pred {{ background: #eaf6fb; color: #2980b9; font-weight: bold; padding: 10px; border-radius: 6px; margin-bottom: 15px; }}
                 .contact-box {{ background: #f0f8ff; border: 1.5px solid #2980b9; border-radius: 8px; margin-top: 30px; padding: 18px; text-align: center; font-size: 17px; }}
                 .contact-box a {{ color: #1565c0; font-weight: bold; text-decoration: none; }}
+                .match-overview {{ margin:16px 0 12px; padding:15px 17px; border:1px solid #e4e7f0; border-radius:16px; background:#fff; box-shadow:0 5px 18px rgba(34,43,75,.06); }}
+                .match-overview-meta {{ display:flex; justify-content:space-between; align-items:center; gap:8px; color:#737e94; font-size:11px; }}
+                .match-overview-title {{ margin:12px 0 0; display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); align-items:center; gap:12px; color:#303954; font-size:16px; font-weight:800; }}
+                .match-overview-title span:first-child {{ text-align:left; }} .match-overview-title span:last-child {{ text-align:right; }}
+                .match-overview-score {{ min-width:80px; padding:8px 12px; border-radius:10px; background:#f1f2fc; color:#515db3; text-align:center; font-size:19px; font-weight:900; white-space:nowrap; }}
+                .match-time-card {{ margin:10px 0 15px; padding:10px 12px; border:1px solid #e2e5ef; border-radius:12px; background:#f8f9fc; color:#59657d; text-align:center; }}
+                .match-time-card > div {{ gap:8px!important; }} .match-time-card > div > div {{ padding:4px; }}
+                .match-time-card .time-value {{ color:#515db3; font-size:14px!important; }}
+                .detail-shell {{ max-width:900px; }}
+                .detail-shell h3 {{ margin:16px 0 8px; }}
+                .detail-shell .stats-table {{ margin-top:8px; }}
+                .detail-shell .back-btn {{ display:inline-flex; align-items:center; padding:7px 11px; border-radius:9px; background:#f1f2fc; color:#515db3; text-decoration:none; font-size:12px; font-weight:700; }}
+                .detail-shell .back-btn:hover {{ background:#e7e9fa; }}
 
                 /* Styles pour les graphiques avancés */
                 .chart-tabs {{ display: flex; margin: 20px 0; border-bottom: 2px solid #ddd; }}
@@ -2431,6 +2469,19 @@ def match_details(match_id):
                         margin: 3px 0;
                     }}
                 }}
+                @media (max-width: 800px) {{
+                    .match-time-card > div {{ display:grid!important; grid-template-columns:repeat(3,minmax(0,1fr))!important; flex-direction:row!important; gap:4px!important; }}
+                    .match-overview-title {{ gap:6px; font-size:14px; }}
+                    .match-overview-score {{ min-width:65px; padding:7px 8px; font-size:16px; }}
+                }}
+                @media (max-width: 430px) {{
+                    .match-overview {{ padding:12px; }}
+                    .match-overview-meta {{ font-size:10px; }}
+                    .match-overview-title {{ grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); gap:4px; font-size:12px; }}
+                    .match-overview-score {{ min-width:58px; font-size:14px; }}
+                    .match-time-card {{ padding:8px 5px; }}
+                    .match-time-card > div > div {{ padding:2px!important; }}
+                }}
             </style>
         </head><body>
             <!-- Indicateur de refresh automatique -->
@@ -2438,28 +2489,29 @@ def match_details(match_id):
                 🔄 Auto-refresh dans <span id="refresh-countdown" class="refresh-countdown">30</span>s
             </div>
 
-            <div class="container">
+                <div class="container detail-shell">
                 <a href="/" class="back-btn">&larr; Retour à la liste</a>
                 <a href="/coupon" class="back-btn" style="margin-left:12px">✦ Générer un coupon</a>
                 {f'<div class="feed-stale-note">Flux {feed_source} utilisé · données du {feed_updated_at.strftime("%d/%m/%Y %H:%M UTC")}{" (cache ancien)" if feed_is_stale else ""}</div>' if feed_source != '888starz' and feed_updated_at else ''}
-                <h2>⚽ {team1} vs {team2}</h2>
-                <p><b>Ligue :</b> {league} | <b>Sport :</b> {sport}</p>
-                <p><b>Score :</b> {score1} - {score2} | <b>Statut :</b> {statut_match}</p>
+                <div class="match-overview">
+                    <div class="match-overview-meta"><span>{league} · {sport}</span><strong>{statut_match}</strong></div>
+                    <h2 class="match-overview-title"><span>{team1}</span><span class="match-overview-score">{score1 if statut_match != 'PAS DÉBUTÉ' else '–'} : {score2 if statut_match != 'PAS DÉBUTÉ' else '–'}</span><span>{team2}</span></h2>
+                </div>
 
                 <!-- 🕐 HEURES DE COMMENCEMENT ET FIN -->
-                <div style='background: linear-gradient(135deg, #3498db 0%, #2980b9 100%); padding: 15px; border-radius: 10px; margin: 15px 0; color: white; text-align: center;'>
+                <div class='match-time-card'>
                     <div style='display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 20px; align-items: center;'>
                         <div>
                             <div style='font-size: 14px; opacity: 0.9; margin-bottom: 5px;'>🕐 DÉBUT</div>
-                            <div style='font-size: 18px; font-weight: bold;' id='heure-debut'>{heure_debut}</div>
+                            <div class='time-value' style='font-size: 18px; font-weight: bold;' id='heure-debut'>{heure_debut}</div>
                         </div>
                         <div>
                             <div style='font-size: 14px; opacity: 0.9; margin-bottom: 5px;'>⏱️ DURÉE</div>
-                            <div style='font-size: 18px; font-weight: bold;' id='duree-match'>{duree_match}</div>
+                            <div class='time-value' style='font-size: 18px; font-weight: bold;' id='duree-match'>{duree_match}</div>
                         </div>
                         <div>
                             <div style='font-size: 14px; opacity: 0.9; margin-bottom: 5px;'>🕐 FIN PRÉVUE</div>
-                            <div style='font-size: 18px; font-weight: bold;' id='heure-fin'>{heure_fin}</div>
+                            <div class='time-value' style='font-size: 18px; font-weight: bold;' id='heure-fin'>{heure_fin}</div>
                         </div>
                     </div>
                 </div>
@@ -3845,16 +3897,16 @@ ADMIN_DASHBOARD_TEMPLATE = """<!DOCTYPE html>
                         <button class="btn btn-toggle" type="submit">{% if u.is_active %}⏸ Désactiver{% else %}▶ Réactiver{% endif %}</button>
                     </form>
                     <form method="post" action="/admin/user/{{ u.id }}/reset-free-prediction" style="display:inline;">
-                        <button class="btn btn-toggle" type="submit">🎯 Réinitialiser l’essai</button>
+                        <button class="btn btn-toggle admin-action--trial" type="submit">🎯 Réinitialiser l’essai</button>
                     </form>
                     {% endif %}
                     {% if not u.is_admin %}<form method="post" action="/admin/user/{{ u.id }}/add-prediction-credits" style="display:inline;">
-                        <button class="btn btn-toggle" type="submit" name="credits" value="10">+10 · 750 FCFA</button>
-                        <button class="btn btn-toggle" type="submit" name="credits" value="20">+20 · 1500 FCFA</button>
+                        <button class="btn btn-toggle admin-action--credit" type="submit" name="credits" value="10">+10 · 750 FCFA</button>
+                        <button class="btn btn-toggle admin-action--credit" type="submit" name="credits" value="20">+20 · 1500 FCFA</button>
                     </form>{% endif %}
                     {% if not u.is_admin %}<form method="post" action="/admin/user/{{ u.id }}/add-prediction-credits" style="display:inline;">
                         <input type="number" name="custom_credits" min="1" max="1000" placeholder="Crédits personnalisés" required>
-                        <button class="btn btn-toggle" type="submit">Ajouter après accord</button>
+                        <button class="btn btn-toggle admin-action--custom" type="submit">Ajouter après accord</button>
                     </form>{% endif %}
                     {% if not u.is_admin %}
                     <form method="post" action="/admin/user/{{ u.id }}/delete" style="display:inline;">
@@ -3862,7 +3914,7 @@ ADMIN_DASHBOARD_TEMPLATE = """<!DOCTYPE html>
                     </form>
                     {% endif %}
                     <form method="post" action="/admin/user/{{ u.id }}/toggle_admin" style="display:inline;">
-                        <button class="btn btn-toggle" type="submit">
+                        <button class="btn btn-toggle admin-action--role" type="submit">
                             {% if u.is_admin %}⬇️ Retirer Admin{% else %}⬆️ Rendre Admin{% endif %}
                         </button>
                     </form>
@@ -4796,6 +4848,45 @@ TEMPLATE = """<!DOCTYPE html>
                 min-width: 60px;
             }
         }
+        /* Flux de matchs en cartes centrées, inspiré du design de référence. */
+        .match-filters { max-width:760px; margin:0 auto 14px; padding:10px 12px; display:flex; justify-content:center; align-items:center; flex-wrap:wrap; gap:6px 10px; background:#fff; border:1px solid #e7e9f2; border-radius:14px; box-shadow:0 5px 18px rgba(35,43,75,.06); }
+        .match-filters label { margin:0 2px 0 6px; color:#657086; font-size:12px; }
+        .match-filters select { width:auto; min-width:120px; max-width:220px; margin:0; padding:8px 30px 8px 10px; border:1px solid #e1e4ee; border-radius:9px; background:#f8f9fc; color:#303954; font-size:13px; }
+        .matches-heading { margin:10px auto 12px; color:#303954; font-size:22px; }
+        .pagination { display:flex; justify-content:center; align-items:center; gap:10px; margin:12px auto 14px; color:#657086; font-size:12px; }
+        .pagination form { margin:0!important; }
+        .pagination button { padding:7px 12px!important; margin:0!important; min-width:unset!important; border-radius:9px!important; background:#eef0ff!important; color:#515db3!important; font-size:12px!important; }
+        .matches-content { display:flex; flex-direction:column; align-items:center; gap:10px; width:100%; margin:0 auto; padding:0; }
+        .fixture-card { width:min(100%,520px); margin:0 auto; padding:13px 15px 14px; border:1px solid #e4e7f0; border-radius:16px; background:#fff; box-shadow:0 5px 18px rgba(34,43,75,.065); color:#303954; }
+        .fixture-top,.fixture-foot,.fixture-odds { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+        .fixture-league { min-width:0; color:#657086; font-size:10px; font-weight:800; letter-spacing:.045em; line-height:1.3; text-transform:uppercase; }
+        .fixture-status { flex:none; padding:4px 8px; border-radius:999px; background:#f0edff; color:#6254b5; font-size:9px; font-weight:800; text-transform:uppercase; }
+        .fixture-card.is-live .fixture-status { background:#fff1ed; color:#c65e47; }
+        .fixture-time { margin-top:3px; color:#8992a6; font-size:10px; }
+        .fixture-scoreline { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); align-items:center; gap:12px; margin:12px 0 11px; }
+        .fixture-team { overflow:hidden; color:#303954; font-size:15px; font-weight:800; text-overflow:ellipsis; white-space:nowrap; }
+        .fixture-team:last-child { text-align:right; }
+        .fixture-score { min-width:78px; padding:7px 10px; border-radius:10px; background:#f4f5fb; color:#505cae; font-size:17px; font-weight:900; text-align:center; white-space:nowrap; }
+        .fixture-odds { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:7px; }
+        .fixture-odd { display:flex; justify-content:space-between; align-items:center; gap:5px; padding:7px 9px; border:1px solid #e9eaf2; border-radius:9px; background:#f8f9fc; color:#657086; font-size:10px; }
+        .fixture-odd b { color:#515db3; font-size:12px; }
+        .fixture-detail { display:flex; justify-content:center; align-items:center; gap:7px; margin-top:10px; padding:9px 12px; border-radius:10px; background:linear-gradient(135deg,#667eea,#764ba2); color:#fff; font-size:12px; font-weight:800; text-decoration:none; }
+        .fixture-detail:hover { color:#fff; filter:brightness(1.05); }
+        .fixture-detail.disabled { background:#eef0f5; color:#8992a6; }
+        @media(max-width:560px) {
+            body { padding:8px; }
+            .main-logo-container { padding:20px 12px; margin:-8px -8px 14px; }
+            .main-logo-main { font-size:40px; letter-spacing:3px; }
+            .main-logo-sub { font-size:19px; letter-spacing:4px; }
+            .matches-heading { font-size:18px; }
+            .match-filters { justify-content:stretch; gap:6px; padding:9px; }
+            .match-filters label { flex:0 0 auto; font-size:11px; }
+            .match-filters select { flex:1 1 38%; min-width:0; max-width:none; font-size:12px; }
+            .fixture-card { padding:12px; border-radius:14px; }
+            .fixture-team { font-size:13px; }
+            .fixture-scoreline { gap:7px; }
+            .fixture-score { min-width:66px; font-size:15px; }
+        }
         /* Loader */
         #loader { display: none; position: fixed; left: 0; top: 0; width: 100vw; height: 100vh; background: rgba(255,255,255,0.7); z-index: 9999; justify-content: center; align-items: center; }
         #loader .spinner { border: 8px solid #f3f3f3; border-top: 8px solid #2980b9; border-radius: 50%; width: 60px; height: 60px; animation: spin 1s linear infinite; }
@@ -5122,9 +5213,9 @@ TEMPLATE = """<!DOCTYPE html>
     </div>
     {% endif %}
     
-    <h2>📊 Matchs en direct — {{ selected_sport }} / {{ selected_league }} / {{ selected_status }}</h2>
+    <h2 class="matches-heading">📊 Matchs en direct <span>· {{ selected_sport }} / {{ selected_league }} / {{ selected_status }}</span></h2>
 
-    <form method="get" aria-label="Filtres de matchs">
+    <form method="get" class="match-filters" aria-label="Filtres de matchs">
         <label for="sport-select">Sport :</label>
         <select id="sport-select" name="sport" onchange="this.form.submit()" aria-label="Filtrer par sport">
             <option value="">Tous</option>
@@ -5164,25 +5255,29 @@ TEMPLATE = """<!DOCTYPE html>
         </form>
     </div>
 
-    <table class="matches-table">
-        <thead>
-            <tr>
-                <th>Équipe 1</th><th>Score 1</th><th>Score 2</th><th>Équipe 2</th>
-                <th>Sport</th><th>Ligue</th><th>Statut</th><th>Date & Heure</th>
-                <th>Température</th><th>Humidité</th><th>Cotes</th><th>Détails</th>
-            </tr>
-        </thead>
-        <tbody class="matches-content">
-            {% for m in data %}
-            <tr>
-                <td>{{m.team1}}</td><td>{{m.score1}}</td><td>{{m.score2}}</td><td>{{m.team2}}</td>
-                <td>{{m.sport}}</td><td>{{m.league}}</td><td>{{m.status}}</td><td>{{m.datetime}}</td>
-                <td>{{m.temp}}°C</td><td>{{m.humid}}%</td><td>{{m.odds|join(" | ")}}</td>
-                <td>{% if m.id %}<a href="/match/{{m.id}}"><button>Détails</button></a>{% else %}–{% endif %}</td>
-            </tr>
-            {% endfor %}
-        </tbody>
-    </table>
+    <section class="matches-content" aria-label="Liste des matchs">
+        {% for m in data %}
+        <article class="fixture-card{% if m.is_live %} is-live{% endif %}">
+            <div class="fixture-top">
+                <span class="fixture-league">{{ m.league }} · {{ m.sport }}</span>
+                <span class="fixture-status">{{ m.status }}</span>
+            </div>
+            <div class="fixture-time">{{ m.datetime }}</div>
+            <div class="fixture-scoreline">
+                <div class="fixture-team">{{ m.team1 }}</div>
+                <div class="fixture-score">{{ m.score1 if m.has_started else '–' }} : {{ m.score2 if m.has_started else '–' }}</div>
+                <div class="fixture-team">{{ m.team2 }}</div>
+            </div>
+            <div class="fixture-odds" aria-label="Cotes 1X2">
+                <div class="fixture-odd"><span>1</span><b>{{ m.odds_by_type['1'] or '—' }}</b></div>
+                <div class="fixture-odd"><span>X</span><b>{{ m.odds_by_type['X'] or '—' }}</b></div>
+                <div class="fixture-odd"><span>2</span><b>{{ m.odds_by_type['2'] or '—' }}</b></div>
+            </div>
+            {% if m.id %}<a class="fixture-detail" href="/match/{{ m.id }}">PRÉDICTIONS <span aria-hidden="true">→</span></a>
+            {% else %}<span class="fixture-detail disabled">Détails indisponibles</span>{% endif %}
+        </article>
+        {% endfor %}
+    </section>
     <div class="contact-box">
         <span class="icon">📬</span> Inbox Telegram : <a href="https://t.me/Roidesombres225" target="_blank">@Roidesombres225</a><br>
         <span class="icon">📢</span> Canal Telegram : <a href="https://t.me/SOLITAIREHACK" target="_blank">SOLITAIREHACK</a><br>
@@ -5397,7 +5492,7 @@ TEMPLATE = """<!DOCTYPE html>
 def generer_prediction_lisible(nom, valeur, team1, team2):
     """🎯 AFFICHAGE DES PARIS 100% API RÉELLE - AUCUNE GÉNÉRATION ARTIFICIELLE"""
 
-    # IMPORTANT : Cette fonction affiche UNIQUEMENT les paris de l'API 1xbet
+    # IMPORTANT : Cette fonction affiche uniquement les marchés reçus du flux bookmaker.
     # Aucun pari n'est généré artificiellement - tout vient directement de l'API
 
     nom_lower = nom.lower()
@@ -7308,18 +7403,19 @@ def matchs_collectes():
             .filter-group label { font-weight: bold; margin-bottom: 5px; color: #333; }
             .filter-group select, .filter-group select { padding: 8px 12px; border: 2px solid #ddd; border-radius: 8px; font-size: 14px; }
             .matches-grid { display: grid; gap: 20px; margin-bottom: 30px; }
-            .match-card { background: rgba(255,255,255,0.95); padding: 25px; border-radius: 15px; box-shadow: 0 8px 32px rgba(0,0,0,0.1); backdrop-filter: blur(10px); transition: transform 0.3s ease, box-shadow 0.3s ease; }
-            .match-card:hover { transform: translateY(-5px); box-shadow: 0 12px 40px rgba(0,0,0,0.15); }
-            .match-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px; }
-            .match-teams { display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px; }
+            .matches-grid { max-width:540px; margin:0 auto 20px; gap:10px; }
+            .match-card { background:#fff; padding:14px; border:1px solid #e4e7f0; border-radius:16px; box-shadow:0 5px 18px rgba(34,43,75,.07); transition:transform .18s ease,box-shadow .18s ease; }
+            .match-card:hover { transform:translateY(-2px); box-shadow:0 8px 24px rgba(34,43,75,.1); }
+            .match-header { display:flex; justify-content:space-between; align-items:center; margin-bottom:9px; }
+            .match-teams { display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; }
             .team { text-align: center; flex: 1; }
-            .team-name { font-weight: bold; font-size: 1.1em; color: #333; }
-            .vs { color: #666; font-weight: bold; margin: 0 15px; }
-            .score { font-size: 1.5em; font-weight: bold; color: #667eea; }
-            .match-info { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; margin-top: 15px; }
-            .info-item { text-align: center; }
-            .info-label { font-size: 0.8em; color: #666; margin-bottom: 2px; }
-            .info-value { font-weight: bold; color: #333; }
+            .team-name { font-weight:800; font-size:14px; color:#303954; }
+            .vs { color:#667eea; font-weight:800; margin:0 10px; }
+            .score { font-size:21px; font-weight:900; color:#515db3; }
+            .match-info { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; margin-top:8px; }
+            .info-item { padding:7px; border-radius:9px; background:#f8f9fc; text-align:center; }
+            .info-label { font-size:9px; color:#8992a6; margin-bottom:2px; }
+            .info-value { overflow-wrap:anywhere; font-size:11px; font-weight:750; color:#303954; }
             .status-badge { padding: 4px 12px; border-radius: 20px; font-size: 0.8em; font-weight: bold; text-transform: uppercase; }
             .status-en_attente { background: #fff3cd; color: #856404; }
             .status-en_cours { background: #cce5ff; color: #004085; }
