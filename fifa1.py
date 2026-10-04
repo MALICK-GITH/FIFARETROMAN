@@ -5143,6 +5143,62 @@ TEMPLATE = """<!DOCTYPE html>
             .profile-guest { align-items:flex-start; flex-direction:column; padding:19px; }
             .profile-guest .user-actions { width:100%; }
         }
+        /* Barre de compte compacte : les matchs restent visibles dès l'arrivée sur mobile. */
+        .user-profile-section {
+            display:flex;
+            align-items:center;
+            max-width:1100px;
+            min-height:64px;
+            margin:0 auto 14px;
+            border-radius:14px;
+            animation:none;
+        }
+        .profile-cover,.profile-facts { display:none!important; }
+        .profile-content { width:100%; padding:9px 14px; }
+        .profile-identity-row { min-height:0; align-items:center; gap:10px; }
+        .profile-avatar-wrap { width:42px; height:42px; margin:0; }
+        .user-avatar,.profile-avatar-wrap .default-avatar {
+            box-sizing:border-box;
+            display:flex;
+            width:42px;
+            height:42px;
+            align-items:center;
+            justify-content:center;
+            border:1px solid #e5e8f1;
+            border-radius:50%;
+            background:#eef0fa;
+            box-shadow:none;
+            color:#657086;
+            font-size:18px;
+            object-fit:cover;
+        }
+        .user-info { min-width:0; padding:0; }
+        .user-name { margin:0; font-size:14px; line-height:1.2; }
+        .user-details { overflow:hidden; max-width:260px; color:#738096; font-size:11px; text-overflow:ellipsis; white-space:nowrap; }
+        .profile-role { margin-left:4px; padding:3px 6px; font-size:9px; }
+        .user-actions { flex:none; gap:6px; margin-left:auto; padding:0; }
+        .user-btn { padding:7px 10px; border-radius:9px; font-size:11px; }
+        .profile-guest { justify-content:space-between; padding:9px 14px; }
+        .profile-guest .user-info { text-align:left!important; }
+        @media(max-width:560px) {
+            .main-logo-container { padding:16px 12px; margin:-8px -8px 10px; }
+            .main-logo-main { font-size:32px; letter-spacing:2px; margin-bottom:4px; }
+            .main-logo-sub { font-size:14px; letter-spacing:5px; }
+            .main-logo-container > a { margin-top:6px!important; padding:7px 10px!important; }
+            .user-profile-section { margin-bottom:10px; }
+            .profile-content { padding:8px 10px; }
+            .profile-identity-row { flex-wrap:nowrap; gap:8px; padding:0; }
+            .profile-avatar-wrap { flex:0 0 38px; width:38px; height:38px; }
+            .user-avatar,.profile-avatar-wrap .default-avatar { width:38px; height:38px; font-size:16px; }
+            .profile-identity-row .user-info { flex:1 1 auto; }
+            .user-details { max-width:145px; }
+            .user-actions { width:auto; flex:0 0 auto; gap:5px; }
+            .user-actions .user-btn { flex:0 0 auto; padding:7px 8px; font-size:10px; }
+            .profile-role { display:none; }
+            .profile-guest { flex-direction:row; align-items:center; padding:8px 10px; }
+            .profile-guest .user-actions { width:auto; }
+        }
+        .default-avatar[hidden] { display:none!important; }
         .default-avatar {
             width: 92px;
             height: 92px;
@@ -5264,9 +5320,10 @@ TEMPLATE = """<!DOCTYPE html>
           <div class="profile-identity-row">
             <div class="profile-avatar-wrap">
             {% if current_user.profile_photo %}
-                <img src="{{ current_user.profile_photo }}" alt="Avatar" class="user-avatar">
+                <img src="{{ current_user.profile_photo }}" alt="" class="user-avatar" onerror="this.hidden=true;this.nextElementSibling.hidden=false">
+                <div class="default-avatar" hidden aria-label="Avatar par défaut">{{ current_user.username[:1]|upper }}</div>
             {% else %}
-                <div class="default-avatar">👤</div>
+                <div class="default-avatar" aria-label="Avatar par défaut">{{ current_user.username[:1]|upper }}</div>
             {% endif %}
             </div>
             <div class="user-info">
