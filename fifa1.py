@@ -119,6 +119,7 @@ th,td{border-color:var(--ui-line)}
 .admin-section,.panel,.card,.form-card{box-shadow:0 10px 32px rgba(25,35,60,.07)}
 img{max-width:100%}
 iframe,video,canvas,svg{max-width:100%}
+.feed-logo-fallback[hidden]{display:none!important}
 body[data-ui-screen="admin"]{background:#f4f6fa!important;color:#20283a!important}
 body[data-ui-screen="admin"] .header{background:#fff!important;color:#20283a!important;border:1px solid #e7eaf1;box-shadow:0 8px 28px rgba(25,35,60,.06)}
 body[data-ui-screen="admin"] .header h1{background:none!important;background-image:none!important;color:#20283a!important;-webkit-text-fill-color:#20283a!important}
@@ -314,6 +315,8 @@ def _render_feed_logo(url, alt="", fallback=None, class_name="feed-logo"):
     fallback_html = html.escape(str(fallback or ""))
     if not url:
         return f'<span class="{class_name}">{fallback_html}</span>' if fallback is not None else ""
+    # Réutilise le relais même origine déjà employé dans le coupon et son image.
+    url = _same_origin_888starz_logo(url) or url
     image = (
         f'<img src="{html.escape(url, quote=True)}" alt="{html.escape(str(alt), quote=True)}" '
         'loading="lazy" decoding="async" '
