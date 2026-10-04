@@ -150,7 +150,11 @@ def apply_shared_apple_inspired_design(response):
         if re.search(r'</head\s*>', html, flags=re.IGNORECASE):
             style_tag = f'<style id="shared-app-design">{APPLE_INSPIRED_UI_CSS}</style>'
             html = re.sub(r'</head\s*>', style_tag + '</head>', html, count=1, flags=re.IGNORECASE)
-            response.set_data(html)
+        if response.status_code == 200 and not request.path.startswith('/api/'):
+            if re.search(r'</body\s*>', html, flags=re.IGNORECASE):
+                from assistant_routes import FLOATING_WIDGET
+                html = re.sub(r'</body\s*>', FLOATING_WIDGET + '</body>', html, count=1, flags=re.IGNORECASE)
+        response.set_data(html)
     except (RuntimeError, UnicodeDecodeError):
         # Leave unusual or streamed responses untouched.
         pass
@@ -1330,8 +1334,8 @@ def user_logout():
     from user_routes import user_bp
     return user_bp.view_functions['user_logout']()
 
-PREDICTION_CREDITS_TEMPLATE = """<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Crédits de prédiction · Luna</title>
-<style>*{box-sizing:border-box}body{margin:0;min-height:100vh;padding:24px;background:#0f172a;color:#f8fafc;font:16px system-ui,sans-serif;display:grid;place-items:center}.card{width:min(720px,100%);background:#172033;border:1px solid #2d3b53;border-radius:24px;padding:clamp(24px,5vw,48px);box-shadow:0 24px 80px #0005}a{color:#a3e635}.eyebrow{color:#a3e635;font-weight:700;letter-spacing:.12em;text-transform:uppercase}h1{font-size:clamp(30px,6vw,46px);margin:12px 0}.muted{color:#b6c1d2;line-height:1.65}.balance{padding:15px 18px;margin:22px 0;background:#202d43;border-radius:14px}.prices{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin:24px 0}.price{padding:20px;border:1px solid #3c4a62;border-radius:16px;background:#111a2a}.price b{display:block;color:#a3e635;font-size:26px;margin-top:8px}.button{display:inline-flex;padding:14px 20px;background:#a3e635;color:#152009;border-radius:12px;text-decoration:none;font-weight:800;margin-top:8px}.button:hover{background:#bef264}.foot{margin-top:24px;font-size:13px;color:#9aa8bd}</style></head><body><main class="card"><div class="eyebrow">Luna · prédictions</div><h1>Des prédictions à la carte</h1>
+PREDICTION_CREDITS_TEMPLATE = """<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Crédits de prédiction · ORACXPRED</title>
+<style>*{box-sizing:border-box}body{margin:0;min-height:100vh;padding:clamp(16px,4vw,38px);background:#f3f5fa;color:#20283a;font:16px system-ui,-apple-system,Segoe UI,sans-serif;display:grid;place-items:center}.card{width:min(760px,100%);background:#fff;border:1px solid #e5e8f1;border-radius:22px;padding:clamp(22px,5vw,46px);box-shadow:0 14px 44px #1f294112}a{color:#5b61bf}.eyebrow{color:#6654b3;font-weight:800;letter-spacing:.12em;text-transform:uppercase}h1{font-size:clamp(30px,6vw,46px);margin:12px 0}.muted{color:#748096;line-height:1.65}.balance{padding:15px 18px;margin:22px 0;background:#f4f3ff;border:1px solid #e8e4fb;border-radius:14px}.prices{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px;margin:24px 0}.price{padding:20px;border:1px solid #e5e8f1;border-radius:16px;background:#fafbfe}.price b{display:block;color:#6654b3;font-size:clamp(20px,4vw,25px);margin:8px 0}.button{display:inline-flex;justify-content:center;padding:14px 20px;background:linear-gradient(135deg,#667eea,#764ba2);color:#fff;border-radius:12px;text-decoration:none;font-weight:800;margin-top:8px}.button:hover{filter:brightness(1.06)}.foot{margin-top:24px;font-size:13px;color:#929bad}</style></head><body><main class="card"><div class="eyebrow">ORACXPRED · prédictions</div><h1>Des prédictions à la carte</h1>
 <p class="muted">Votre compte reçoit une prédiction d’essai. Ensuite, l’administrateur ajoute des prédictions à votre solde après votre demande WhatsApp.</p>
 {% if current_user %}<div class="balance">Solde actuel : <strong>{{ credits }} prédiction{{ 's' if credits != 1 else '' }}</strong> · Essai gratuit : {{ 'déjà utilisé' if trial_used else 'disponible' }}</div>{% else %}<div class="balance">Connectez-vous ou créez un compte pour recevoir votre prédiction d’essai.</div>{% endif %}
 <div class="prices"><section class="price"><span>OFFRE</span><b>10 PREDICTIONS</b><span>750 FCFA</span></section><section class="price"><span>OFFRE</span><b>20 PREDICTIONS</b><span>1500 FCFA</span></section><section class="price"><span>OFFRE PERSONNALISÉE</span><b>À discuter</b><span>Échange direct avec l’administrateur</span></section></div>
