@@ -59,8 +59,8 @@ def save_profile_photo(file, user_id):
     
     try:
         file.save(filepath)
-        # Retourner le chemin relatif depuis le dossier static ou root
-        return os.path.join(UPLOAD_FOLDER, filename).replace('\\', '/')
+        # URL absolue depuis la racine du site; évite les chemins relatifs sur /profile.
+        return '/' + os.path.join(UPLOAD_FOLDER, filename).replace('\\', '/')
     except Exception as e:
         print(f"Erreur lors de la sauvegarde de la photo: {e}")
         return None
@@ -72,7 +72,11 @@ def delete_profile_photo(photo_path):
         return
     
     try:
-        full_path = os.path.join(current_app.root_path, photo_path)
+        # Accepte aussi les anciens chemins DB sans slash initial.
+        relative_path = str(photo_path).lstrip('/\\')
+        if not relative_path.startswith(UPLOAD_FOLDER.replace('\\', '/') + '/'):
+            return
+        full_path = os.path.join(current_app.root_path, relative_path)
         if os.path.exists(full_path):
             os.remove(full_path)
     except Exception as e:

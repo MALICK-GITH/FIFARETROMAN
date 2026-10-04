@@ -296,7 +296,8 @@ def user_profile():
 def uploaded_file(filename):
     """Servir les fichiers uploadés"""
     from flask import current_app
-    upload_folder = os.path.join(current_app.root_path, 'uploads/profiles')
+    # Les chemins stockés incluent « uploads/profiles/... »; servir depuis uploads.
+    upload_folder = os.path.join(current_app.root_path, 'uploads')
     return send_from_directory(upload_folder, filename)
 
 
@@ -332,7 +333,7 @@ main{max-width:920px;margin:auto}.topnav{display:flex;justify-content:space-betw
 </style></head><body><main>
 <nav class="topnav"><a href="{{ url_for('home') }}">← ORACXPRED</a><span>Mon espace personnel</span></nav>
 <section class="profile-card" aria-label="Profil utilisateur"><div class="cover"></div><div class="identity">
-<div class="avatar-wrap">{% if user.profile_photo %}<img class="avatar" src="{{ user.profile_photo }}" alt="Photo de profil de {{ user.username }}">{% else %}<div class="avatar-placeholder" aria-hidden="true">👤</div>{% endif %}</div>
+<div class="avatar-wrap">{% if user.profile_photo %}<img class="avatar" src="{{ user.profile_photo if user.profile_photo.startswith('/') else '/' ~ user.profile_photo }}" alt="Photo de profil de {{ user.username }}" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><div class="avatar-placeholder" aria-hidden="true" hidden>👤</div>{% else %}<div class="avatar-placeholder" aria-hidden="true">👤</div>{% endif %}</div>
 <div class="identity-copy"><h1>{{ user.username }}{% if user.is_admin %}<span class="role">♛ Administrateur</span>{% endif %}</h1><div class="subline">{{ user.email or 'Adresse e-mail non renseignée' }}</div><div class="member">Membre depuis {{ user.created_at.strftime('%d/%m/%Y') if user.created_at else 'récemment' }}</div></div>
 <div class="actions"><a class="btn" href="/subscription">＋ Obtenir des prédictions</a><a class="btn secondary" href="{{ url_for('user.user_logout') }}">Se déconnecter</a></div>
 </div></section>
