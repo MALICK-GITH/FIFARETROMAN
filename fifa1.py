@@ -53,6 +53,7 @@ from oracxpred_utils import (
     cleanup_expired_sessions
 )
 import uuid
+import html
 
 app = Flask(__name__)
 from admin_ui import install_admin_ui
@@ -178,6 +179,59 @@ _MATCH_FEED_MEMORY_SOURCE = None
 _MATCH_FEED_MEMORY_STALE = False
 _MATCH_FEED_LAST_ATTEMPT_AT = None
 _MATCH_FEED_LAST_FAILURE = None
+
+
+def _888starz_logo_url(match, file_key, id_key=None, folder="logo_teams"):
+    """Build a safe logo URL from a 888Starz feed filename or numeric image ID."""
+    image = match.get(file_key)
+    if isinstance(image, (list, tuple)):
+        image = image[0] if image else None
+    if isinstance(image, str):
+        filename = image.strip().replace("\\", "/").rsplit("/", 1)[-1]
+    else:
+        filename = ""
+
+    if not filename and id_key:
+        image_id = match.get(id_key)
+        if isinstance(image_id, int) and not isinstance(image_id, bool) and image_id > 0:
+            filename = f"{image_id}.png"
+
+    if not filename or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", filename):
+        return ""
+    return f"https://888starz.bet/sfiles/{folder}/{urllib.parse.quote(filename)}"
+
+
+def _match_logo_assets(match):
+    """Return team, competition and sport logo URLs from the 888Starz event."""
+    sport_image = match.get("SIMG")
+    sport_logo = ""
+    if isinstance(sport_image, str) and sport_image.strip().startswith("/genfiles/"):
+        safe_path = sport_image.strip()
+        if re.fullmatch(r"/genfiles/[A-Za-z0-9_./-]{1,180}", safe_path) and ".." not in safe_path:
+            sport_logo = "https://888starz.bet" + urllib.parse.quote(safe_path, safe="/._-")
+    if not sport_logo:
+        sport_logo = _888starz_logo_url(match, "SIMG", folder="logo_leagues")
+    return {
+        "team1_logo": _888starz_logo_url(match, "O1IMG", "O1I"),
+        "team2_logo": _888starz_logo_url(match, "O2IMG", "O2I"),
+        "league_logo": _888starz_logo_url(match, "CHIMG", folder="logo_leagues"),
+        "sport_logo": sport_logo,
+    }
+
+
+def _render_feed_logo(url, alt="", fallback=None, class_name="feed-logo"):
+    """Render a 888Starz CDN image and a local letter fallback without mirror hosts."""
+    fallback_html = html.escape(str(fallback or ""))
+    if not url:
+        return f'<span class="{class_name}">{fallback_html}</span>' if fallback is not None else ""
+    image = (
+        f'<img src="{html.escape(url, quote=True)}" alt="{html.escape(str(alt), quote=True)}" '
+        'loading="lazy" decoding="async" '
+        'onerror="this.hidden=true;this.nextElementSibling.hidden=false">'
+    )
+    if fallback is None:
+        return f'<span class="{class_name}">{image}</span>'
+    return f'<span class="{class_name}">{image}<span class="feed-logo-fallback" hidden>{fallback_html}</span></span>'
 
 
 def fetch_live_matches(with_metadata=False):
@@ -765,6 +819,7 @@ def home():
                 league = match.get("LE", "–")
                 team1 = match.get("O1", "–")
                 team2 = match.get("O2", "–")
+                logo_assets = _match_logo_assets(match)
                 sport = detect_sport(league).strip()
                 sports_detected.add(sport)
                 leagues_detected.add(league)
@@ -911,6 +966,9 @@ def home():
                 data.append({
                     "team1": team1,
                     "team2": team2,
+                    **logo_assets,
+                    "team1_initial": str(team1 or "?").strip()[:1].upper() or "?",
+                    "team2_initial": str(team2 or "?").strip()[:1].upper() or "?",
                     "score1": score1,
                     "score2": score2,
                     "league": league,
@@ -1391,8 +1449,15 @@ def match_details(match_id):
         # Infos principales
         team1 = match.get("O1", "–")
         team2 = match.get("O2", "–")
+        logo_assets = _match_logo_assets(match)
+        team1_initial = str(team1 or "?").strip()[:1].upper() or "?"
+        team2_initial = str(team2 or "?").strip()[:1].upper() or "?"
         league = match.get("LE", "–")
         sport = detect_sport(league)
+        team1_logo_html = _render_feed_logo(logo_assets["team1_logo"], team1, team1_initial, "team-logo")
+        team2_logo_html = _render_feed_logo(logo_assets["team2_logo"], team2, team2_initial, "team-logo")
+        league_logo_html = _render_feed_logo(logo_assets["league_logo"], league, class_name="competition-logo")
+        sport_logo_html = _render_feed_logo(logo_assets["sport_logo"], sport, class_name="competition-logo")
         # Scores (structure corrigée)
         sc = match.get("SC", {})
         if not isinstance(sc, dict):
@@ -2268,8 +2333,15 @@ def match_details(match_id):
                 .match-overview {{ margin:16px 0 12px; padding:15px 17px; border:1px solid #e4e7f0; border-radius:16px; background:#fff; box-shadow:0 5px 18px rgba(34,43,75,.06); }}
                 .match-overview-meta {{ display:flex; justify-content:space-between; align-items:center; gap:8px; color:#737e94; font-size:11px; }}
                 .match-overview-title {{ margin:12px 0 0; display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); align-items:center; gap:12px; color:#303954; font-size:16px; font-weight:800; }}
-                .match-overview-title span:first-child {{ text-align:left; }} .match-overview-title span:last-child {{ text-align:right; }}
+                .match-overview-title > span:first-child {{ text-align:left; }} .match-overview-title > span:last-child {{ text-align:right; }}
                 .match-overview-score {{ min-width:80px; padding:8px 12px; border-radius:10px; background:#f1f2fc; color:#515db3; text-align:center; font-size:19px; font-weight:900; white-space:nowrap; }}
+                .match-overview-team {{ min-width:0; display:flex; align-items:center; gap:9px; overflow-wrap:anywhere; }}
+                .match-overview-team.away {{ flex-direction:row-reverse; text-align:right; }}
+                .team-logo {{ width:34px; height:34px; flex:0 0 34px; display:inline-flex; align-items:center; justify-content:center; overflow:hidden; border-radius:50%; background:#f1f2fc; color:#5965b7; font-size:13px; font-weight:850; }}
+                .team-logo img {{ display:block; width:100%; height:100%; padding:3px; object-fit:contain; }}
+                .team-logo .feed-logo-fallback {{ display:inline-flex; width:100%; height:100%; align-items:center; justify-content:center; }}
+                .match-overview-competition {{ display:inline-flex; align-items:center; gap:6px; min-width:0; }}
+                .match-overview-competition .competition-logo img {{ width:18px; height:18px; object-fit:contain; }}
                 .match-time-card {{ margin:10px 0 15px; padding:10px 12px; border:1px solid #e2e5ef; border-radius:12px; background:#f8f9fc; color:#59657d; text-align:center; }}
                 .match-time-card > div {{ gap:8px!important; }} .match-time-card > div > div {{ padding:4px; }}
                 .match-time-card .time-value {{ color:#515db3; font-size:14px!important; }}
@@ -2494,8 +2566,8 @@ def match_details(match_id):
                 <a href="/coupon" class="back-btn" style="margin-left:12px">✦ Générer un coupon</a>
                 {f'<div class="feed-stale-note">Flux {feed_source} utilisé · données du {feed_updated_at.strftime("%d/%m/%Y %H:%M UTC")}{" (cache ancien)" if feed_is_stale else ""}</div>' if feed_source != '888starz' and feed_updated_at else ''}
                 <div class="match-overview">
-                    <div class="match-overview-meta"><span>{league} · {sport}</span><strong>{statut_match}</strong></div>
-                    <h2 class="match-overview-title"><span>{team1}</span><span class="match-overview-score">{score1 if statut_match != 'PAS DÉBUTÉ' else '–'} : {score2 if statut_match != 'PAS DÉBUTÉ' else '–'}</span><span>{team2}</span></h2>
+                    <div class="match-overview-meta"><span class="match-overview-competition">{league_logo_html}{html.escape(str(league))} · {sport_logo_html}{html.escape(str(sport))}</span><strong>{statut_match}</strong></div>
+                    <h2 class="match-overview-title"><span class="match-overview-team home">{team1_logo_html}<span>{html.escape(str(team1))}</span></span><span class="match-overview-score">{score1 if statut_match != 'PAS DÉBUTÉ' else '–'} : {score2 if statut_match != 'PAS DÉBUTÉ' else '–'}</span><span class="match-overview-team away">{team2_logo_html}<span>{html.escape(str(team2))}</span></span></h2>
                 </div>
 
                 <!-- 🕐 HEURES DE COMMENCEMENT ET FIN -->
@@ -4857,15 +4929,21 @@ TEMPLATE = """<!DOCTYPE html>
         .pagination form { margin:0!important; }
         .pagination button { padding:7px 12px!important; margin:0!important; min-width:unset!important; border-radius:9px!important; background:#eef0ff!important; color:#515db3!important; font-size:12px!important; }
         .matches-content { display:flex; flex-direction:column; align-items:center; gap:10px; width:100%; margin:0 auto; padding:0; }
-        .fixture-card { width:min(100%,520px); margin:0 auto; padding:13px 15px 14px; border:1px solid #e4e7f0; border-radius:16px; background:#fff; box-shadow:0 5px 18px rgba(34,43,75,.065); color:#303954; }
+        .fixture-card { box-sizing:border-box; width:min(100%,520px); margin:0 auto; padding:13px 15px 14px; border:1px solid #e4e7f0; border-radius:16px; background:#fff; box-shadow:0 5px 18px rgba(34,43,75,.065); color:#303954; }
         .fixture-top,.fixture-foot,.fixture-odds { display:flex; align-items:center; justify-content:space-between; gap:8px; }
-        .fixture-league { min-width:0; color:#657086; font-size:10px; font-weight:800; letter-spacing:.045em; line-height:1.3; text-transform:uppercase; }
+        .fixture-league { min-width:0; display:flex; align-items:center; gap:6px; overflow:hidden; color:#657086; font-size:10px; font-weight:800; letter-spacing:.045em; line-height:1.3; text-transform:uppercase; }
+        .fixture-league img { width:17px; height:17px; flex:0 0 17px; object-fit:contain; }
+        .fixture-league span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
         .fixture-status { flex:none; padding:4px 8px; border-radius:999px; background:#f0edff; color:#6254b5; font-size:9px; font-weight:800; text-transform:uppercase; }
         .fixture-card.is-live .fixture-status { background:#fff1ed; color:#c65e47; }
         .fixture-time { margin-top:3px; color:#8992a6; font-size:10px; }
         .fixture-scoreline { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); align-items:center; gap:12px; margin:12px 0 11px; }
-        .fixture-team { overflow:hidden; color:#303954; font-size:15px; font-weight:800; text-overflow:ellipsis; white-space:nowrap; }
-        .fixture-team:last-child { text-align:right; }
+        .fixture-team { min-width:0; display:flex; align-items:center; gap:8px; overflow:hidden; color:#303954; font-size:15px; font-weight:800; }
+        .fixture-team-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+        .fixture-team-away { flex-direction:row-reverse; justify-content:flex-start; text-align:right; }
+        .fixture-team .team-logo { width:30px; height:30px; flex:0 0 30px; display:inline-flex; align-items:center; justify-content:center; overflow:hidden; border-radius:50%; background:#f1f2fc; color:#5965b7; font-size:12px; font-weight:850; }
+        .fixture-team .team-logo img { display:block; width:100%; height:100%; padding:3px; object-fit:contain; }
+        .fixture-team .feed-logo-fallback { display:inline-flex; width:100%; height:100%; align-items:center; justify-content:center; }
         .fixture-score { min-width:78px; padding:7px 10px; border-radius:10px; background:#f4f5fb; color:#505cae; font-size:17px; font-weight:900; text-align:center; white-space:nowrap; }
         .fixture-odds { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:7px; }
         .fixture-odd { display:flex; justify-content:space-between; align-items:center; gap:5px; padding:7px 9px; border:1px solid #e9eaf2; border-radius:9px; background:#f8f9fc; color:#657086; font-size:10px; }
@@ -5259,14 +5337,26 @@ TEMPLATE = """<!DOCTYPE html>
         {% for m in data %}
         <article class="fixture-card{% if m.is_live %} is-live{% endif %}">
             <div class="fixture-top">
-                <span class="fixture-league">{{ m.league }} · {{ m.sport }}</span>
+                <span class="fixture-league">
+                    {% if m.league_logo %}<img src="{{ m.league_logo }}" alt="" loading="lazy" decoding="async" onerror="this.hidden=true">{% endif %}
+                    {% if m.sport_logo %}<img src="{{ m.sport_logo }}" alt="" loading="lazy" decoding="async" onerror="this.hidden=true">{% endif %}
+                    <span>{{ m.league }} · {{ m.sport }}</span>
+                </span>
                 <span class="fixture-status">{{ m.status }}</span>
             </div>
             <div class="fixture-time">{{ m.datetime }}</div>
             <div class="fixture-scoreline">
-                <div class="fixture-team">{{ m.team1 }}</div>
+                <div class="fixture-team">
+                    {% if m.team1_logo %}<span class="team-logo"><img src="{{ m.team1_logo }}" alt="{{ m.team1 }}" loading="lazy" decoding="async" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><span class="feed-logo-fallback" hidden>{{ m.team1_initial }}</span></span>
+                    {% else %}<span class="team-logo">{{ m.team1_initial }}</span>{% endif %}
+                    <span class="fixture-team-name">{{ m.team1 }}</span>
+                </div>
                 <div class="fixture-score">{{ m.score1 if m.has_started else '–' }} : {{ m.score2 if m.has_started else '–' }}</div>
-                <div class="fixture-team">{{ m.team2 }}</div>
+                <div class="fixture-team fixture-team-away">
+                    {% if m.team2_logo %}<span class="team-logo"><img src="{{ m.team2_logo }}" alt="{{ m.team2 }}" loading="lazy" decoding="async" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><span class="feed-logo-fallback" hidden>{{ m.team2_initial }}</span></span>
+                    {% else %}<span class="team-logo">{{ m.team2_initial }}</span>{% endif %}
+                    <span class="fixture-team-name">{{ m.team2 }}</span>
+                </div>
             </div>
             <div class="fixture-odds" aria-label="Cotes 1X2">
                 <div class="fixture-odd"><span>1</span><b>{{ m.odds_by_type['1'] or '—' }}</b></div>
