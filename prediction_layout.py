@@ -1,6 +1,101 @@
 """Mobile-first match prediction layout, based on aggregated real provider data."""
 
 import html
+import math
+
+
+def _strength_radar(analysis, home, away):
+    """Build a two-team PES-style radar from model output only."""
+    market_values = analysis.get("market_probabilities") or analysis.get("recommendations") or []
+
+    def find_probability(family, selectors, line=None):
+        for pick in market_values:
+            if pick.get("family") != family:
+                continue
+            if line is not None:
+                try:
+                    if float(pick.get("line")) != line:
+                        continue
+                except (TypeError, ValueError):
+                    continue
+            if str(pick.get("selection", "")).strip().lower() in selectors:
+                try:
+                    return max(0.0, min(100.0, float(pick.get("probability", 0)) * 100))
+                except (TypeError, ValueError):
+                    return None
+        return None
+
+    expected = analysis.get("expected_goals") or []
+    home_xg = away_xg = None
+    if expected:
+        try:
+            home_xg = sum(float(pair[0]) for pair in expected) / len(expected)
+            away_xg = sum(float(pair[1]) for pair in expected) / len(expected)
+        except (TypeError, ValueError, IndexError):
+            home_xg = away_xg = None
+
+    home_values, away_values = {}, {}
+    metrics = (
+        ("Victoire", find_probability("1X2", {"home", "1"}),
+         find_probability("1X2", {"away", "2"})),
+        ("Double chance", find_probability("Double chance", {"1x", "homeordraw", "homedraw"}),
+         find_probability("Double chance", {"x2", "draworaway", "drawaway"})),
+    )
+    for label, home_value, away_value in metrics:
+        if home_value is not None and away_value is not None:
+            home_values[label], away_values[label] = home_value, away_value
+
+    if home_xg is not None and away_xg is not None:
+        home_values["Buts attendus"] = max(0.0, min(100.0, home_xg / 4 * 100))
+        away_values["Buts attendus"] = max(0.0, min(100.0, away_xg / 4 * 100))
+        home_values["Solidité défensive"] = max(0.0, min(100.0, 100 - away_xg / 4 * 100))
+        away_values["Solidité défensive"] = max(0.0, min(100.0, 100 - home_xg / 4 * 100))
+
+    for label, line in (("Marquer ≥1", 0.5), ("Marquer ≥2", 1.5)):
+        home_value = find_probability("Total équipe domicile", {"over", "plus"}, line)
+        away_value = find_probability("Total équipe extérieur", {"over", "plus"}, line)
+        if home_value is not None and away_value is not None:
+            home_values[label], away_values[label] = home_value, away_value
+
+    axes = [label for label in ("Victoire", "Double chance", "Buts attendus",
+                                "Marquer ≥1", "Marquer ≥2", "Solidité défensive")
+            if label in home_values and label in away_values]
+    if len(axes) < 3:
+        return "<div class='pl-empty'>Pas assez de données modèles pour tracer le profil de force.</div>"
+
+    cx, cy, radius = 180.0, 145.0, 88.0
+
+    def point(index, scale):
+        angle = -math.pi / 2 + 2 * math.pi * index / len(axes)
+        return cx + math.cos(angle) * radius * scale, cy + math.sin(angle) * radius * scale
+
+    grid = []
+    for level in (0.25, 0.5, 0.75, 1.0):
+        points = " ".join(f"{x:.1f},{y:.1f}" for x, y in
+                           (point(index, level) for index in range(len(axes))))
+        grid.append(f"<polygon points='{points}' class='pl-radar-grid'/>")
+    spokes = []
+    labels = []
+    for index, label in enumerate(axes):
+        x, y = point(index, 1.0)
+        spokes.append(f"<line x1='{cx}' y1='{cy}' x2='{x:.1f}' y2='{y:.1f}' class='pl-radar-spoke'/>")
+        lx, ly = point(index, 1.29)
+        anchor = "end" if lx < cx - 8 else "start" if lx > cx + 8 else "middle"
+        labels.append(f"<text x='{lx:.1f}' y='{ly + 4:.1f}' text-anchor='{anchor}' class='pl-radar-label'>{html.escape(label)}</text>")
+
+    def values_polygon(values, class_name):
+        points = " ".join(f"{x:.1f},{y:.1f}" for index, label in enumerate(axes)
+                          for x, y in (point(index, values[label] / 100),))
+        return f"<polygon points='{points}' class='{class_name}'/>"
+
+    return (
+        "<div class='pl-radar-wrap'><svg class='pl-radar' viewBox='0 0 360 290' role='img' "
+        f"aria-label='Profil comparatif {html.escape(str(home))} en rouge et {html.escape(str(away))} en bleu'>"
+        f"{''.join(grid)}{''.join(spokes)}{values_polygon(home_values, 'pl-radar-home')}"
+        f"{values_polygon(away_values, 'pl-radar-away')}{''.join(labels)}</svg>"
+        f"<div class='pl-radar-legend'><span><i class='home'></i>{html.escape(str(home))}</span>"
+        f"<span><i class='away'></i>{html.escape(str(away))}</span></div></div>"
+    )
 
 
 def render_match_section(analysis, home, away):
@@ -80,6 +175,7 @@ def render_match_section(analysis, home, away):
         )
     else:
         teams_html = "<div class='pl-empty'>Aucune moyenne d’équipe disponible.</div>"
+    radar_html = _strength_radar(analysis, home, away)
 
     outcomes = [p for p in markets if p.get("family") == "1X2"]
     outcome_rows = []
@@ -142,6 +238,7 @@ def render_match_section(analysis, home, away):
         .pl-model-grid{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}}.pl-model{{min-width:0;padding:10px;border:1px solid #d2e6f411;border-radius:11px;background:#ffffff09}}.pl-model>header{{display:flex;align-items:center;gap:6px}}.pl-model>header i{{width:7px;height:7px;flex:none;border-radius:50%;background:#42dfa9;box-shadow:0 0 8px #42dfa9}}.pl-model.bad>header i{{background:#f5a65c;box-shadow:none}}.pl-model>header b{{min-width:0;color:#f4f7fb;font-size:11px;overflow-wrap:anywhere}}.pl-model>header span{{margin-left:auto;color:#6ee7c0;font-size:8px;font-weight:850}}.pl-model.bad>header span{{color:#ffbe83}}.pl-meta{{display:block;margin:5px 0 7px;color:#91a9bc;font-size:9px;overflow-wrap:anywhere}}.pl-model-picks{{display:grid;gap:4px}}.pl-model-pick{{display:flex;justify-content:space-between;gap:6px;padding:5px 6px;border-radius:7px;background:#0003}}.pl-model-pick span,.pl-model-pick b{{font-size:9px;overflow-wrap:anywhere}}.pl-model-pick span{{color:#b8c9d8}}.pl-model-pick b{{color:#fff;text-align:right}}.pl-model-picks>small{{color:#9eb1c1;font-size:9px}}
         .pl-consensus{{display:grid;gap:4px;margin-top:11px;padding:13px;border:1px solid #6ee7c055;border-radius:12px;background:linear-gradient(110deg,#1c806933,#0d1a29bb)}}.pl-consensus small{{color:#79edc6;font-size:9px;font-weight:900;letter-spacing:.11em}}.pl-consensus>b{{color:#fff;font-size:19px}}.pl-consensus>span{{color:#afc3d2;font-size:10px}}.pl-consensus>em{{color:#f1cf80;font-size:10px;font-style:normal}}.pl-consensus.empty>b{{font-size:13px}}
         .pl-team-scores{{padding:11px;border-radius:10px;background:#ffffff09}}.pl-team-scores>small{{color:#9db6c9;font-size:9px;font-weight:800;letter-spacing:.08em}}.pl-team-scores>div{{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:8px;margin-top:9px}}.pl-team-scores span{{display:flex;align-items:center;gap:7px;color:#e5edf4;font-size:10px;overflow-wrap:anywhere}}.pl-team-scores span:last-child{{justify-content:flex-end}}.pl-team-scores b{{color:#70e9c4;font-size:21px}}.pl-team-scores i{{color:#8198aa;font-style:normal}}
+        .pl-radar-wrap{{width:min(100%,440px);margin:0 auto}}.pl-radar{{display:block;width:100%;height:auto;overflow:visible}}.pl-radar-grid{{fill:none;stroke:#ffffff20;stroke-width:1}}.pl-radar-spoke{{stroke:#ffffff1c;stroke-width:1}}.pl-radar-label{{fill:#c4d1dc;font:9px Arial,sans-serif}}.pl-radar-home{{fill:#ef535033;stroke:#ef5350;stroke-width:2.5}}.pl-radar-away{{fill:#4c9aff33;stroke:#4c9aff;stroke-width:2.5}}.pl-radar-legend{{display:flex;justify-content:center;gap:16px;flex-wrap:wrap;color:#e2eaf1;font-size:10px}}.pl-radar-legend span{{display:inline-flex;align-items:center;gap:6px;max-width:45%;overflow-wrap:anywhere}}.pl-radar-legend i{{width:9px;height:9px;flex:none;border-radius:50%}}.pl-radar-legend i.home{{background:#ef5350}}.pl-radar-legend i.away{{background:#4c9aff}}
         .pl-probabilities{{display:grid;gap:10px}}.pl-prob>div{{display:flex;justify-content:space-between;margin-bottom:4px}}.pl-prob span,.pl-prob b{{font-size:10px}}.pl-prob span{{color:#dce7ef}}.pl-prob b{{color:#fff}}.pl-prob>i{{display:block;height:6px;overflow:hidden;border-radius:8px;background:#ffffff1a}}.pl-prob u{{display:block;height:100%;border-radius:8px;background:linear-gradient(90deg,#37c995,#80ebbd)}}
         .pl-market-grid{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}}.pl-market-grid>.pl-section{{margin-top:12px}}.pl-picks{{display:grid;gap:5px}}.pl-pick{{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px;border-radius:8px;background:#ffffff09}}.pl-pick>div{{display:grid;gap:3px;min-width:0}}.pl-pick b{{color:#eaf1f7;font-size:9px;overflow-wrap:anywhere}}.pl-pick small{{color:#91a8ba;font-size:8px}}.pl-pick>strong{{color:#75e8c4;font-size:10px;text-align:right;white-space:nowrap}}.pl-pick>strong small{{display:block;margin-top:2px;color:#f0cf83;font-weight:600}}.pl-empty{{padding:10px;color:#9eb1c1;font-size:10px}}.pl-notes{{color:#b9c9d6;font-size:10px;line-height:1.5}}.pl-notes p{{margin:5px 0}}.pl-foot{{margin-top:11px;color:#91a5b7;font-size:9px;line-height:1.5}}
         @media(max-width:640px){{.match-prediction-layout{{margin:13px 0;padding:11px;border-radius:15px}}.pl-head h3{{font-size:17px}}.pl-head p{{font-size:9px}}.pl-count{{font-size:8px;padding:6px 7px}}.pl-model-grid,.pl-market-grid{{grid-template-columns:1fr}}.pl-section,.pl-market-grid>.pl-section{{margin-top:9px;padding:11px}}}}
@@ -150,6 +247,7 @@ def render_match_section(analysis, home, away):
         <span class="pl-count">{analysis.get('providers_ok', 0)}/{analysis.get('providers_total', 0)} actifs</span></header>
       {section('Prédictions par modèle', '<div class="pl-model-grid">' + ''.join(provider_html(p) for p in providers) + '</div>')}
       {section('Parlons des équipes', teams_html)}
+      {section('Force des équipes · style PES', radar_html, 'Rouge : domicile · Bleu : extérieur')}
       {consensus}
       {section('Probabilités 1X2', probability_html)}
       <div class="pl-market-grid">{market_table('Total de buts', 'Over / Under', 12)}{market_table('Pair / impair', 'Pair / impair', 4)}</div>
