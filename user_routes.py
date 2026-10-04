@@ -59,7 +59,7 @@ def user_register():
             username=username,
             email=email or None,
             is_admin=False,
-            is_approved=False,
+            is_approved=True,
             is_active=True,
             unique_id=str(uuid.uuid4())
         )
@@ -90,7 +90,7 @@ def user_login():
     persistent_token = request.cookies.get('persistent_session_token')
     if persistent_token and not session.get('user_id'):
         user = get_user_from_session_token(persistent_token)
-        if user and user.is_approved and user.is_active:
+        if user and user.is_active:
             session['user_id'] = user.id
             session['username'] = user.username
             return redirect(url_for('home'))
@@ -105,10 +105,6 @@ def user_login():
             template = get_template('login')
             if not template:
                 from fifa1 import USER_LOGIN_TEMPLATE as template
-
-            if not user.is_approved:
-                return render_template_string(template,
-                    error="Votre compte n'est pas encore approuvé par un administrateur. Veuillez patienter.")
 
             if not user.is_active:
                 return render_template_string(template,

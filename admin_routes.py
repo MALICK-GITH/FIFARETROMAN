@@ -12,7 +12,7 @@ from functools import wraps
 
 from models import (
     db, User, Prediction, SystemLog, SubscriptionPlan, UserSubscription,
-    UserPredictionAccess, Notification, PersistentSession, BackupLog,
+    UserPredictionAccess, FreePredictionAccess, Notification, PersistentSession, BackupLog,
     PredictionSchedule, Alert, CollectedMatch, MatchCollectionLog
 )
 from oracxpred_utils import (
@@ -33,6 +33,7 @@ def get_admin_template(name):
         from fifa1 import ADMIN_DASHBOARD_TEMPLATE
         templates = {
             'dashboard': ADMIN_DASHBOARD_TEMPLATE,
+            'users': ADMIN_USERS_TEMPLATE,
         }
         template = templates.get(name)
         if template and not template.startswith('<!--'):
@@ -147,7 +148,7 @@ def admin_dashboard():
         UserSubscription.is_active == True,
         UserSubscription.expires_at > datetime.utcnow()
     ).count()
-    pending_approvals = User.query.filter_by(is_approved=False).count()
+    pending_approvals = 0  # L'approbation des nouveaux comptes a été supprimée.
     total_predictions = Prediction.query.count()
     active_predictions = Prediction.query.filter_by(is_valid=True, is_locked=False).count()
     
@@ -167,6 +168,7 @@ def admin_dashboard():
         template = get_admin_template('dashboard')
         return render_template_string(template,
             admin_user=admin_user,
+            users=User.query.order_by(User.created_at.desc()).all(),
             total_users=total_users,
             active_subscriptions=active_subscriptions,
             pending_approvals=pending_approvals,
@@ -195,13 +197,29 @@ def admin_dashboard():
 
 # ========== GESTION DES UTILISATEURS ==========
 
+ADMIN_USERS_TEMPLATE = """<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Comptes · Admin</title>
+<style>body{font:15px system-ui;background:#0b1220;color:#e5e7eb;margin:0;padding:24px}main{max-width:1200px;margin:auto}a{color:#a3e635}table{width:100%;border-collapse:collapse;background:#111b2e;border-radius:12px;overflow:hidden}th,td{text-align:left;padding:12px;border-bottom:1px solid #263449}th{color:#a3e635}form{display:inline-flex;gap:6px;align-items:center;margin:3px}button,select{padding:7px 9px;border-radius:7px;border:1px solid #40516b;background:#1d2b40;color:#fff;cursor:pointer}.danger{color:#fecaca}small{color:#aab6c8}.actions{min-width:260px}</style></head><body><main>
+<p><a href="/admin/dashboard">← Administration</a></p><h1>Gestion des comptes</h1><p>Les nouveaux comptes peuvent se connecter sans approbation. Chaque compte reçoit une prédiction gratuite; l’admin peut réinitialiser cet essai, attribuer un plan ou désactiver un compte.</p>
+<table><thead><tr><th>Compte</th><th>Rôle</th><th>État</th><th>Essai gratuit</th><th>Abonnement</th><th>Actions admin</th></tr></thead><tbody>
+{% for user in users %}<tr><td><b>{{ user.username }}</b><br><small>{{ user.email or '—' }} · créé le {{ user.created_at.strftime('%d/%m/%Y') if user.created_at else '—' }}</small></td>
+<td>{{ 'Administrateur' if user.is_admin else 'Utilisateur' }}</td><td>{{ 'Actif' if user.is_active else 'Désactivé' }}</td>
+<td>{% if user.id in used_trial_ids %}Utilisée{% else %}Disponible{% endif %}</td>
+<td>{{ user.subscription_plan|upper }} · {{ user.subscription_status }}</td><td class="actions">
+{% if not user.is_admin %}<form method="post" action="/admin/user/{{ user.id }}/toggle_active"><button>{{ 'Réactiver' if not user.is_active else 'Désactiver' }}</button></form>
+<form method="post" action="/admin/user/{{ user.id }}/set_plan"><select name="plan"><option value="free" {% if user.subscription_plan=='free' %}selected{% endif %}>Free</option><option value="premium" {% if user.subscription_plan=='premium' %}selected{% endif %}>Premium</option><option value="vip" {% if user.subscription_plan=='vip' %}selected{% endif %}>VIP</option></select><select name="status"><option value="inactive" {% if user.subscription_status!='active' %}selected{% endif %}>Inactif</option><option value="active" {% if user.subscription_status=='active' %}selected{% endif %}>Actif</option><option value="expired">Expiré</option></select><button>Enregistrer</button></form>
+<form method="post" action="/admin/user/{{ user.id }}/reset-free-prediction"><button>Réinitialiser l’essai</button></form>
+<form method="post" action="/admin/user/{{ user.id }}/toggle_admin"><button>Promouvoir admin</button></form>{% endif %}</td></tr>{% endfor %}
+</tbody></table></main></body></html>"""
+
+
 @admin_bp.route('/users')
 @require_admin
 def admin_users():
     """Liste des utilisateurs"""
     users = User.query.order_by(User.created_at.desc()).all()
     template = get_admin_template('users')
-    return render_template_string(template, users=users)
+    used_trial_ids = {access.user_id for access in FreePredictionAccess.query.all()}
+    return render_template_string(template, users=users, used_trial_ids=used_trial_ids)
 
 
 @admin_bp.route('/user/<int:user_id>/toggle_active', methods=['POST'])
@@ -221,7 +239,22 @@ def admin_toggle_user_active(user_id):
     log_action('admin_action', f"Utilisateur {user.username} {action}", 
                user_id=user_id, admin_id=admin_id, severity='info')
     
+    if request.accept_mimetypes.accept_html or not request.is_json:
+        return redirect(url_for('admin.admin_users'))
     return jsonify({'success': True, 'is_active': user.is_active})
+
+
+@admin_bp.route('/user/<int:user_id>/reset-free-prediction', methods=['POST'])
+@require_admin
+def admin_reset_free_prediction(user_id):
+    user = User.query.get_or_404(user_id)
+    if user.is_admin:
+        return redirect(url_for('admin.admin_users'))
+    FreePredictionAccess.query.filter_by(user_id=user.id).delete()
+    db.session.commit()
+    log_action('admin_action', f"Essai gratuit réinitialisé pour {user.username}",
+               user_id=user.id, admin_id=session.get('user_id'), severity='info')
+    return redirect(url_for('admin.admin_users'))
 
 
 @admin_bp.route('/user/<int:user_id>/approve', methods=['POST'])
@@ -471,7 +504,7 @@ def admin_create_notification():
     
     # Si notification globale, créer pour tous les utilisateurs
     if is_global:
-        users = User.query.filter_by(is_approved=True, is_active=True).all()
+        users = User.query.filter_by(is_active=True).all()
         for user in users:
             notification = Notification(
                 user_id=user.id,

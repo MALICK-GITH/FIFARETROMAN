@@ -16,7 +16,7 @@ class User(db.Model):
     password = db.Column(db.String(255), nullable=False)
     profile_photo = db.Column(db.String(255), nullable=True)  # Chemin vers le fichier uploadé
     is_admin = db.Column(db.Boolean, default=False)
-    is_approved = db.Column(db.Boolean, default=False)  # Approuvé par admin
+    is_approved = db.Column(db.Boolean, default=True)  # Conservé pour compatibilité; l'approbation n'est plus requise
     is_active = db.Column(db.Boolean, default=True)  # Compte activé/désactivé par admin
     subscription_plan = db.Column(db.String(20), default='free')  # free, premium, vip (legacy)
     subscription_status = db.Column(db.String(20), default='inactive')  # inactive, active, expired (legacy)
@@ -49,10 +49,10 @@ class User(db.Model):
 
     def has_paid_access(self):
         """Vérifie si l'utilisateur a un accès payant actif (nouveau système)"""
+        if not self.is_active:
+            return False
         if self.is_admin:
             return True
-        if not self.is_approved or not self.is_active:
-            return False
         
         # Vérifier les abonnements actifs
         active_subscription = UserSubscription.query.filter_by(
@@ -94,11 +94,13 @@ class User(db.Model):
 
     def can_view_predictions(self):
         """Vérifie si l'utilisateur peut voir les prédictions"""
+        if not self.is_active:
+            return False
         if self.is_admin:
             return True
-        if not self.is_approved or not self.is_active:
-            return False
-        return self.has_paid_access()
+        if self.has_paid_access():
+            return True
+        return FreePredictionAccess.query.filter_by(user_id=self.id).first() is None
     
     def get_predictions_viewed_today(self):
         """Compte le nombre de prédictions consultées aujourd'hui"""
@@ -465,6 +467,16 @@ class UserPredictionAccess(db.Model):
     
     def __repr__(self) -> str:
         return f"<UserPredictionAccess user:{self.user_id} prediction:{self.prediction_id}>"
+
+
+class FreePredictionAccess(db.Model):
+    """Une prédiction gratuite à vie par compte; l'admin peut réinitialiser l'accès."""
+    __tablename__ = "free_prediction_access"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, unique=True, index=True)
+    match_id = db.Column(db.String(80), nullable=False)
+    accessed_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
 
 
 class Notification(db.Model):

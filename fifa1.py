@@ -38,7 +38,7 @@ NUMPY_DISPONIBLE = False
 
 from models import (
     db, User, SystemLog, Prediction, Alert, AccessLog,
-    SubscriptionPlan, UserSubscription, UserPredictionAccess, Notification,
+    SubscriptionPlan, UserSubscription, UserPredictionAccess, FreePredictionAccess, Notification,
     PersistentSession, BackupLog, PredictionSchedule, CollectedMatch, MatchCollectionLog
 )
 from prediction_manager import (
@@ -273,7 +273,7 @@ def require_login(f):
     @wraps(f)
     def decorated_function(*args, **kwargs):
         user = get_current_user()
-        if not user or not user.is_approved:
+        if not user or not user.is_active:
             return redirect(url_for('user_login'))
         return f(*args, **kwargs)
     return decorated_function
@@ -287,10 +287,41 @@ def require_paid_access(f):
         if not user:
             return redirect(url_for('user_login'))
         if not user.can_view_predictions():
-            session['error_message'] = "Accès réservé — Un abonnement actif est requis pour voir les prédictions"
+            session['error_message'] = "Votre prédiction gratuite a été utilisée. Contactez l'administrateur pour continuer."
             return redirect(url_for('subscription_plans'))
         return f(*args, **kwargs)
     return decorated_function
+
+
+def prediction_access_for(user, match_id):
+    """Autorise l'admin/abonné, ou l'unique match gratuit déjà attribué au compte."""
+    if not user:
+        return "login"
+    if not user.is_active:
+        return "disabled"
+    if user.is_admin or user.has_paid_access():
+        return "unlimited"
+    access = FreePredictionAccess.query.filter_by(user_id=user.id).first()
+    if not access:
+        return "trial"
+    return "same_match" if access.match_id == str(match_id) else "contact_admin"
+
+
+def record_free_prediction(user, match_id):
+    """Consomme l'essai après réception effective d'une analyse fournisseur."""
+    if not user or user.is_admin or user.has_paid_access():
+        return True
+    access = FreePredictionAccess.query.filter_by(user_id=user.id).first()
+    if access:
+        return access.match_id == str(match_id)
+    db.session.add(FreePredictionAccess(user_id=user.id, match_id=str(match_id)))
+    try:
+        db.session.commit()
+        return True
+    except Exception:
+        db.session.rollback()
+        access = FreePredictionAccess.query.filter_by(user_id=user.id).first()
+        return bool(access and access.match_id == str(match_id))
 
 @app.route('/coupon')
 def coupon_generator():
@@ -353,12 +384,25 @@ def coupon_market_matches(recommendation, market, auto_type):
 @app.route('/api/coupon/generate', methods=['POST'])
 def api_generate_coupon():
     """Generate one real, API-backed recommendation per requested fixture."""
+    user = get_current_user()
+    access_state = prediction_access_for(user, "coupon")
+    if access_state == "contact_admin" and user:
+        # Un coupon gratuit peut être revu pour le même match, jamais étendu à d'autres matchs.
+        access_state = "same_match"
+    if access_state == "login":
+        return jsonify(success=False, error="Connectez-vous pour générer un coupon."), 401
+    if access_state == "disabled":
+        return jsonify(success=False, error="Ce compte est désactivé. Contactez l'administrateur."), 403
+    if access_state == "contact_admin":
+        return jsonify(success=False, error="Votre prédiction gratuite a été utilisée. Contactez l'administrateur pour continuer."), 403
     payload = request.get_json(silent=True) or {}
     try:
         match_count = max(1, min(10, int(payload.get("count", 3))))
         minimum_probability = max(0.0, min(1.0, float(payload.get("risk_threshold", 55)) / 100))
     except (TypeError, ValueError):
         return jsonify(success=False, error="Paramètres de coupon invalides."), 400
+    if access_state in ("trial", "same_match"):
+        match_count = 1
 
     league_family = str(payload.get("league", "Toutes"))[:40]
     market = str(payload.get("market", "Jouables ≥1.50"))[:60]
@@ -377,6 +421,9 @@ def api_generate_coupon():
     }
     now = datetime.datetime.now(datetime.timezone.utc).timestamp()
     matches = coupon_league_matches(matches, league_family)
+    if access_state == "same_match":
+        free_access = FreePredictionAccess.query.filter_by(user_id=user.id).first()
+        matches = [match for match in matches if str(match.get("I")) == free_access.match_id]
     upcoming = []
     for match in matches:
         if not isinstance(match, dict) or not match.get("I") or not match.get("O1") or not match.get("O2"):
@@ -451,6 +498,8 @@ def api_generate_coupon():
             if len(picks) >= match_count:
                 break
     picks = picks[:match_count]
+    if picks and access_state == "trial" and not record_free_prediction(user, picks[0]["match_id"]):
+        return jsonify(success=False, error="Votre prédiction gratuite a été utilisée. Contactez l'administrateur pour continuer."), 403
     total_odds = 1.0
     for pick in picks:
         if pick.get("fair_odds"):
@@ -836,7 +885,7 @@ def oracx_admin():
     # Récupérer les statistiques
     total_users = User.query.count()
     active_subscriptions = User.query.filter_by(subscription_status='active').count()
-    pending_approvals = User.query.filter_by(is_approved=False).count()
+    pending_approvals = 0  # L'approbation des comptes n'est plus requise.
     recent_logs = SystemLog.query.order_by(SystemLog.created_at.desc()).limit(50).all()
     
     return render_template_string(ORACX_ADMIN_TEMPLATE,
@@ -1096,6 +1145,7 @@ def traduire_pari_type_groupe(type_pari, groupe, param, team1=None, team2=None, 
 @app.route('/match/<int:match_id>')
 def match_details(match_id):
     # Les détails du match sont consultables sans abonnement aux prédictions.
+    route_match_id = str(match_id)
     try:
         matches, feed_is_stale, feed_updated_at, feed_source = fetch_live_matches(with_metadata=True)
         match = next((m for m in matches if str(m.get("I")) == str(match_id)), None)
@@ -1322,10 +1372,46 @@ def match_details(match_id):
                                 "type": {1: "1", 2: "2", 3: "X"}.get(o.get("T")),
                                 "cote": o.get("C")
                             })
-        # Prédiction intelligente pour la page de détails
-        prediction = "Prédictions désactivées"
-        prediction_analysis = analyze_match(match)
-        prediction_section_html = render_match_section(prediction_analysis, team1, team2)
+        # Une prédiction d'essai est accordée au premier match analysé du compte.
+        current_user = get_current_user()
+        prediction_access = prediction_access_for(current_user, route_match_id)
+        if prediction_access in ("unlimited", "trial", "same_match"):
+            prediction_analysis = analyze_match(match)
+            prediction_section_html = render_match_section(prediction_analysis, team1, team2)
+            trial_granted = True
+            if (prediction_access == "trial" and prediction_analysis.get("providers_ok", 0) > 0):
+                trial_granted = record_free_prediction(current_user, route_match_id)
+            if prediction_access == "trial" and not trial_granted:
+                prediction_section_html = (
+                    '<section style="margin:20px 0;padding:22px;border-radius:12px;'
+                    'background:#fff7ed;color:#7c2d12;text-align:center">'
+                    '<h3>Accès aux prédictions</h3><p>Votre prédiction gratuite a déjà été utilisée. '
+                    'Contactez l’administrateur pour continuer.</p></section>'
+                )
+            elif prediction_access == "trial" and prediction_analysis.get("providers_ok", 0) > 0:
+                prediction_section_html = (
+                    '<div style="margin:12px 0;padding:12px 16px;border-radius:10px;'
+                    'background:#ecfdf5;color:#166534;font-weight:600">'
+                    'Votre prédiction gratuite a été utilisée. Contactez l’administrateur '
+                    'pour accéder aux prochaines prédictions.</div>' + prediction_section_html
+                )
+        elif prediction_access == "login":
+            prediction_section_html = (
+                '<section style="margin:20px 0;padding:22px;border-radius:12px;'
+                'background:#f1f5f9;color:#172033;text-align:center">'
+                '<h3>🎯 Votre prédiction gratuite</h3><p>Connectez-vous ou créez un compte '
+                'pour recevoir votre première prédiction gratuite.</p>'
+                '<a href="/login">Se connecter</a> · <a href="/register">Créer un compte</a></section>'
+            )
+        elif prediction_access == "disabled":
+            prediction_section_html = '<p>Ce compte est désactivé. Contactez l’administrateur.</p>'
+        else:
+            prediction_section_html = (
+                '<section style="margin:20px 0;padding:22px;border-radius:12px;'
+                'background:#fff7ed;color:#7c2d12;text-align:center">'
+                '<h3>Accès aux prédictions</h3><p>Votre prédiction gratuite a déjà été utilisée. '
+                'Contactez l’administrateur pour continuer.</p></section>'
+            )
         # --- Paris alternatifs ---
         paris_alternatifs = []
         # 1. E (marchés principaux et alternatifs)
@@ -3523,6 +3609,7 @@ ADMIN_DASHBOARD_TEMPLATE = """<!DOCTYPE html>
         <h1>🛡️ Panel Administration ORACXPRED</h1>
         <div class="top-links">
             <a href="/">← Retour au site</a>
+            <a href="/admin/users">👥 Gestion des comptes</a>
             <a href="/admin/logout">Déconnexion</a>
         </div>
     </div>
@@ -3577,9 +3664,6 @@ ADMIN_DASHBOARD_TEMPLATE = """<!DOCTYPE html>
                     {% else %}
                         <span class="badge-user">👤 User</span>
                     {% endif %}
-                    {% if not u.is_approved %}
-                        <br><span style="background:#ff9800; color:white; padding:3px 8px; border-radius:6px; font-size:11px; margin-top:5px; display:inline-block;">En attente</span>
-                    {% endif %}
                 </td>
                 <td>
                     <strong style="text-transform:uppercase;">{{ u.subscription_plan }}</strong>
@@ -3591,9 +3675,12 @@ ADMIN_DASHBOARD_TEMPLATE = """<!DOCTYPE html>
                 <td>{{ u.created_at.strftime('%d/%m/%Y') if u.created_at else '—' }}</td>
                 <td>{{ u.last_login_at.strftime('%d/%m/%Y %H:%M') if u.last_login_at else 'Jamais' }}</td>
                 <td class="actions">
-                    {% if not u.is_approved %}
-                    <form method="post" action="/admin/user/{{ u.id }}/approve" style="display:inline;">
-                        <button class="btn" type="submit" style="background:#4caf50;">✅ Approuver</button>
+                    {% if not u.is_admin %}
+                    <form method="post" action="/admin/user/{{ u.id }}/toggle_active" style="display:inline;">
+                        <button class="btn btn-toggle" type="submit">{% if u.is_active %}⏸ Désactiver{% else %}▶ Réactiver{% endif %}</button>
+                    </form>
+                    <form method="post" action="/admin/user/{{ u.id }}/reset-free-prediction" style="display:inline;">
+                        <button class="btn btn-toggle" type="submit">🎯 Réinitialiser l’essai</button>
                     </form>
                     {% endif %}
                     <form method="post" action="/admin/user/{{ u.id }}/set_plan" style="display:inline;">
@@ -4379,7 +4466,7 @@ ORACX_ADMIN_TEMPLATE = """<!DOCTYPE html>
         </div>
         <div class="stat-card">
             <div class="stat-value">{{ pending_approvals }}</div>
-            <div class="stat-label">En Attente d'Approbation</div>
+            <div class="stat-label">Validation des comptes non requise</div>
         </div>
     </div>
     
