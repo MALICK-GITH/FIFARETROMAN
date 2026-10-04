@@ -54,14 +54,14 @@ def get_simple_admin_template(name, **kwargs):
 <body>
     <h1>Gestion des Utilisateurs</h1>
     <table border="1">
-        <tr><th>ID</th><th>Username</th><th>Email</th><th>Admin</th><th>Approuvé</th></tr>
+        <tr><th>ID</th><th>Username</th><th>Email</th><th>Rôle</th><th>État du compte</th></tr>
         {% for user in users %}
         <tr>
             <td>{{ user.id }}</td>
             <td>{{ user.username }}</td>
             <td>{{ user.email or '-' }}</td>
-            <td>{{ 'Oui' if user.is_admin else 'Non' }}</td>
-            <td>{{ 'Oui' if user.is_approved else 'Non' }}</td>
+            <td>{{ 'Administrateur' if user.is_admin else 'Utilisateur' }}</td>
+            <td>{{ 'Actif' if user.is_active else 'Désactivé' }}</td>
         </tr>
         {% endfor %}
     </table>
@@ -202,9 +202,9 @@ ADMIN_USERS_TEMPLATE = """<!doctype html><html lang="fr"><head><meta charset="ut
 <td>{{ 'Administrateur' if user.is_admin else 'Utilisateur' }}</td><td>{{ 'Actif' if user.is_active else 'Désactivé' }}</td>
 <td>{% if user.id in used_trial_ids %}Utilisée{% else %}Disponible{% endif %}</td>
 <td>{{ credit_balances.get(user.id, 0) }}</td><td class="actions">
-{% if not user.is_admin %}<form method="post" action="/admin/user/{{ user.id }}/toggle_active"><button class="admin-action--toggle">{{ 'Réactiver' if not user.is_active else 'Désactiver' }}</button></form>
-<form method="post" action="/admin/user/{{ user.id }}/add-prediction-credits"><button class="admin-action--credit" name="credits" value="10">+10 · 750 FCFA</button><button class="admin-action--credit" name="credits" value="20">+20 · 1500 FCFA</button></form>
-<form method="post" action="/admin/user/{{ user.id }}/add-prediction-credits"><input type="number" name="custom_credits" min="1" max="1000" placeholder="Crédits personnalisés" required><button class="admin-action--custom">Ajouter après accord</button></form>
+{% if not user.is_admin %}<form method="post" action="/admin/user/{{ user.id }}/toggle_active"><input type="hidden" name="return_to" value="/admin/users"><button class="admin-action--toggle">{{ 'Réactiver' if not user.is_active else 'Désactiver' }}</button></form>
+<form method="post" action="/admin/user/{{ user.id }}/add-prediction-credits"><input type="hidden" name="return_to" value="/admin/users"><button class="admin-action--credit" name="credits" value="10">+10 · 750 FCFA</button><button class="admin-action--credit" name="credits" value="20">+20 · 1500 FCFA</button></form>
+<form method="post" action="/admin/user/{{ user.id }}/add-prediction-credits"><input type="hidden" name="return_to" value="/admin/users"><input type="number" name="custom_credits" min="1" max="1000" placeholder="Crédits personnalisés" required><button class="admin-action--custom">Ajouter après accord</button></form>
 <form method="post" action="/admin/user/{{ user.id }}/reset-free-prediction"><button class="admin-action--trial">Réinitialiser l’essai</button></form>
 <form method="post" action="/admin/user/{{ user.id }}/toggle_admin"><button class="admin-action--role">Promouvoir admin</button></form>{% endif %}</td></tr>{% endfor %}
 </tbody></table></main></body></html>"""
@@ -246,7 +246,9 @@ def admin_add_prediction_credits(user_id):
     db.session.commit()
     log_action('admin_action', f"{amount} prédictions {('personnalisées ' if custom_offer else '')}ajoutées au compte {user.username}",
                user_id=user.id, admin_id=session.get('user_id'), severity='info')
-    return redirect(url_for('admin.admin_users'))
+    return_to = request.form.get('return_to')
+    destination = return_to if return_to in ('/admin/dashboard', '/admin/users') else '/admin/dashboard'
+    return redirect(destination)
 
 
 @admin_bp.route('/user/<int:user_id>/toggle_active', methods=['POST'])

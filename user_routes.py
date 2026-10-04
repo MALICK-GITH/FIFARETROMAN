@@ -217,9 +217,9 @@ def mark_notification_read(notification_id):
     return jsonify({'success': True})
 
 
-@user_bp.route('/profile')
+@user_bp.route('/profile', methods=['GET', 'POST'])
 def user_profile():
-    """Profil utilisateur"""
+    """Affiche et met à jour les informations personnelles de l'utilisateur."""
     user_id = session.get('user_id')
     if not user_id:
         return redirect(url_for('user.user_login'))
@@ -227,6 +227,51 @@ def user_profile():
     user = User.query.get(user_id)
     if not user:
         return redirect(url_for('user.user_login'))
+
+    status = None
+    if request.method == 'POST':
+        username = request.form.get('username', '').strip()
+        email = request.form.get('email', '').strip().lower()
+        current_password = request.form.get('current_password', '')
+        new_password = request.form.get('new_password', '')
+        confirm_password = request.form.get('confirm_password', '')
+        photo = request.files.get('profile_photo')
+        remove_photo = request.form.get('remove_photo') == '1'
+
+        if not username:
+            status = ('error', "Le nom d'utilisateur est obligatoire.")
+        elif User.query.filter(User.username == username, User.id != user.id).first():
+            status = ('error', "Ce nom d'utilisateur est déjà utilisé.")
+        elif email and User.query.filter(User.email == email, User.id != user.id).first():
+            status = ('error', "Cette adresse e-mail est déjà utilisée.")
+        elif new_password and not user.check_password(current_password):
+            status = ('error', "Saisissez votre mot de passe actuel pour le modifier.")
+        elif new_password and len(new_password) < 8:
+            status = ('error', "Le nouveau mot de passe doit contenir au moins 8 caractères.")
+        elif new_password != confirm_password:
+            status = ('error', "La confirmation du nouveau mot de passe ne correspond pas.")
+        else:
+            new_photo_path = None
+            if photo and photo.filename:
+                new_photo_path = save_profile_photo(photo, user.id)
+                if not new_photo_path:
+                    status = ('error', "Photo invalide. Utilisez PNG, JPG, GIF ou WebP (5 Mo maximum).")
+
+            if not status:
+                old_photo_path = user.profile_photo
+                user.username = username
+                user.email = email or None
+                if new_password:
+                    user.set_password(new_password)
+                if new_photo_path:
+                    user.profile_photo = new_photo_path
+                elif remove_photo:
+                    user.profile_photo = None
+                session['username'] = username
+                db.session.commit()
+                if (new_photo_path or remove_photo) and old_photo_path:
+                    delete_profile_photo(old_photo_path)
+                status = ('success', 'Votre profil a été mis à jour.')
     
     trial_used = bool(FreePredictionAccess.query.filter_by(user_id=user_id).first())
     balance = PredictionCreditBalance.query.filter_by(user_id=user_id).first()
@@ -243,6 +288,7 @@ def user_profile():
         prediction_credits=prediction_credits,
         predictions_used=predictions_used,
         predictions_viewed_today=predictions_viewed_today,
+        status=status,
     )
 
 
@@ -281,7 +327,8 @@ main{max-width:920px;margin:auto}.topnav{display:flex;justify-content:space-betw
 .profile-card,.panel{background:#fff;border:1px solid #e5e8f1;border-radius:18px;overflow:hidden;box-shadow:0 8px 28px #1f29410d}.cover{height:155px;background:linear-gradient(120deg,#667eea,#7165c7 52%,#8755a5);position:relative;overflow:hidden}.cover:after,.cover:before{content:'';position:absolute;border:1px solid #ffffff30;border-radius:50%}.cover:before{width:240px;height:240px;right:9%;top:-150px}.cover:after{width:150px;height:150px;right:4%;top:65px}
 .identity{display:flex;align-items:flex-end;gap:18px;padding:0 28px 20px}.avatar-wrap{flex:none;margin-top:-52px;position:relative}.avatar,.avatar-placeholder{width:104px;height:104px;border-radius:50%;border:5px solid #fff;object-fit:cover;background:#eef0fa;box-shadow:0 4px 18px #19233c22}.avatar-placeholder{display:grid;place-items:center;font-size:40px;color:#667188}.identity-copy{min-width:0;flex:1;padding:12px 0 4px}.identity h1{margin:0 0 6px;font-size:clamp(22px,4vw,30px);line-height:1.15}.subline{color:#748096;font-size:14px;overflow-wrap:anywhere}.role{display:inline-block;margin-left:7px;padding:5px 9px;border-radius:30px;background:#f0edff;color:#6654b3;font-size:11px;font-weight:800;vertical-align:2px}.member{margin-top:6px;color:#929bad;font-size:12px}.actions{display:flex;gap:9px;flex-wrap:wrap;padding-bottom:5px}.btn{display:inline-flex;align-items:center;justify-content:center;min-height:40px;padding:0 15px;border:1px solid #e0e3ff;border-radius:10px;background:#eef0ff;color:#4d58ab;text-decoration:none;font-size:13px;font-weight:750}.btn.secondary{background:#fff;color:#667188;border-color:#e5e8f1}
 .panel{margin-top:16px;padding:22px}.panel h2{margin:0 0 16px;font-size:17px}.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:11px}.stat{padding:15px;border:1px solid #edf0f5;border-radius:13px;background:#fafbfe;min-width:0}.stat strong{display:block;color:#5363c7;font-size:23px;line-height:1.2}.stat span{display:block;margin-top:7px;color:#768197;font-size:12px;line-height:1.35}.trial{display:inline-flex;padding:5px 9px;border-radius:20px;background:{{ '#fff1f0' if trial_used else '#eaf8ef' }};color:{{ '#b34b49' if trial_used else '#2d8651' }};font-size:12px;font-weight:750}
-@media(max-width:680px){.cover{height:122px}.identity{padding:0 17px 16px;gap:12px;flex-wrap:wrap}.avatar-wrap{margin-top:-42px}.avatar,.avatar-placeholder{width:82px;height:82px}.identity-copy{flex:1 1 calc(100% - 100px);padding-top:9px}.actions{width:100%;padding:5px 0 0}.actions .btn{flex:1}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.panel{padding:17px}.topnav{font-size:12px}}
+.edit-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px}.field{display:grid;gap:6px;color:#667188;font-size:13px;font-weight:700}.field input{width:100%;min-height:44px;padding:10px 12px;border:1px solid #dfe4ee;border-radius:10px;background:#fff;color:#20283a;font:inherit}.field.full{grid-column:1/-1}.status{padding:11px 13px;border-radius:10px;margin-bottom:14px;font-size:14px}.status.success{background:#eaf8ef;color:#267348}.status.error{background:#fff1f0;color:#a43e3e}.edit-actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:15px}.btn.primary{background:#5363c7;color:white;border-color:#5363c7}
+@media(max-width:680px){.cover{height:122px}.identity{padding:0 17px 16px;gap:12px;flex-wrap:wrap}.avatar-wrap{margin-top:-42px}.avatar,.avatar-placeholder{width:82px;height:82px}.identity-copy{flex:1 1 calc(100% - 100px);padding-top:9px}.actions{width:100%;padding:5px 0 0}.actions .btn{flex:1}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.panel{padding:17px}.topnav{font-size:12px}.edit-grid{grid-template-columns:1fr}.field.full{grid-column:auto}.edit-grid>span{display:none}}
 </style></head><body><main>
 <nav class="topnav"><a href="{{ url_for('home') }}">← ORACXPRED</a><span>Mon espace personnel</span></nav>
 <section class="profile-card" aria-label="Profil utilisateur"><div class="cover"></div><div class="identity">
@@ -289,6 +336,20 @@ main{max-width:920px;margin:auto}.topnav{display:flex;justify-content:space-betw
 <div class="identity-copy"><h1>{{ user.username }}{% if user.is_admin %}<span class="role">♛ Administrateur</span>{% endif %}</h1><div class="subline">{{ user.email or 'Adresse e-mail non renseignée' }}</div><div class="member">Membre depuis {{ user.created_at.strftime('%d/%m/%Y') if user.created_at else 'récemment' }}</div></div>
 <div class="actions"><a class="btn" href="/subscription">＋ Obtenir des prédictions</a><a class="btn secondary" href="{{ url_for('user.user_logout') }}">Se déconnecter</a></div>
 </div></section>
+<form class="panel" method="post" action="{{ url_for('user.user_profile') }}" enctype="multipart/form-data" autocomplete="on">
+<h2>Modifier mon profil</h2>
+{% if status %}<div class="status {{ status[0] }}" role="status">{{ status[1] }}</div>{% endif %}
+<div class="edit-grid">
+<label class="field">Nom affiché<input name="username" value="{{ user.username }}" maxlength="80" required autocomplete="username"></label>
+<label class="field">Adresse e-mail<input type="email" name="email" value="{{ user.email or '' }}" maxlength="120" autocomplete="email"></label>
+<label class="field full">Photo de profil<input type="file" name="profile_photo" accept="image/png,image/jpeg,image/gif,image/webp"><small>PNG, JPG, GIF ou WebP · 5 Mo maximum</small></label>
+{% if user.profile_photo %}<label class="field full"><span><input type="checkbox" name="remove_photo" value="1"> Supprimer ma photo actuelle</span></label>{% endif %}
+<label class="field">Mot de passe actuel<input type="password" name="current_password" autocomplete="current-password"></label>
+<span></span>
+<label class="field">Nouveau mot de passe<input type="password" name="new_password" minlength="8" autocomplete="new-password"></label>
+<label class="field">Confirmer le nouveau mot de passe<input type="password" name="confirm_password" minlength="8" autocomplete="new-password"></label>
+</div><div class="edit-actions"><button class="btn primary" type="submit">Enregistrer les modifications</button></div>
+</form>
 <section class="panel"><h2>Mon activité prédictions</h2><div style="margin:0 0 13px"><span class="trial">Essai {{ 'déjà utilisé' if trial_used else 'disponible' }}</span></div><div class="stats">
 <div class="stat"><strong>{{ prediction_credits }}</strong><span>Prédictions restantes</span></div>
 <div class="stat"><strong>{{ predictions_used }}</strong><span>Prédictions utilisées</span></div>

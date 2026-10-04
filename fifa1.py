@@ -4259,10 +4259,12 @@ ADMIN_DASHBOARD_TEMPLATE = """<!DOCTYPE html>
                     </form>
                     {% endif %}
                     {% if not u.is_admin %}<form method="post" action="/admin/user/{{ u.id }}/add-prediction-credits" style="display:inline;">
+                        <input type="hidden" name="return_to" value="/admin/dashboard">
                         <button class="btn btn-toggle admin-action--credit" type="submit" name="credits" value="10">+10 · 750 FCFA</button>
                         <button class="btn btn-toggle admin-action--credit" type="submit" name="credits" value="20">+20 · 1500 FCFA</button>
                     </form>{% endif %}
                     {% if not u.is_admin %}<form method="post" action="/admin/user/{{ u.id }}/add-prediction-credits" style="display:inline;">
+                        <input type="hidden" name="return_to" value="/admin/dashboard">
                         <input type="number" name="custom_credits" min="1" max="1000" placeholder="Crédits personnalisés" required>
                         <button class="btn btn-toggle admin-action--custom" type="submit">Ajouter après accord</button>
                     </form>{% endif %}
