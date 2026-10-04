@@ -463,7 +463,7 @@ def prediction_access_for(user, match_id):
     return "credit" if balance and balance.credits > 0 else "no_credits"
 
 
-def record_free_prediction(user, match_id):
+def record_free_prediction(user, match_id, commit=True):
     """Consomme l'essai après réception effective d'une analyse fournisseur."""
     if not user or user.is_admin:
         return True
@@ -472,7 +472,8 @@ def record_free_prediction(user, match_id):
         return access.match_id == str(match_id)
     db.session.add(FreePredictionAccess(user_id=user.id, match_id=str(match_id)))
     try:
-        db.session.commit()
+        if commit:
+            db.session.commit()
         return True
     except Exception:
         db.session.rollback()
@@ -601,8 +602,6 @@ def api_generate_coupon():
         return jsonify(success=False, error="Connectez-vous pour générer un coupon."), 401
     if access_state == "disabled":
         return jsonify(success=False, error="Ce compte est désactivé. Contactez l'administrateur."), 403
-    if access_state == "no_credits":
-        access_state = "reuse"
     payload = request.get_json(silent=True) or {}
     try:
         match_count = max(1, min(10, int(payload.get("count", 3))))
@@ -619,25 +618,66 @@ def api_generate_coupon():
                 db.session.commit()
             return jsonify(success=False, error="Cette confirmation a expiré. Relancez l’analyse du coupon."), 400
         pending = json.loads(pending_record.payload)
-        confirmed_picks = []
-        for pick in pending.get("picks", []):
-            match_key = str(pick.get("match_id") or "")
-            if not match_key:
-                continue
-            trial_use = FreePredictionAccess.query.filter_by(user_id=user.id, match_id=match_key).first()
-            credit_use = CreditPredictionAccess.query.filter_by(user_id=user.id, match_id=match_key).first()
-            if trial_use or credit_use or user.is_admin:
-                confirmed_picks.append(pick)
-            elif pending.get("access_state") == "trial":
-                if record_free_prediction(user, match_key):
-                    confirmed_picks.append(pick)
-            elif consume_prediction_credit(user, match_key):
-                confirmed_picks.append(pick)
+        confirmed_picks = [pick for pick in pending.get("picks", [])
+                           if isinstance(pick, dict) and pick.get("match_id")]
+        pending_access = pending.get("access_state")
         if not confirmed_picks:
             return jsonify(success=False,
-                           error="Aucune prédiction n’a été débitée. Votre solde a peut-être changé; réessayez."), 409
-        db.session.delete(pending_record)
-        db.session.commit()
+                           error="Aucune prédiction valide dans ce coupon."), 409
+        # Réclamer le jeton dans la même transaction que le débit évite qu'un
+        # double clic ou deux requêtes simultanées débitent deux fois ce coupon.
+        claimed = (PendingCoupon.query.filter_by(id=pending_record.id, user_id=user.id)
+                   .delete(synchronize_session=False))
+        if claimed != 1:
+            db.session.rollback()
+            return jsonify(success=False,
+                           error="Cette confirmation a déjà été traitée. Actualisez le coupon."), 409
+        if pending_access == "trial":
+            # L'essai gratuit reste limité à une prédiction et est marqué seulement
+            # après la confirmation explicite de l'utilisateur.
+            if len(confirmed_picks) != 1 or not record_free_prediction(
+                    user, str(confirmed_picks[0]["match_id"]), commit=False):
+                db.session.rollback()
+                return jsonify(success=False,
+                               error="L’essai gratuit a déjà été utilisé. Contactez l’administrateur pour obtenir des crédits."), 409
+        elif pending_access == "credit" and not user.is_admin:
+            # Un coupon est une nouvelle consommation : même un match déjà débloqué
+            # coûte un crédit à chaque génération confirmée. Le débit groupé et la
+            # suppression du jeton sont validés dans la même transaction.
+            credits_to_use = len(confirmed_picks)
+            try:
+                changed = (PredictionCreditBalance.query.filter_by(user_id=user.id)
+                           .filter(PredictionCreditBalance.credits >= credits_to_use)
+                           .update({PredictionCreditBalance.credits:
+                                    PredictionCreditBalance.credits - credits_to_use},
+                                   synchronize_session=False))
+                if changed != 1:
+                    db.session.rollback()
+                    return jsonify(success=False,
+                                   error="Solde insuffisant. Aucun crédit n’a été débité."), 409
+                for pick in confirmed_picks:
+                    match_key = str(pick["match_id"])
+                    db.session.add(PredictionCreditTransaction(
+                        user_id=user.id, amount=-1, reason="coupon", match_id=match_key))
+                    if not CreditPredictionAccess.query.filter_by(
+                            user_id=user.id, match_id=match_key).first():
+                        db.session.add(CreditPredictionAccess(user_id=user.id, match_id=match_key))
+            except Exception:
+                db.session.rollback()
+                app.logger.exception("Échec du débit atomique du coupon")
+                return jsonify(success=False,
+                               error="Le débit du coupon a échoué. Aucun crédit n’a été consommé."), 409
+        elif pending_access != "unlimited" or not user.is_admin:
+            db.session.rollback()
+            return jsonify(success=False,
+                           error="Accès au coupon expiré ou invalide. Relancez la génération."), 403
+        try:
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            app.logger.exception("Échec de validation de la confirmation du coupon")
+            return jsonify(success=False,
+                           error="La confirmation n’a pas pu être enregistrée. Réessayez."), 409
         total_odds = 1.0
         for pick in confirmed_picks:
             if pick.get("fair_odds"):
@@ -678,12 +718,11 @@ def api_generate_coupon():
     }
     now = datetime.datetime.now(datetime.timezone.utc).timestamp()
     matches = coupon_league_matches(matches, league_family)
-    if access_state == "reuse":
-        reusable_match_ids = {a.match_id for a in CreditPredictionAccess.query.filter_by(user_id=user.id).all()}
-        trial_match = FreePredictionAccess.query.filter_by(user_id=user.id).first()
-        if trial_match:
-            reusable_match_ids.add(trial_match.match_id)
-        matches = [match for match in matches if str(match.get("I")) in reusable_match_ids]
+    if access_state == "no_credits":
+        contact = prediction_contact_details()
+        return jsonify(success=False,
+                       error="Aucun crédit de prédiction disponible. Contactez l’administrateur pour recharger votre solde.",
+                       contact=contact), 403
     upcoming = []
     for match in matches:
         if not isinstance(match, dict) or not match.get("I") or not match.get("O1") or not match.get("O2"):
@@ -696,11 +735,6 @@ def api_generate_coupon():
             upcoming.append(match)
     upcoming.sort(key=lambda match: float(match.get("S") or 0))
     if not upcoming:
-        if access_state == "reuse":
-            contact = prediction_contact_details()
-            return jsonify(success=False,
-                           error="Aucun crédit disponible. Contactez l’administrateur : 10 PREDICTIONS pour 750 FCFA ou 20 PREDICTIONS pour 1500 FCFA.",
-                           contact=contact), 403
         return jsonify(success=True, picks=[], providers=[], feed=feed_metadata, total_odds=None,
                        message="Aucun match à venir ne correspond à cette famille de ligue.")
 
@@ -764,23 +798,12 @@ def api_generate_coupon():
             if len(picks) >= match_count:
                 break
     picks = picks[:match_count]
-    had_generated_picks = bool(picks)
-    if not had_generated_picks and access_state == "reuse":
-        contact = prediction_contact_details()
-        return jsonify(success=False,
-                       error="Aucun nouveau crédit disponible. Contactez l’administrateur : 10 PREDICTIONS pour 750 FCFA ou 20 PREDICTIONS pour 1500 FCFA.",
-                       contact=contact), 403
     total_odds = 1.0
     for pick in picks:
         if pick.get("fair_odds"):
             total_odds *= pick["fair_odds"]
     providers = [{"name": name, **stats} for name, stats in provider_summary.items()]
-    credits_to_use = (1 if access_state == "trial" else
-                      sum(1 for pick in picks
-                          if not FreePredictionAccess.query.filter_by(
-                              user_id=user.id, match_id=pick["match_id"]).first()
-                          and not CreditPredictionAccess.query.filter_by(
-                              user_id=user.id, match_id=pick["match_id"]).first()))
+    credits_to_use = 1 if access_state == "trial" else len(picks)
     if picks and access_state in ("trial", "credit") and credits_to_use > 0:
         confirmation_token = secrets.token_urlsafe(32)
         pending_payload = {
