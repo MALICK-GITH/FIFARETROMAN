@@ -1,4 +1,4 @@
-from flask import Flask, request, render_template_string, session, redirect, url_for, jsonify
+from flask import Flask, request, render_template_string, session, redirect, url_for, jsonify, Response
 import requests
 import os
 import sys
@@ -217,6 +217,63 @@ def _match_logo_assets(match):
         "league_logo": _888starz_logo_url(match, "CHIMG", folder="logo_leagues"),
         "sport_logo": sport_logo,
     }
+
+
+def _same_origin_888starz_logo(url):
+    """Expose only 888Starz static logo paths through our origin for canvas export."""
+    try:
+        parsed = urllib.parse.urlparse(str(url or ""))
+        if parsed.scheme != "https" or parsed.hostname != "888starz.bet":
+            return ""
+        asset_path = parsed.path.lstrip("/")
+        if not re.fullmatch(r"sfiles/(?:logo_teams|logo_leagues)/[A-Za-z0-9][A-Za-z0-9._-]{0,127}", asset_path):
+            return ""
+        return "/api/888starz-logo/" + urllib.parse.quote(asset_path, safe="/._-")
+    except (TypeError, ValueError):
+        return ""
+
+
+@app.route('/api/888starz-logo/<path:asset_path>')
+def proxy_888starz_logo(asset_path):
+    """Serve known public logo assets same-origin so browser canvas can export them."""
+    if not re.fullmatch(r"sfiles/(?:logo_teams|logo_leagues)/[A-Za-z0-9][A-Za-z0-9._-]{0,127}", asset_path):
+        return "Logo introuvable", 404
+    try:
+        upstream = requests.get(
+            "https://888starz.bet/" + asset_path,
+            headers={"Accept": "image/avif,image/webp,image/png,image/*,*/*;q=0.8",
+                     "User-Agent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 Chrome/139.0.0.0 Mobile Safari/537.36"},
+            timeout=6,
+        )
+        content_type = upstream.headers.get("Content-Type", "").split(";", 1)[0].lower()
+        if upstream.status_code != 200 or not content_type.startswith("image/"):
+            return "Logo introuvable", 404
+        return Response(upstream.content, mimetype=content_type,
+                        headers={"Cache-Control": "public, max-age=86400"})
+    except requests.RequestException:
+        return "Logo temporairement indisponible", 502
+
+
+def _match_1x2_odds(match):
+    """Return the complete available 1/X/2 quote set from the compact 888Starz feed."""
+    labels = {1: "1", 2: "X", 3: "2"}
+    odds = {}
+    groups = []
+    for entry in match.get("E", []) if isinstance(match.get("E"), list) else []:
+        if isinstance(entry, dict):
+            groups.append(entry)
+    for event in match.get("AE", []) if isinstance(match.get("AE"), list) else []:
+        if isinstance(event, dict):
+            groups.append(event)
+    for group in groups:
+        if group.get("G") == 1 and group.get("T") in labels and group.get("C") is not None:
+            odds[labels[group["T"]]] = group.get("C")
+        markets = group.get("ME", [])
+        if isinstance(markets, list):
+            for market in markets:
+                if isinstance(market, dict) and market.get("G", group.get("G")) == 1 and market.get("T") in labels and market.get("C") is not None:
+                    odds[labels[market["T"]]] = market.get("C")
+    return [{"label": label, "cote": odds[label]} for label in ("1", "X", "2") if label in odds]
 
 
 def _render_feed_logo(url, alt="", fallback=None, class_name="feed-logo"):
@@ -784,9 +841,14 @@ def api_generate_coupon():
                 if line and selection.lower() in ("over", "under"):
                     display_selection = f"{display_selection} de {line} buts"
                 fair_odds = selected.get("fair_odds")
+                logo_assets = _match_logo_assets(match)
                 picks.append({
                     "match_id": str(match.get("I")),
                     "home": str(match.get("O1")), "away": str(match.get("O2")),
+                    "home_logo": _same_origin_888starz_logo(logo_assets["team1_logo"]),
+                    "away_logo": _same_origin_888starz_logo(logo_assets["team2_logo"]),
+                    "league_logo": _same_origin_888starz_logo(logo_assets["league_logo"]),
+                    "odds_1x2": _match_1x2_odds(match),
                     "league": str(match.get("LE") or match.get("L") or "Football virtuel"),
                     "kickoff": kickoff_label,
                     "market": str(selected.get("family") or market),
@@ -1685,7 +1747,7 @@ def match_details(match_id):
         for o in match.get("E", []):
             if o.get("G") == 1 and o.get("T") in [1, 2, 3] and o.get("C") is not None:
                 odds_data.append({
-                    "type": {1: "1", 2: "2", 3: "X"}.get(o.get("T")),
+                    "type": {1: "1", 2: "X", 3: "2"}.get(o.get("T")),
                     "cote": o.get("C")
                 })
         if not odds_data:
@@ -1694,7 +1756,7 @@ def match_details(match_id):
                     for o in ae.get("ME", []):
                         if o.get("T") in [1, 2, 3] and o.get("C") is not None:
                             odds_data.append({
-                                "type": {1: "1", 2: "2", 3: "X"}.get(o.get("T")),
+                                "type": {1: "1", 2: "X", 3: "2"}.get(o.get("T")),
                                 "cote": o.get("C")
                             })
         # Une confirmation explicite est requise avant toute nouvelle consommation.
@@ -1785,7 +1847,7 @@ def match_details(match_id):
         paris_alternatifs = []
         # 1. E (marchés principaux et alternatifs)
         for o in match.get("E", []):
-            if o.get("G") != 1 and o.get("C") is not None:
+            if o.get("C") is not None:
                 type_pari = o.get("T")
                 groupe = o.get("G")
                 param = o.get("P") if "P" in o else None
@@ -1808,11 +1870,11 @@ def match_details(match_id):
                 })
         # 2. AE (marchés alternatifs étendus)
         for ae in match.get("AE", []):
-            if ae.get("G") != 1:
-                for o in ae.get("ME", []):
-                    if o.get("C") is not None:
+            if isinstance(ae, dict):
+                for o in ae.get("ME", []) if isinstance(ae.get("ME"), list) else []:
+                    if isinstance(o, dict) and o.get("C") is not None:
                         type_pari = o.get("T")
-                        groupe = o.get("G")
+                        groupe = o.get("G", ae.get("G"))
                         param = o.get("P") if "P" in o else None
                         # Détecter le contexte du match
                         contexte = detecter_contexte_pari(match)
@@ -1831,20 +1893,20 @@ def match_details(match_id):
                             "cote": cote,
                             "raw_data": {"G": groupe, "T": type_pari, "P": param}  # Pour debug
                         })
-        # Filtrer les paris alternatifs selon la cote demandée
-        paris_alternatifs = [p for p in paris_alternatifs if 1.499 <= float(p["cote"]) <= 3]
+        # Conserver toutes les cotes reçues : la page détail et son export doivent
+        # refléter les marchés complets du flux, y compris Pair/Impair et 1X2.
+        unique_odds = {}
+        for pari in paris_alternatifs:
+            raw = pari.get("raw_data", {})
+            key = (raw.get("G"), raw.get("T"), str(raw.get("P")), str(pari.get("cote")))
+            unique_odds[key] = pari
+        paris_alternatifs = list(unique_odds.values())
 
         # DEBUG : Afficher les vrais paris extraits de l'API
         debug_vrais_paris = f"🔍 DEBUG - VRAIS PARIS EXTRAITS DE L'API ({len(paris_alternatifs)} paris) :<br>"
         for i, pari in enumerate(paris_alternatifs[:10]):  # Afficher les 10 premiers
             debug_vrais_paris += f"• {pari['nom']} | Cote: {pari['cote']} | Raw: G{pari['raw_data']['G']}-T{pari['raw_data']['T']}-P{pari['raw_data'].get('P', 'N/A')}<br>"
-        # Filtrer les paris corners et pair/impair du tableau alternatif
-        paris_alternatifs_filtres = []
-        for p in paris_alternatifs:
-            nom_lower = p['nom'].lower()
-            # Exclure corners et pair/impair du tableau principal
-            if not (('corner' in nom_lower) or ('pair' in nom_lower) or ('impair' in nom_lower)):
-                paris_alternatifs_filtres.append(p)
+        paris_alternatifs_filtres = paris_alternatifs
 
         # 🎯 TRANSFORMATION COMPLÈTE - TOUS LES BOTS SPÉCIALISÉS PARIS ALTERNATIFS UNIQUEMENT
         print(f"🎲 ACTIVATION DE TOUS LES BOTS POUR PARIS ALTERNATIFS UNIQUEMENT")
@@ -2320,6 +2382,59 @@ def match_details(match_id):
                 🌟 Méthode: {methode} | Version: {version} | Providers: {systems_actifs}
             </div>
         </div>"""
+        try:
+            kickoff_ts = float(match.get("S") or 0)
+            kickoff_label = datetime.datetime.fromtimestamp(
+                kickoff_ts, datetime.timezone.utc).strftime("%d/%m/%Y · %H:%M UTC") if kickoff_ts else "Horaire indisponible"
+        except (TypeError, ValueError, OSError):
+            kickoff_label = "Horaire indisponible"
+        match_image_payload = {
+            "home": str(team1), "away": str(team2), "league": str(league), "sport": str(sport),
+            "status": str(statut_match), "score": f"{score1} : {score2}" if statut_match != "PAS DÉBUTÉ" else "– : –",
+            "kickoff": kickoff_label, "start": str(heure_debut), "duration": str(duree_match), "end": str(heure_fin),
+            "home_logo": _same_origin_888starz_logo(logo_assets["team1_logo"]),
+            "away_logo": _same_origin_888starz_logo(logo_assets["team2_logo"]),
+            "league_logo": _same_origin_888starz_logo(logo_assets["league_logo"]),
+            "odds_1x2": _match_1x2_odds(match),
+            "markets": [{"name": str(p.get("nom", "Marché")), "option": str(p.get("valeur", "")),
+                         "odds": str(p.get("cote", "—"))} for p in paris_alternatifs_filtres],
+        }
+        match_image_json = json.dumps(match_image_payload, ensure_ascii=True).replace("<", "\\u003c")
+        match_image_script = r'''<script>
+          (function(){
+            const button=document.getElementById('create-match-image');
+            if(!button)return;
+            const data=JSON.parse(document.getElementById('match-image-data').textContent);
+            const loadImage=src=>new Promise(resolve=>{if(!src)return resolve(null);const image=new Image();image.onload=()=>resolve(image);image.onerror=()=>resolve(null);image.src=src});
+            button.addEventListener('click',async()=>{
+              button.disabled=true;button.textContent='Création de l’image…';
+              try{
+                const [homeLogo,awayLogo,leagueLogo]=await Promise.all([data.home_logo,data.away_logo,data.league_logo].map(loadImage));
+                const rows=data.markets||[],canvas=document.createElement('canvas'),width=1080,rowHeight=34;
+                canvas.width=width;canvas.height=560+Math.max(1,rows.length)*rowHeight;
+                const ctx=canvas.getContext('2d'),round=(x,y,w,h,r,fill,stroke)=>{ctx.beginPath();ctx.roundRect(x,y,w,h,r);ctx.fillStyle=fill;ctx.fill();if(stroke){ctx.strokeStyle=stroke;ctx.lineWidth=2;ctx.stroke()}};
+                ctx.fillStyle='#f2f4fa';ctx.fillRect(0,0,width,canvas.height);round(28,26,width-56,canvas.height-52,26,'#fff','#e3e7f1');
+                const grad=ctx.createLinearGradient(30,25,width-30,240);grad.addColorStop(0,'#667eea');grad.addColorStop(1,'#764ba2');round(42,40,width-84,205,20,grad);
+                ctx.fillStyle='#fff';ctx.font='800 27px Arial';ctx.fillText('ORACXPRED  ·  DÉTAIL DU MATCH',75,88);
+                ctx.font='700 16px Arial';ctx.fillStyle='#eeeaff';ctx.fillText((data.league||'Compétition')+' · '+(data.sport||'Football'),75,122,850);
+                ctx.font='600 14px Arial';ctx.fillText((data.kickoff||'')+'   ·   '+(data.status||''),75,151,850);
+                const logo=(img,x,y,label)=>{ctx.beginPath();ctx.arc(x+27,y+27,27,0,Math.PI*2);ctx.fillStyle='#ffffff';ctx.fill();if(img){ctx.save();ctx.beginPath();ctx.arc(x+27,y+27,24,0,Math.PI*2);ctx.clip();ctx.drawImage(img,x+3,y+3,48,48);ctx.restore()}else{ctx.fillStyle='#5965b7';ctx.font='800 22px Arial';ctx.textAlign='center';ctx.fillText((label||'?')[0].toUpperCase(),x+27,y+35);ctx.textAlign='left'}};
+                logo(homeLogo,76,170,data.home);logo(awayLogo,770,170,data.away);
+                ctx.fillStyle='#fff';ctx.font='800 21px Arial';ctx.textAlign='left';ctx.fillText(data.home||'Domicile',143,201,330);ctx.textAlign='center';ctx.fillText(data.score||'– : –',540,202,180);ctx.textAlign='left';ctx.fillText(data.away||'Extérieur',840,201,180);
+                ctx.fillStyle='#303954';ctx.font='800 18px Arial';ctx.fillText('HORAIRES DU MATCH',64,291);
+                ctx.fillStyle='#68748b';ctx.font='600 14px Arial';ctx.fillText('Début : '+(data.start||'—')+'     ·     Durée : '+(data.duration||'—')+'     ·     Fin prévue : '+(data.end||'—'),64,319,940);
+                ctx.fillStyle='#303954';ctx.font='800 18px Arial';ctx.fillText('COTES 1X2',64,365);
+                const oneXtwo=(data.odds_1x2||[]);oneXtwo.forEach((odd,index)=>{const x=64+index*310;round(x,382,286,48,10,'#f2f3fb','#e4e7f0');ctx.fillStyle='#68748b';ctx.font='700 14px Arial';ctx.fillText(odd.label, x+18,412);ctx.fillStyle='#5364c9';ctx.font='800 18px Arial';ctx.textAlign='right';ctx.fillText(String(odd.cote),x+266,412);ctx.textAlign='left'});
+                const marketsY=450;ctx.fillStyle='#303954';ctx.font='800 18px Arial';ctx.fillText('MARCHÉS ET COTES DISPONIBLES',64,marketsY);
+                rows.forEach((row,index)=>{const y=marketsY+20+(index+1)*rowHeight;if(index%2===0){ctx.fillStyle='#f7f8fc';ctx.fillRect(56,y-23,width-112,rowHeight)}ctx.fillStyle='#303954';ctx.font='600 13px Arial';ctx.fillText(row.name||'Marché',70,y,650);ctx.fillStyle='#68748b';ctx.fillText(row.option||'—',735,y,170);ctx.textAlign='right';ctx.fillStyle='#5364c9';ctx.font='800 14px Arial';ctx.fillText(String(row.odds||'—'),width-76,y);ctx.textAlign='left'});
+                if(leagueLogo){ctx.globalAlpha=.9;ctx.drawImage(leagueLogo,width-104,56,32,32);ctx.globalAlpha=1}
+                const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));if(!blob)throw new Error('PNG indisponible');
+                const output=document.getElementById('match-image-preview'),link=document.getElementById('download-match-image');if(output.dataset.url)URL.revokeObjectURL(output.dataset.url);const url=URL.createObjectURL(blob);output.dataset.url=url;output.src=url;output.hidden=false;link.href=url;link.hidden=false;button.textContent='Image créée ✓';
+              }catch(error){button.textContent='Réessayer';document.getElementById('match-image-error').textContent=error.message||'Impossible de créer l’image'}
+              finally{button.disabled=false}
+            });
+          })();
+        </script>'''
         # HTML avec tableau des paris alternatifs
         return f'''
         <!DOCTYPE html>
@@ -2373,6 +2488,10 @@ def match_details(match_id):
                 .detail-shell .stats-table {{ margin-top:8px; }}
                 .detail-shell .back-btn {{ display:inline-flex; align-items:center; padding:7px 11px; border-radius:9px; background:#f1f2fc; color:#515db3; text-decoration:none; font-size:12px; font-weight:700; }}
                 .detail-shell .back-btn:hover {{ background:#e7e9fa; }}
+                .match-image-tools {{ display:flex; gap:8px; flex-wrap:wrap; margin:12px 0; }}
+                .match-image-tools button,.match-image-tools a {{ display:inline-flex; align-items:center; justify-content:center; padding:10px 14px; border:0; border-radius:10px; background:linear-gradient(135deg,#667eea,#764ba2); color:#fff; font-size:13px; font-weight:800; text-decoration:none; cursor:pointer; }}
+                .match-image-tools a {{ background:#eef0ff; color:#515db3; }}
+                .match-image-preview {{ display:block; width:100%; height:auto; margin:10px 0 18px; border:1px solid #e5e7f1; border-radius:14px; box-shadow:0 8px 24px rgba(35,43,75,.1); }}
 
                 /* Styles pour les graphiques avancés */
                 .chart-tabs {{ display: flex; margin: 20px 0; border-bottom: 2px solid #ddd; }}
@@ -2640,9 +2759,17 @@ def match_details(match_id):
                 </div>
                 <h3>📊 Cotes réelles du bookmaker</h3>
                 <table class="alt-table">
-                    <tr><th>Type de pari</th><th>Valeur</th><th>Cote</th></tr>
+                    <tr><th>Marché / option</th><th>Valeur</th><th>Cote complète</th></tr>
                     {''.join(f'<tr><td>{p["nom"]}</td><td>{p["valeur"]}</td><td>{p["cote"]}</td></tr>' for p in paris_alternatifs_filtres)}
                 </table>
+                <div class="match-image-tools">
+                    <button type="button" id="create-match-image">✦ Créer l’image du match</button>
+                    <a id="download-match-image" hidden download="oracxpred-match.png">Télécharger le PNG</a>
+                </div>
+                <p id="match-image-error" role="status" style="color:#b44b4b"></p>
+                <img id="match-image-preview" class="match-image-preview" alt="Image du match générée" hidden>
+                <script type="application/json" id="match-image-data">{match_image_json}</script>
+                {match_image_script}
                 <div class="contact-box">
                     <b>Contact & Services :</b><br>
                     📬 Inbox Telegram : <a href="https://t.me/Roidesombres225" target="_blank">@Roidesombres225</a><br>
