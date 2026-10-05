@@ -183,7 +183,7 @@ db.init_app(app)
 
 MATCH_API_URL = (
     "https://888starz.bet/service-api/LiveFeed/Get1x2_VZip"
-    "?sports=85&count=40&lng=fr&gr=789&mode=4&country=96&partner=233"
+    "?sports=85&count=50&lng=fr&gr=789&mode=4&country=96&partner=233"
     "&getEmpty=true&virtualSports=true&noFilterBlockEvent=true"
 )
 MATCH_API_HEADERS = {
@@ -323,6 +323,15 @@ def _match_1x2_odds(match):
                 if isinstance(market, dict) and market.get("G", group.get("G")) == 1 and market.get("T") in labels and market.get("C") is not None:
                     odds[labels[market["T"]]] = market.get("C")
     return [{"label": label, "cote": odds[label]} for label in ("1", "X", "2") if label in odds]
+
+
+def _match_competition(match):
+    """Read the compact 888Starz competition field, with legacy aliases."""
+    for key in ("L", "LE"):
+        value = match.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return "–"
 
 
 def _render_feed_logo(url, alt="", fallback=None, class_name="feed-logo", image_fallback=None):
@@ -1129,7 +1138,7 @@ def api_generate_coupon():
                         "league_logo": _same_origin_888starz_logo(logo_assets["league_logo"]),
                     },
                     "odds_1x2": _match_1x2_odds(match),
-                    "league": str(match.get("LE") or match.get("L") or "Football virtuel"),
+                    "league": str(match.get("L") or match.get("LE") or "Football virtuel"),
                     "kickoff": kickoff_label,
                     "market": str(selected.get("family") or market),
                     "market_key": market_key_for(selected.get("family"), selection),
@@ -1198,9 +1207,11 @@ def home():
 
         for match in matches:
             try:
-                league = match.get("LE", "–")
-                team1 = match.get("O1", "–")
-                team2 = match.get("O2", "–")
+                if not isinstance(match, dict):
+                    continue
+                league = _match_competition(match)
+                team1 = match.get("O1") if isinstance(match.get("O1"), str) else "–"
+                team2 = match.get("O2") if isinstance(match.get("O2"), str) else "–"
                 logo_assets = _match_logo_assets(match)
                 # Le serveur relaie les logos 888Starz pour éviter les blocages
                 # d'intégration directe du CDN dans le navigateur.
@@ -1223,8 +1234,10 @@ def home():
                 match_is_future = match_ts > datetime.datetime.now(timezone.utc).timestamp() if match_ts else False
 
                 # --- Score --- (Structure corrigée selon l'API)
-                sc = match.get("SC", {})
-                fs = sc.get("FS", {})
+                sc = match.get("SC")
+                sc = sc if isinstance(sc, dict) else {}
+                fs = sc.get("FS")
+                fs = fs if isinstance(fs, (dict, list)) else {}
 
                 # Essayer différentes structures possibles pour les scores
                 score1 = 0
@@ -1249,7 +1262,8 @@ def home():
 
                 # --- Minute et Statut --- (Structure corrigée selon l'API)
                 minute = None
-                sc = match.get("SC", {})
+                sc = match.get("SC")
+                sc = sc if isinstance(sc, dict) else {}
 
                 # Récupération du temps (TS = timestamp en secondes)
                 if "TS" in sc and isinstance(sc["TS"], int):
@@ -1259,9 +1273,9 @@ def home():
 
                 # Récupération du statut du match
                 hs = match.get("HS", 0)  # Statut principal
-                tn = match.get("TN", "").lower()
-                tns = match.get("TNS", "").lower()
-                cps = sc.get("CPS", "")  # Statut du match dans SC
+                tn = str(match.get("TN") or "").lower()
+                tns = str(match.get("TNS") or "").lower()
+                cps = str(sc.get("CPS") or "").lower()  # Statut du match dans SC
 
                 # Détermination du statut
                 statut = "À venir"
@@ -1271,7 +1285,7 @@ def home():
 
                 # 🎮 LOGIQUE STATUTS FIFA CORRIGÉE AVEC VÉRIFICATION HEURE
                 # 🕐 LOGIQUE DE STATUT AVEC VÉRIFICATION TEMPORELLE
-                if hs == 3 or "terminé" in tn or "finished" in tns.lower() or "final" in cps.lower() or (minute is not None and minute >= 90 and not match_is_future):
+                if hs == 3 or "terminé" in tn or "finished" in tns or "final" in cps or (minute is not None and minute >= 90 and not match_is_future):
                     # Match terminé
                     statut = "TERMINÉ"
                     is_finished = True
@@ -1308,24 +1322,8 @@ def home():
                     continue
 
                 # --- Cotes ---
-                odds_data = []
-                # 1. Chercher dans E (G=1)
-                for o in match.get("E", []):
-                    if o.get("G") == 1 and o.get("T") in [1, 2, 3] and o.get("C") is not None:
-                        odds_data.append({
-                            "type": {1: "1", 2: "2", 3: "X"}.get(o.get("T")),
-                            "cote": o.get("C")
-                        })
-                # 2. Sinon, chercher dans AE
-                if not odds_data:
-                    for ae in match.get("AE", []):
-                        if ae.get("G") == 1:
-                            for o in ae.get("ME", []):
-                                if o.get("T") in [1, 2, 3] and o.get("C") is not None:
-                                    odds_data.append({
-                                        "type": {1: "1", 2: "2", 3: "X"}.get(o.get("T")),
-                                        "cote": o.get("C")
-                                    })
+                odds_data = [{"type": odd["label"], "cote": odd["cote"]}
+                             for odd in _match_1x2_odds(match)]
                 if not odds_data:
                     formatted_odds = ["Pas de cotes disponibles"]
                 else:
@@ -1346,8 +1344,8 @@ def home():
                 # Essayer de récupérer les données météo si disponibles
                 meteo_data = match.get("MIS", [])
                 if meteo_data and isinstance(meteo_data, list):
-                    temp = next((item.get("V", "–") for item in meteo_data if item.get("K") == 9), "–")
-                    humid = next((item.get("V", "–") for item in meteo_data if item.get("K") == 27), "–")
+                    temp = next((item.get("V", "–") for item in meteo_data if isinstance(item, dict) and item.get("K") == 9), "–")
+                    humid = next((item.get("V", "–") for item in meteo_data if isinstance(item, dict) and item.get("K") == 27), "–")
 
                 data.append({
                     "team1": team1,
@@ -1382,7 +1380,8 @@ def home():
             page = 1
         per_page = 20
         total = len(data)
-        total_pages = (total + per_page - 1) // per_page
+        total_pages = max(1, (total + per_page - 1) // per_page)
+        page = min(max(page, 1), total_pages)
         data_paginated = data[(page-1)*per_page:page*per_page]
 
         # Récupérer les informations de l'utilisateur connecté
@@ -1838,7 +1837,7 @@ def match_details(match_id):
         logo_assets = _match_logo_assets(match)
         team1_initial = str(team1 or "?").strip()[:1].upper() or "?"
         team2_initial = str(team2 or "?").strip()[:1].upper() or "?"
-        league = match.get("LE", "–")
+        league = _match_competition(match)
         sport = detect_sport(league)
         team1_logo_html = _render_feed_logo(logo_assets["team1_logo"], team1, team1_initial, "team-logo", logo_assets["team1_logo_fallback"])
         team2_logo_html = _render_feed_logo(logo_assets["team2_logo"], team2, team2_initial, "team-logo", logo_assets["team2_logo_fallback"])
