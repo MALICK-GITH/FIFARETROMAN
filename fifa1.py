@@ -497,6 +497,16 @@ with app.app_context():
                     connection.exec_driver_sql(f'ALTER TABLE users ADD COLUMN profile_photo_data {binary_type}')
                 if 'profile_photo_mimetype' not in existing_columns:
                     connection.exec_driver_sql('ALTER TABLE users ADD COLUMN profile_photo_mimetype VARCHAR(80)')
+        inspector = inspect(db.engine)
+        if 'tracked_predictions' in inspector.get_table_names():
+            existing_columns = {column['name'] for column in inspector.get_columns('tracked_predictions')}
+            with db.engine.begin() as connection:
+                if 'odds_snapshot' not in existing_columns:
+                    connection.exec_driver_sql('ALTER TABLE tracked_predictions ADD COLUMN odds_snapshot TEXT')
+                if 'provider_count' not in existing_columns:
+                    connection.exec_driver_sql('ALTER TABLE tracked_predictions ADD COLUMN provider_count INTEGER')
+                if 'provider_total' not in existing_columns:
+                    connection.exec_driver_sql('ALTER TABLE tracked_predictions ADD COLUMN provider_total INTEGER')
         from oracxpred_utils import migrate_profile_photos_to_database
         migrated_photos = migrate_profile_photos_to_database()
         if migrated_photos:
@@ -751,7 +761,12 @@ def api_coupon_history():
             "picks": [{"home": pick.home, "away": pick.away, "league": pick.league,
                        "kickoff": pick.kickoff.isoformat() if pick.kickoff else None,
                        "market": pick.market, "selection": pick.selection,
-                       "probability": pick.probability, "odds": pick.book_odds or pick.fair_odds,
+                       "probability": pick.probability, "confidence": pick.confidence,
+                       "odds": pick.book_odds or pick.fair_odds,
+                       "fair_odds": pick.fair_odds, "book_odds": pick.book_odds,
+                       "odds_snapshot": json.loads(pick.odds_snapshot) if pick.odds_snapshot else [],
+                       "provider_count": pick.provider_count, "provider_total": pick.provider_total,
+                       "prediction_created_at": pick.created_at.isoformat() if pick.created_at else None,
                        "status": pick.status, "home_score": pick.home_score,
                        "away_score": pick.away_score,
                        "settled_at": pick.settled_at.isoformat() if pick.settled_at else None}
@@ -1028,7 +1043,11 @@ def api_generate_coupon():
                     "selection": display_selection,
                     "probability": round(float(selected.get("probability", 0)) * 100, 1),
                     "fair_odds": round(float(fair_odds), 2) if fair_odds else None,
+                    "confidence": selected.get("confidence"),
+                    "provider_count": int(selected.get("provider_count", 0)),
+                    "provider_total": int(selected.get("provider_total", 0)),
                     "agreement": f"{selected.get('provider_count', 0)}/{selected.get('provider_total', 0)}",
+                    "odds_1x2": _match_1x2_odds(match),
                 })
             if len(picks) >= match_count:
                 break

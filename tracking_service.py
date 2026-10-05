@@ -1,6 +1,7 @@
 """Persistent match tracking and automatic prediction settlement for the Flask app."""
 
 import datetime as dt
+import json
 import secrets
 
 from sqlalchemy import or_
@@ -311,7 +312,11 @@ def save_coupon(user_id, picks, market="Automatique"):
             selection=str(display_selection), side=pick.get("side") or side_for(selection),
             line=_as_float(pick.get("line")), probability=prob,
             fair_odds=_as_float(pick.get("fair_odds")), book_odds=_as_float(pick.get("book_odds")),
-            confidence=_as_float(pick.get("confidence")), engine="consensus-v1", source="coupon",
+            confidence=_as_float(pick.get("confidence")),
+            odds_snapshot=json.dumps(pick.get("odds_1x2", []), ensure_ascii=False),
+            provider_count=int(pick.get("provider_count") or 0),
+            provider_total=int(pick.get("provider_total") or 0),
+            engine="consensus-v1", source="coupon",
             coupon_id=coupon.id))
     db.session.flush()
     return coupon
