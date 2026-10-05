@@ -204,6 +204,7 @@ _MATCH_FEED_MEMORY_SOURCE = None
 _MATCH_FEED_MEMORY_STALE = False
 _MATCH_FEED_LAST_ATTEMPT_AT = None
 _MATCH_FEED_LAST_FAILURE = None
+LOGO_RELAY_BASE = "https://logo-shield-buddy.lovable.app/api/logo"
 
 
 def _888starz_logo_url(match, file_key, id_key=None, folder="logo_teams"):
@@ -232,8 +233,33 @@ def _888starz_logo_url(match, file_key, id_key=None, folder="logo_teams"):
     return f"https://888starz.bet/sfiles/{folder}/{urllib.parse.quote(filename)}"
 
 
+def _logo_relay_url(kind, image_id=None, image_file=None, name="", size="small"):
+    """Build a URL for the provided logo CDN relay, with values URL-encoded."""
+    if kind not in ("team", "championship"):
+        return ""
+    params = {"id": image_id or "", "img": image_file or "", "name": name or ""}
+    if kind == "team":
+        params["size"] = size
+    if not any(str(value or "").strip() for value in params.values()):
+        return ""
+    return f"{LOGO_RELAY_BASE}/{kind}?{urllib.parse.urlencode(params)}"
+
+
+def _feed_logo_file(match, key):
+    """Extract a feed logo filename without trusting a supplied remote host."""
+    image = match.get(key)
+    if isinstance(image, (list, tuple)):
+        image = image[0] if image else ""
+    if isinstance(image, dict):
+        image = image.get("File") or image.get("F") or image.get("Name") or image.get("N") or ""
+    if not isinstance(image, str):
+        return ""
+    filename = image.strip().replace("\\", "/").rsplit("/", 1)[-1]
+    return filename if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", filename) else ""
+
+
 def _match_logo_assets(match):
-    """Return team, competition and sport logo URLs from the 888Starz event."""
+    """Return team and competition logos via the configured 888Starz logo relay."""
     sport_image = match.get("SIMG")
     sport_logo = ""
     if isinstance(sport_image, str) and sport_image.strip().startswith("/genfiles/"):
@@ -242,10 +268,13 @@ def _match_logo_assets(match):
             sport_logo = "https://888starz.bet" + urllib.parse.quote(safe_path, safe="/._-")
     if not sport_logo:
         sport_logo = _888starz_logo_url(match, "SIMG", folder="logo_leagues")
-    team1_logo = _888starz_logo_url(match, "O1IMG", "O1I")
-    team2_logo = _888starz_logo_url(match, "O2IMG", "O2I")
-    # O1IMG/O2IMG win; if those exact CDN files are missing, retry the numeric
-    # 888Starz team asset before showing the initials.
+    team1_file = _feed_logo_file(match, "O1IMG")
+    team2_file = _feed_logo_file(match, "O2IMG")
+    team1_logo = _logo_relay_url("team", match.get("O1I"), team1_file,
+                                 match.get("O1E") or match.get("O1") or "")
+    team2_logo = _logo_relay_url("team", match.get("O2I"), team2_file,
+                                 match.get("O2E") or match.get("O2") or "")
+    # Keep 888Starz-only direct IDs as an extra retry before showing initials.
     team1_id = match.get("O1I")
     team2_id = match.get("O2I")
     team1_id_logo = _888starz_logo_url({"O1I": team1_id}, "O1IMG", "O1I")
@@ -255,15 +284,22 @@ def _match_logo_assets(match):
         "team2_logo": team2_logo,
         "team1_logo_fallback": team1_id_logo if team1_id_logo != team1_logo else "",
         "team2_logo_fallback": team2_id_logo if team2_id_logo != team2_logo else "",
-        "league_logo": _888starz_logo_url(match, "CHIMG", folder="logo_leagues"),
+        "league_logo": _logo_relay_url("championship", match.get("LI"),
+                                       _feed_logo_file(match, "CHIMG"),
+                                       match.get("L") or match.get("LE") or ""),
         "sport_logo": sport_logo,
     }
 
 
 def _same_origin_888starz_logo(url):
-    """Expose only 888Starz static logo paths through our origin for canvas export."""
+    """Validate URLs for the same-origin proxy or trusted CORS logo relay."""
     try:
         parsed = urllib.parse.urlparse(str(url or ""))
+        if (parsed.scheme == "https" and parsed.hostname == "logo-shield-buddy.lovable.app"
+                and parsed.port is None and parsed.username is None
+                and parsed.path in ("/api/logo/team", "/api/logo/championship")
+                and parsed.query and not parsed.fragment):
+            return urllib.parse.urlunparse(parsed._replace(fragment=""))
         if parsed.scheme != "https" or parsed.hostname != "888starz.bet":
             return ""
         asset_path = parsed.path.lstrip("/")
@@ -2761,7 +2797,7 @@ def match_details(match_id):
             const button=document.getElementById('create-match-image');
             if(!button)return;
             const data=JSON.parse(document.getElementById('match-image-data').textContent);
-            const loadImage=(src,fallback)=>new Promise(resolve=>{if(!src&&!fallback)return resolve(null);const img=new Image();img.onload=()=>resolve(img);img.onerror=()=>{if(fallback&&img.src!==new URL(fallback,location.href).href){img.src=fallback}else resolve(null)};img.src=src||fallback});
+            const loadImage=(src,fallback)=>new Promise(resolve=>{if(!src&&!fallback)return resolve(null);const img=new Image();img.crossOrigin='anonymous';img.onload=()=>resolve(img);img.onerror=()=>{if(fallback&&img.src!==new URL(fallback,location.href).href){img.src=fallback}else resolve(null)};img.src=src||fallback});
             const fit=(ctx,value,max)=>{let text=String(value||'');while(text.length>3&&ctx.measureText(text).width>max)text=text.slice(0,-2)+'…';return text};
             button.addEventListener('click',async()=>{
               button.disabled=true;button.textContent='Création de l’image…';
