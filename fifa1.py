@@ -2752,28 +2752,40 @@ def match_details(match_id):
         visible_prediction = locals().get("prediction_analysis")
         image_predictions = []
         if isinstance(visible_prediction, dict):
-            candidates = [pick for pick in visible_prediction.get("recommendations", [])
-                          if isinstance(pick, dict) and pick.get("fair_odds") is not None]
-            candidates.sort(key=lambda pick: (pick.get("provider_count", 0) >= 2,
-                                               pick.get("provider_count", 0),
-                                               pick.get("probability", 0)), reverse=True)
+            raw_recommendations = visible_prediction.get("recommendations")
+            candidates = [pick for pick in raw_recommendations if isinstance(pick, dict)
+                          and pick.get("provider_count", 0) >= 2
+                          and pick.get("fair_odds") is not None] if isinstance(raw_recommendations, list) else []
+            try:
+                selected_image_pick = max(
+                    candidates,
+                    key=lambda pick: (int(pick.get("provider_count", 0)), float(pick.get("probability", 0))),
+                ) if candidates else None
+            except (TypeError, ValueError):
+                selected_image_pick = None
             selection_labels = {
                 "home": str(team1), "1": str(team1), "away": str(team2), "2": str(team2),
                 "draw": "Match nul", "x": "Match nul", "even": "Pair", "odd": "Impair",
                 "yes": "Oui", "no": "Non", "over": "Plus", "under": "Moins",
             }
-            for pick in candidates[:4]:
+            if selected_image_pick:
+                pick = selected_image_pick
                 raw_selection = str(pick.get("selection", ""))
                 market = str(pick.get("family", "Marché"))
                 if pick.get("line") not in (None, ""):
                     market += f" · {pick['line']}"
-                image_predictions.append({
-                    "market": market,
-                    "selection": selection_labels.get(raw_selection.lower(), raw_selection),
-                    "probability": round(float(pick.get("probability", 0)) * 100, 1),
-                    "fair_odds": round(float(pick["fair_odds"]), 2),
-                    "agreement": f"{pick.get('provider_count', 0)}/{pick.get('provider_total', 0)} modèles",
-                })
+                try:
+                    probability = round(float(pick.get("probability", 0)) * 100, 1)
+                    fair_odds = round(float(pick["fair_odds"]), 2)
+                    image_predictions.append({
+                        "market": market,
+                        "selection": selection_labels.get(raw_selection.lower(), raw_selection),
+                        "probability": probability,
+                        "fair_odds": fair_odds,
+                        "agreement": f"{pick.get('provider_count', 0)}/{pick.get('provider_total', 0)} modèles",
+                    })
+                except (TypeError, ValueError):
+                    image_predictions = []
         model_count = (sum(1 for provider in visible_prediction.get("providers", [])
                            if isinstance(provider, dict) and provider.get("ok"))
                        if isinstance(visible_prediction, dict) else 0)
@@ -2803,11 +2815,11 @@ def match_details(match_id):
               button.disabled=true;button.textContent='Création de l’image…';
               try{
                 const [homeLogo,awayLogo,leagueLogo]=await Promise.all([loadImage(data.home_logo,data.home_logo_fallback),loadImage(data.away_logo,data.away_logo_fallback),loadImage(data.league_logo)]);
-                const canvas=document.createElement('canvas'),width=1080,height=900;canvas.width=width;canvas.height=height;
+                const canvas=document.createElement('canvas'),width=1080,height=760;canvas.width=width;canvas.height=height;
                 const ctx=canvas.getContext('2d');
                 const box=(x,y,w,h,r,fill,stroke)=>{ctx.beginPath();ctx.roundRect(x,y,w,h,r);ctx.fillStyle=fill;ctx.fill();if(stroke){ctx.strokeStyle=stroke;ctx.lineWidth=2;ctx.stroke()}};
                 const text=(value,x,y,font,color,align='left',max=900)=>{ctx.font=font;ctx.fillStyle=color;ctx.textAlign=align;ctx.fillText(fit(ctx,value,max),x,y,max);ctx.textAlign='left'};
-                ctx.fillStyle='#eef0f8';ctx.fillRect(0,0,width,height);box(26,24,1028,852,28,'#fff','#e2e5ef');
+                ctx.fillStyle='#eef0f8';ctx.fillRect(0,0,width,height);box(26,24,1028,712,28,'#fff','#e2e5ef');
                 const grad=ctx.createLinearGradient(38,40,1042,390);grad.addColorStop(0,'#5969d1');grad.addColorStop(1,'#764ca1');box(42,40,996,360,24,grad);
                 text('ORACXPRED  ·  PRÉDICTION IA',78,86,'800 24px Arial','#fff');
                 if(leagueLogo){ctx.save();ctx.beginPath();ctx.arc(982,75,21,0,Math.PI*2);ctx.clip();ctx.drawImage(leagueLogo,961,54,42,42);ctx.restore()}
@@ -2819,7 +2831,7 @@ def match_details(match_id):
                 text(data.score||'– : –',540,251,'900 32px Arial','#fff','center',170);
                 text(data.away||'Extérieur',810,237,'800 25px Arial','#fff','right',280);
                 box(70,316,940,52,13,'#ffffff20','#ffffff44');
-                text(data.predictions&&data.predictions.length?'SÉLECTIONS DES MODÈLES':data.prediction_analyzed?'AUCUNE SÉLECTION COMMUNE':'PRÉDICTION NON CONSULTÉE',94,349,'800 13px Arial','#fff','left',720);
+                text(data.predictions&&data.predictions.length?'CONSEIL CONSENSUEL DU MATCH':data.prediction_analyzed?'AUCUNE SÉLECTION COMMUNE':'PRÉDICTION NON CONSULTÉE',94,349,'800 13px Arial','#fff','left',720);
                 text((data.model_count||0)+' moteurs actifs',986,349,'700 12px Arial','#eeedff','right',210);
                 const picks=data.predictions||[];
                 if(picks.length){
@@ -2833,10 +2845,10 @@ def match_details(match_id):
                   box(62,385,956,70,12,'#f6f7fb','#e4e6f0');
                   text(data.prediction_analyzed?'Aucun choix consensuel disponible pour ce match.':'Consulte d’abord la prédiction pour inclure les sélections des modèles.',84,427,'600 14px Arial','#66718a','left',900);
                 }
-                const oddsY=picks.length?690:500;
+                const oddsY=500;
                 text('COTES 1X2 DU MATCH',68,oddsY+28,'800 12px Arial','#59647d');
                 const odds=data.odds_1x2||[];odds.slice(0,3).forEach((odd,index)=>{const x=64+index*320;box(x,oddsY+42,300,48,11,'#f1f2fa','#e2e5ef');text(odd.label,x+16,oddsY+72,'700 13px Arial','#737e94');text(String(odd.cote??'—'),x+282,oddsY+73,'900 18px Arial','#5364c9','right',120)});
-                text('ORACXPRED · Analyses des moteurs IA',540,843,'600 11px Arial','#8c95a8','center',800);
+                text('ORACXPRED · Analyses des moteurs IA',540,705,'600 11px Arial','#8c95a8','center',800);
                 const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));if(!blob)throw new Error('PNG indisponible');
                 const preview=document.getElementById('match-image-preview'),download=document.getElementById('download-match-image');if(preview.dataset.url)URL.revokeObjectURL(preview.dataset.url);const url=URL.createObjectURL(blob);preview.dataset.url=url;preview.src=url;preview.hidden=false;download.href=url;download.hidden=false;button.textContent='Image créée ✓';
               }catch(error){button.textContent='Réessayer';document.getElementById('match-image-error').textContent=error.message||'Impossible de créer l’image'}finally{button.disabled=false}
@@ -2855,12 +2867,22 @@ def match_details(match_id):
             <!-- Auto-refresh toutes les 30 secondes -->
             <script>
                 let refreshCountdown = 30;
+                let preserveMatchView = false;
+                window.addEventListener('scroll', () => {{ preserveMatchView = true; }}, {{ passive: true, once: true }});
+                document.addEventListener('toggle', (event) => {{
+                    if (event.target instanceof HTMLDetailsElement) preserveMatchView = true;
+                }}, true);
+                document.addEventListener('click', (event) => {{
+                    if (event.target.closest('.match-image-tools')) preserveMatchView = true;
+                }}, true);
                 function updateCountdown() {{
+                    if (refreshCountdown <= 0) {{
+                        if (preserveMatchView) {{ refreshCountdown = 30; return; }}
+                        location.reload();
+                        return;
+                    }}
                     document.getElementById('refresh-countdown').textContent = refreshCountdown;
                     refreshCountdown--;
-                    if (refreshCountdown < 0) {{
-                        location.reload();
-                    }}
                 }}
                 setInterval(updateCountdown, 1000);
             </script>
@@ -2900,6 +2922,13 @@ def match_details(match_id):
                 .match-image-tools button,.match-image-tools a {{ display:inline-flex; align-items:center; justify-content:center; padding:10px 14px; border:0; border-radius:10px; background:linear-gradient(135deg,#667eea,#764ba2); color:#fff; font-size:13px; font-weight:800; text-decoration:none; cursor:pointer; }}
                 .match-image-tools a {{ background:#eef0ff; color:#515db3; }}
                 .match-image-preview {{ display:block; width:100%; height:auto; margin:10px 0 18px; border:1px solid #e5e7f1; border-radius:14px; box-shadow:0 8px 24px rgba(35,43,75,.1); }}
+                .match-image-preview[hidden] {{ display:none !important; }}
+                .detail-analytics {{ margin:14px 0; border:1px solid #e2e5ef; border-radius:13px; background:#fff; overflow:hidden; }}
+                .detail-analytics > summary {{ display:flex; align-items:center; justify-content:space-between; gap:10px; padding:13px 15px; cursor:pointer; color:#34405a; font-weight:800; list-style:none; }}
+                .detail-analytics > summary::-webkit-details-marker {{ display:none; }}
+                .detail-analytics > summary::after {{ content:'＋'; color:#5969d1; font-size:18px; }}
+                .detail-analytics[open] > summary::after {{ content:'−'; }}
+                .detail-analytics[open] > :not(summary) {{ margin-left:14px; margin-right:14px; }}
 
                 /* Styles pour les graphiques avancés */
                 .chart-tabs {{ display: flex; margin: 20px 0; border-bottom: 2px solid #ddd; }}
@@ -3139,6 +3168,16 @@ def match_details(match_id):
                 </div>
 
                 {prediction_section_html}
+                <div class="match-image-tools">
+                    <button type="button" id="create-match-image">✦ Créer l’image du match</button>
+                    <a id="download-match-image" hidden download="oracxpred-match.png">Télécharger le PNG</a>
+                </div>
+                <p id="match-image-error" role="status" style="color:#b44b4b"></p>
+                <img id="match-image-preview" class="match-image-preview" alt="Image du match générée" hidden>
+                <script type="application/json" id="match-image-data">{match_image_json}</script>
+                {match_image_script}
+                <details class="detail-analytics">
+                <summary>Statistiques, graphiques et cotes du match</summary>
                 <h3>Statistiques principales</h3>
                 <table class="stats-table">
                     <tr><th>Statistique</th><th>{team1}</th><th>{team2}</th></tr>
@@ -3170,14 +3209,7 @@ def match_details(match_id):
                     <tr><th>Marché / option</th><th>Valeur</th><th>Cote complète</th></tr>
                     {''.join(f'<tr><td>{p["nom"]}</td><td>{p["valeur"]}</td><td>{p["cote"]}</td></tr>' for p in paris_alternatifs_filtres)}
                 </table>
-                <div class="match-image-tools">
-                    <button type="button" id="create-match-image">✦ Créer l’image du match</button>
-                    <a id="download-match-image" hidden download="oracxpred-match.png">Télécharger le PNG</a>
-                </div>
-                <p id="match-image-error" role="status" style="color:#b44b4b"></p>
-                <img id="match-image-preview" class="match-image-preview" alt="Image du match générée" hidden>
-                <script type="application/json" id="match-image-data">{match_image_json}</script>
-                {match_image_script}
+                </details>
                 <div class="contact-box">
                     <b>Contact & Services :</b><br>
                     📬 Inbox Telegram : <a href="https://t.me/Roidesombres225" target="_blank">@Roidesombres225</a><br>

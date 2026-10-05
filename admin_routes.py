@@ -196,7 +196,7 @@ def admin_dashboard():
 
 ADMIN_USERS_TEMPLATE = """<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Comptes · Admin</title>
 <style>*{box-sizing:border-box}body{font:15px system-ui;background:#0b1220;color:#e5e7eb;margin:0;padding:24px}main{max-width:1200px;margin:auto;min-width:0}h1{line-height:1.15}a{color:#a3e635}.table-wrap{width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}table{width:100%;border-collapse:collapse;background:#111b2e;border-radius:12px;overflow:hidden}th,td{text-align:left;padding:12px;border-bottom:1px solid #263449;vertical-align:top}th{color:#a3e635}form{display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap;margin:3px}button,select,input{max-width:100%;padding:9px;border-radius:7px;border:1px solid #40516b;background:#1d2b40;color:#fff;cursor:pointer;min-height:40px}.danger{color:#fecaca}small{color:#aab6c8}.actions{min-width:260px}@media(max-width:760px){body{padding:14px 10px}h1{font-size:24px}.table-wrap{overflow:visible}table,tbody{display:block;width:100%;min-width:0}thead{display:none}tbody tr{display:grid;grid-template-columns:1fr 1fr;gap:0 12px;margin:0 0 12px;padding:12px;border:1px solid #263449;border-radius:14px;background:#111b2e}td{display:block;min-width:0;padding:9px 2px;border-bottom:1px solid #263449;overflow-wrap:anywhere}td:first-child,.actions{grid-column:1/-1}.actions{min-width:0;border:0;padding-top:12px}form{display:flex;width:100%;align-items:stretch}form input[type=number]{flex:1;min-width:100px}form button{flex:1;white-space:normal}td:nth-child(2),td:nth-child(3),td:nth-child(4),td:nth-child(5){font-size:13px} }</style></head><body><main>
-<p><a href="/admin/dashboard">← Administration</a></p><h1>Gestion des comptes</h1><p>Chaque nouveau compte reçoit une prédiction d’essai. Forfaits : 10 PREDICTIONS à 750 FCFA · 20 PREDICTIONS à 1500 FCFA. Les offres personnalisées se discutent sur WhatsApp.</p>
+<p><a href="/admin/dashboard">← Administration</a> · <a href="/admin/activity">Journal des actions admin ↗</a></p><h1>Gestion des comptes</h1><p>Chaque nouveau compte reçoit une prédiction d’essai. Forfaits : 10 PREDICTIONS à 750 FCFA · 20 PREDICTIONS à 1500 FCFA. Les offres personnalisées se discutent sur WhatsApp.</p>
 <div class="table-wrap"><table><thead><tr><th>Compte</th><th>Rôle</th><th>État</th><th>Essai gratuit</th><th>Crédits disponibles</th><th>Actions admin</th></tr></thead><tbody>
 {% for user in users %}<tr><td><b>{{ user.username }}</b><br><small>{{ user.email or '—' }} · créé le {{ user.created_at.strftime('%d/%m/%Y') if user.created_at else '—' }}</small></td>
 <td>{{ 'Administrateur' if user.is_admin else 'Utilisateur' }}</td><td>{{ 'Actif' if user.is_active else 'Désactivé' }}</td>
@@ -238,17 +238,78 @@ def admin_add_prediction_credits(user_id):
     if not balance:
         balance = PredictionCreditBalance(user_id=user.id, credits=0)
         db.session.add(balance)
+    balance_before = balance.credits
     balance.credits += amount
+    balance_after = balance.credits
     db.session.add(PredictionCreditTransaction(
         user_id=user.id, amount=amount,
         reason='admin_custom_grant' if custom_offer else 'admin_grant',
         admin_id=session.get('user_id')))
     db.session.commit()
     log_action('admin_action', f"{amount} prédictions {('personnalisées ' if custom_offer else '')}ajoutées au compte {user.username}",
-               user_id=user.id, admin_id=session.get('user_id'), severity='info')
+               user_id=user.id, admin_id=session.get('user_id'), severity='info',
+               extra_data={'target_user_id': user.id, 'target_username': user.username,
+                           'credit_delta': amount, 'balance_before': balance_before,
+                           'balance_after': balance_after,
+                           'reason': 'custom_offer' if custom_offer else 'package_grant'})
     return_to = request.form.get('return_to')
     destination = return_to if return_to in ('/admin/dashboard', '/admin/users') else '/admin/dashboard'
     return redirect(destination)
+
+
+@admin_bp.route('/activity')
+@require_admin
+def admin_activity():
+    """Journal consolidé des actions admin et mouvements de crédits."""
+    from flask import escape
+
+    user_filter = request.args.get('user', '').strip()
+    try:
+        user_id = int(user_filter) if user_filter else None
+    except ValueError:
+        user_id = None
+        user_filter = ''
+
+    logs_query = SystemLog.query.filter(
+        (SystemLog.action_type == 'admin_action') | (SystemLog.admin_id.isnot(None)))
+    credits_query = PredictionCreditTransaction.query.filter(
+        PredictionCreditTransaction.admin_id.isnot(None))
+    if user_id is not None:
+        logs_query = logs_query.filter(SystemLog.user_id == user_id)
+        credits_query = credits_query.filter(PredictionCreditTransaction.user_id == user_id)
+    logs = logs_query.order_by(SystemLog.created_at.desc()).limit(200).all()
+    transactions = credits_query.order_by(PredictionCreditTransaction.created_at.desc()).limit(200).all()
+    events = []
+    for item in logs:
+        actor, target = User.query.get(item.admin_id), User.query.get(item.user_id) if item.user_id else None
+        events.append({'at': item.created_at, 'kind': 'Action admin', 'actor': actor.username if actor else 'Admin supprimé',
+                       'target': f"{target.username} · #{target.id}" if target else '—',
+                       'message': item.message, 'severity': item.severity or 'info',
+                       'details': item.extra_data or ''})
+    for item in transactions:
+        actor, target = User.query.get(item.admin_id), User.query.get(item.user_id)
+        events.append({'at': item.created_at, 'kind': 'Mouvement de crédits',
+                       'actor': actor.username if actor else 'Admin supprimé',
+                       'target': f"{target.username} · #{target.id}" if target else f"Compte #{item.user_id}",
+                       'message': f"{item.amount:+d} prédiction(s) · {item.reason}",
+                       'severity': 'info', 'details': f"Match lié : {item.match_id or '—'}"})
+    events.sort(key=lambda event: event['at'] or datetime.min, reverse=True)
+    rows = ''.join(
+        '<tr><td>' + (escape(event['at'].strftime('%d/%m/%Y %H:%M:%S')) if event['at'] else '—') + '</td>'
+        '<td>' + escape(event['kind']) + '</td><td>' + escape(event['actor']) + '</td>'
+        '<td>' + escape(event['target']) + '</td><td><b>' + escape(event['message']) + '</b>'
+        + ('<small>' + escape(event['details']) + '</small>' if event['details'] else '')
+        + '</td></tr>' for event in events[:250])
+    if not rows:
+        rows = '<tr><td colspan="5">Aucune action enregistrée pour ce filtre.</td></tr>'
+    return render_template_string('''<!doctype html><html lang="fr"><head><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1"><title>Journal admin</title>
+    <style>*{box-sizing:border-box}body{margin:0;padding:20px;background:#f4f6fa;color:#20283a;font:14px system-ui}main{max-width:1200px;margin:auto}a{color:#5965c7}form{display:flex;gap:8px;margin:16px 0}input,button{min-height:42px;padding:9px 12px;border:1px solid #dfe4ed;border-radius:9px;background:#fff}button{background:#5965c7;color:white;font-weight:700}.wrap{overflow:auto;background:white;border:1px solid #e8ebf2;border-radius:14px}table{width:100%;border-collapse:collapse;min-width:760px}th,td{text-align:left;padding:12px;border-bottom:1px solid #edf0f5;vertical-align:top}th{background:#f5f6fa;color:#657086}small{display:block;color:#778197;margin-top:5px}@media(max-width:650px){body{padding:12px}h1{font-size:22px}form{flex-wrap:wrap}form input{flex:1;min-width:150px}}</style></head><body><main>
+    <p><a href="/admin/users">← Gestion des comptes</a></p><h1>Journal des actions administrateur</h1>
+    <p>Actions récentes, compte concerné et mouvements de crédits conservés en base.</p>
+    <form method="get"><input name="user" inputmode="numeric" placeholder="Filtrer par ID utilisateur" value="{{ user_filter }}"><button>Filtrer</button><a href="/admin/activity">Effacer</a></form>
+    <div class="wrap"><table><thead><tr><th>Date</th><th>Type</th><th>Administrateur</th><th>Compte concerné</th><th>Détail</th></tr></thead><tbody>{{ rows|safe }}</tbody></table></div>
+    </main></body></html>''', rows=rows, user_filter=user_filter)
 
 
 @admin_bp.route('/user/<int:user_id>/toggle_active', methods=['POST'])

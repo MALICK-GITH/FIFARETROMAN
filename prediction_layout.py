@@ -88,13 +88,23 @@ def _strength_radar(analysis, home, away):
                           for x, y in (point(index, values[label] / 100),))
         return f"<polygon points='{points}' class='{class_name}'/>"
 
+    values_table = (
+        "<div class='pl-radar-values'><div class='pl-radar-values-head'><span>Indicateur</span>"
+        f"<b class='home'>{html.escape(str(home))}</b><b class='away'>{html.escape(str(away))}</b></div>"
+        + "".join(
+            f"<div><span>{html.escape(label)}</span><b class='home'>{home_values[label]:.0f}%</b>"
+            f"<b class='away'>{away_values[label]:.0f}%</b></div>" for label in axes
+        ) + "</div>"
+    )
     return (
         "<div class='pl-radar-wrap'><svg class='pl-radar' viewBox='0 0 360 290' role='img' "
         f"aria-label='Profil comparatif {html.escape(str(home))} en rouge et {html.escape(str(away))} en bleu'>"
         f"{''.join(grid)}{''.join(spokes)}{values_polygon(home_values, 'pl-radar-home')}"
         f"{values_polygon(away_values, 'pl-radar-away')}{''.join(labels)}</svg>"
         f"<div class='pl-radar-legend'><span><i class='home'></i>{html.escape(str(home))}</span>"
-        f"<span><i class='away'></i>{html.escape(str(away))}</span></div></div>"
+        f"<span><i class='away'></i>{html.escape(str(away))}</span></div>"
+        "<small class='pl-radar-scale'>Échelle commune 0–100 · indices dérivés des estimations des modèles</small>"
+        f"{values_table}</div>"
     )
 
 
@@ -165,7 +175,8 @@ def render_match_section(analysis, home, away):
             f"<div class='pl-model-picks'>{''.join(picks) or '<small>Aucune sélection reçue</small>'}</div></article>"
         )
 
-    top = next((p for p in recommendations if p.get("provider_count", 0) >= 2), None)
+    consensus_candidates = [p for p in recommendations if p.get("provider_count", 0) >= 2]
+    top = max(consensus_candidates, key=lambda p: (p.get("provider_count", 0), pct(p))) if consensus_candidates else None
     if top:
         fair = top.get("fair_odds")
         fair_label = f"{float(fair):.2f}" if fair is not None else "—"
@@ -178,9 +189,13 @@ def render_match_section(analysis, home, away):
     else:
         consensus = "<article class='pl-consensus empty'><small>CHOIX DU CONSENSUS</small><b>Pas de choix commun</b><span>Accord entre deux moteurs minimum requis.</span></article>"
 
-    def section(title, body, note=""):
+    def section(title, body, note="", collapsible=False, open_by_default=False):
         if not body:
             return ""
+        if collapsible:
+            opened = " open" if open_by_default else ""
+            return (f"<details class='pl-section pl-collapsible'{opened}><summary><h4>{safe(title)}</h4>"
+                    f"{f'<small>{safe(note)}</small>' if note else ''}</summary>{body}</details>")
         return (f"<section class='pl-section'><header><h4>{safe(title)}</h4>"
                 f"{f'<small>{safe(note)}</small>' if note else ''}</header>{body}</section>")
 
@@ -209,7 +224,7 @@ def render_match_section(analysis, home, away):
             )
     probability_html = "<div class='pl-probabilities'>" + "".join(outcome_rows) + "</div>" if outcome_rows else ""
 
-    def market_table(family, title, limit=12):
+    def market_table(family, title, limit=12, show_unavailable=False):
         rows = [p for p in markets if p.get("family") == family]
         rows.sort(key=lambda p: (p.get("provider_count", 0), pct(p)), reverse=True)
         content = "".join(
@@ -220,11 +235,19 @@ def render_match_section(analysis, home, away):
             f"<strong>{pct(p):.1f}%</strong></div>"
             for p in rows[:limit]
         )
-        return section(title, "<div class='pl-picks'>" + content + "</div>" if content else "")
+        if content:
+            body = "<div class='pl-picks'>" + content + "</div>"
+            note = f"{len(rows)} estimation(s)"
+        elif show_unavailable:
+            body = "<div class='pl-empty'>Aucune estimation de modèle disponible pour ce marché.</div>"
+            note = "Non estimé"
+        else:
+            return ""
+        return section(title, body, note, collapsible=True)
 
     market_layout = "<div class='pl-market-grid'>" + "".join((
         market_table("Total de buts", "Over / Under", 12),
-        market_table("Pair / impair", "Total buts · Pair / impair", 4),
+        market_table("Pair / impair", "Pair / impair", 4, show_unavailable=True),
     )) + "</div>"
     extra_markets = "".join((
         market_table("Double chance", "Double chance", 6),
@@ -232,7 +255,7 @@ def render_match_section(analysis, home, away):
         market_table("Handicap", "Handicap", 8),
         market_table("Total équipe domicile", f"Total équipe · {home}", 8),
         market_table("Total équipe extérieur", f"Total équipe · {away}", 8),
-        market_table("Score exact", "Scores exacts", 8),
+        market_table("Score exact", "Score exact", 8, show_unavailable=True),
     ))
 
     playable = sorted(recommendations, key=lambda p: (p.get("provider_count", 0), pct(p)), reverse=True)
@@ -253,28 +276,28 @@ def render_match_section(analysis, home, away):
     <section class="match-prediction-layout">
       <style>
         .match-prediction-layout{{margin:20px 0;padding:18px;color:#edf4ff;border:1px solid rgba(144,190,213,.2);border-radius:18px;background:linear-gradient(145deg,#101b2d,#17283b 62%,#102b31);box-shadow:0 16px 40px #0b162533}}
-        .pl-head{{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:14px}}.pl-head small{{color:#6ee7c0;font-size:9px;font-weight:850;letter-spacing:.12em;text-transform:uppercase}}.pl-head h3{{margin:5px 0;color:#fff;font-size:20px}}.pl-head p{{margin:0;color:#a9bdd0;font-size:11px}}.pl-count{{flex:none;padding:7px 9px;border:1px solid #6ee7c055;border-radius:30px;color:#8ff0cd;font-size:10px;font-weight:800}}
-        .pl-section{{margin-top:12px;padding:13px;border:1px solid #d2e6f411;border-radius:13px;background:#07101b77;min-width:0}}.pl-section>header{{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:9px}}.pl-section h4{{margin:0;color:#fff;font-size:13px}}.pl-section>header small{{color:#94aabc;font-size:9px}}
+        .pl-head{{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:14px}}.pl-head small{{color:#6ee7c0;font-size:9px;font-weight:850;letter-spacing:.12em;text-transform:uppercase}}.pl-head h3{{margin:5px 0;color:#fff;font-size:20px}}.pl-head p{{margin:0;color:#a9bdd0;font-size:11px}}.pl-count{{flex:none;padding:7px 9px;border:1px solid #6ee7c055;border-radius:30px;color:#8ff0cd;font-size:10px;font-weight:800}}.pl-provenance-fold{{margin:8px 0;border:1px solid #ffffff18;border-radius:10px;background:#ffffff06}}.pl-provenance-fold>summary{{display:flex;justify-content:space-between;gap:8px;padding:10px 12px;cursor:pointer;color:#c7d5e0;font-size:10px;list-style:none}}.pl-provenance-fold>summary::-webkit-details-marker{{display:none}}.pl-provenance-fold>summary span{{color:#8fa9bd;text-align:right}}.pl-provenance-fold[open]>.pl-provenance{{margin:0 8px 8px}}
+        .pl-section{{margin-top:12px;padding:13px;border:1px solid #d2e6f411;border-radius:13px;background:#07101b77;min-width:0}}.pl-section>header{{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:9px}}.pl-section h4{{margin:0;color:#fff;font-size:13px}}.pl-section>header small{{color:#94aabc;font-size:9px}}.pl-collapsible{{padding:0;overflow:hidden}}.pl-collapsible>summary{{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:13px;cursor:pointer;list-style:none}}.pl-collapsible>summary::-webkit-details-marker{{display:none}}.pl-collapsible>summary::after{{content:'＋';color:#79edc6;font-weight:800}}.pl-collapsible[open]>summary::after{{content:'−'}}.pl-collapsible>summary h4{{font-size:12px}}.pl-collapsible>summary small{{color:#94aabc;font-size:9px;white-space:nowrap}}.pl-collapsible[open]>:not(summary){{margin:0 13px 13px}}
         .pl-provenance{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:12px 0;padding:11px;border:1px solid #ffffff18;border-radius:12px;background:#ffffff08}}.pl-provenance>div{{display:grid;gap:4px;min-width:0}}.pl-provenance b{{color:#82e8c2;font-size:9px;letter-spacing:.08em}}.pl-provenance span{{color:#e5edf4;font-size:10px;overflow-wrap:anywhere}}.pl-provenance small{{color:#9eb1c1;font-size:9px;line-height:1.4;overflow-wrap:anywhere}}
         .pl-model-grid{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}}.pl-model{{min-width:0;padding:10px;border:1px solid #d2e6f411;border-radius:11px;background:#ffffff09}}.pl-model>header{{display:flex;align-items:center;gap:6px}}.pl-model>header i{{width:7px;height:7px;flex:none;border-radius:50%;background:#42dfa9;box-shadow:0 0 8px #42dfa9}}.pl-model.bad>header i{{background:#f5a65c;box-shadow:none}}.pl-model>header b{{min-width:0;color:#f4f7fb;font-size:11px;overflow-wrap:anywhere}}.pl-model>header span{{margin-left:auto;color:#6ee7c0;font-size:8px;font-weight:850}}.pl-model.bad>header span{{color:#ffbe83}}.pl-meta{{display:block;margin:5px 0 7px;color:#91a9bc;font-size:9px;overflow-wrap:anywhere}}.pl-model-picks{{display:grid;gap:4px}}.pl-model-pick{{display:flex;justify-content:space-between;gap:6px;padding:5px 6px;border-radius:7px;background:#0003}}.pl-model-pick span,.pl-model-pick b{{font-size:9px;overflow-wrap:anywhere}}.pl-model-pick span{{color:#b8c9d8}}.pl-model-pick b{{color:#fff;text-align:right}}.pl-model-picks>small{{color:#9eb1c1;font-size:9px}}
         .pl-consensus{{display:grid;gap:4px;margin-top:11px;padding:13px;border:1px solid #6ee7c055;border-radius:12px;background:linear-gradient(110deg,#1c806933,#0d1a29bb)}}.pl-consensus small{{color:#79edc6;font-size:9px;font-weight:900;letter-spacing:.11em}}.pl-consensus>b{{color:#fff;font-size:19px}}.pl-consensus>span{{color:#afc3d2;font-size:10px}}.pl-consensus>em{{color:#f1cf80;font-size:10px;font-style:normal}}.pl-consensus.empty>b{{font-size:13px}}
         .pl-team-scores{{padding:11px;border-radius:10px;background:#ffffff09}}.pl-team-scores>small{{color:#9db6c9;font-size:9px;font-weight:800;letter-spacing:.08em}}.pl-team-scores>div{{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:8px;margin-top:9px}}.pl-team-scores span{{display:flex;align-items:center;gap:7px;color:#e5edf4;font-size:10px;overflow-wrap:anywhere}}.pl-team-scores span:last-child{{justify-content:flex-end}}.pl-team-scores b{{color:#70e9c4;font-size:21px}}.pl-team-scores i{{color:#8198aa;font-style:normal}}
-        .pl-radar-wrap{{width:min(100%,440px);margin:0 auto}}.pl-radar{{display:block;width:100%;height:auto;overflow:visible}}.pl-radar-grid{{fill:none;stroke:#ffffff20;stroke-width:1}}.pl-radar-spoke{{stroke:#ffffff1c;stroke-width:1}}.pl-radar-label{{fill:#c4d1dc;font:9px Arial,sans-serif}}.pl-radar-home{{fill:#ef535033;stroke:#ef5350;stroke-width:2.5}}.pl-radar-away{{fill:#4c9aff33;stroke:#4c9aff;stroke-width:2.5}}.pl-radar-legend{{display:flex;justify-content:center;gap:16px;flex-wrap:wrap;color:#e2eaf1;font-size:10px}}.pl-radar-legend span{{display:inline-flex;align-items:center;gap:6px;max-width:45%;overflow-wrap:anywhere}}.pl-radar-legend i{{width:9px;height:9px;flex:none;border-radius:50%}}.pl-radar-legend i.home{{background:#ef5350}}.pl-radar-legend i.away{{background:#4c9aff}}
+        .pl-radar-wrap{{width:min(100%,440px);margin:0 auto}}.pl-radar{{display:block;width:100%;height:auto;overflow:visible}}.pl-radar-grid{{fill:none;stroke:#ffffff20;stroke-width:1}}.pl-radar-spoke{{stroke:#ffffff1c;stroke-width:1}}.pl-radar-label{{fill:#c4d1dc;font:9px Arial,sans-serif}}.pl-radar-home{{fill:#ef535033;stroke:#ef5350;stroke-width:2.5}}.pl-radar-away{{fill:#4c9aff33;stroke:#4c9aff;stroke-width:2.5}}.pl-radar-legend{{display:flex;justify-content:center;gap:16px;flex-wrap:wrap;color:#e2eaf1;font-size:10px}}.pl-radar-legend span{{display:inline-flex;align-items:center;gap:6px;max-width:45%;overflow-wrap:anywhere}}.pl-radar-legend i{{width:9px;height:9px;flex:none;border-radius:50%}}.pl-radar-legend i.home{{background:#ef5350}}.pl-radar-legend i.away{{background:#4c9aff}}.pl-radar-scale{{display:block;margin:8px 0;color:#9eb1c1;text-align:center;font-size:9px}}.pl-radar-values{{display:grid;gap:3px;margin:10px auto 0;max-width:380px}}.pl-radar-values>div{{display:grid;grid-template-columns:minmax(0,1fr) 72px 72px;gap:8px;align-items:center;padding:6px 8px;border-radius:7px;background:#ffffff08;font-size:9px}}.pl-radar-values>div>span{{color:#c4d1dc}}.pl-radar-values b{{text-align:right}}.pl-radar-values .home{{color:#ff7777}}.pl-radar-values .away{{color:#78b5ff}}.pl-radar-values-head{{background:#ffffff12!important;font-weight:800}}
         .pl-probabilities{{display:grid;gap:10px}}.pl-prob>div{{display:flex;justify-content:space-between;margin-bottom:4px}}.pl-prob span,.pl-prob b{{font-size:10px}}.pl-prob span{{color:#dce7ef}}.pl-prob b{{color:#fff}}.pl-prob>i{{display:block;height:6px;overflow:hidden;border-radius:8px;background:#ffffff1a}}.pl-prob u{{display:block;height:100%;border-radius:8px;background:linear-gradient(90deg,#37c995,#80ebbd)}}
         .pl-market-grid{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}}.pl-market-grid>.pl-section{{margin-top:12px}}.pl-picks{{display:grid;gap:5px}}.pl-pick{{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px;border-radius:8px;background:#ffffff09}}.pl-pick>div{{display:grid;gap:3px;min-width:0}}.pl-pick b{{color:#eaf1f7;font-size:9px;overflow-wrap:anywhere}}.pl-pick small{{color:#91a8ba;font-size:8px}}.pl-pick>strong{{color:#75e8c4;font-size:10px;text-align:right;white-space:nowrap}}.pl-pick>strong small{{display:block;margin-top:2px;color:#f0cf83;font-weight:600}}.pl-empty{{padding:10px;color:#9eb1c1;font-size:10px}}.pl-notes{{color:#b9c9d6;font-size:10px;line-height:1.5}}.pl-notes p{{margin:5px 0}}.pl-foot{{margin-top:11px;color:#91a5b7;font-size:9px;line-height:1.5}}
         @media(max-width:640px){{.match-prediction-layout{{margin:13px 0;padding:11px;border-radius:15px}}.pl-head h3{{font-size:17px}}.pl-head p{{font-size:9px}}.pl-count{{font-size:8px;padding:6px 7px}}.pl-model-grid,.pl-market-grid,.pl-provenance{{grid-template-columns:1fr}}.pl-section,.pl-market-grid>.pl-section{{margin-top:9px;padding:11px}}}}
       </style>
       <header class="pl-head"><div><small>Conseil de prédiction · moteurs</small><h3>Prédictions du match</h3><p>Comparaison des analyses reçues.</p></div>
         <span class="pl-count">{analysis.get('providers_ok', 0)}/{analysis.get('providers_total', 0)} actifs</span></header>
-      {provenance_html}
-      {section('Prédictions par modèle', '<div class="pl-model-grid">' + ''.join(provider_html(p) for p in providers) + '</div>')}
-      {section('Parlons des équipes', teams_html)}
-      {section('Force des équipes · style PES', radar_html, 'Rouge : domicile · Bleu : extérieur')}
       {consensus}
-      {section('Probabilités 1X2', probability_html)}
+      <details class="pl-provenance-fold"><summary>Sources et actualisation <span>{safe(str(source_name))} · {safe(str(feed_time))}</span></summary>{provenance_html}</details>
+      {section('Prédictions par modèle', '<div class="pl-model-grid">' + ''.join(provider_html(p) for p in providers) + '</div>', collapsible=True)}
+      {section('Parlons des équipes', teams_html, collapsible=True)}
+      {section('Force des équipes · style PES', radar_html, 'Échelle commune 0–100 · rouge domicile · bleu extérieur', collapsible=True)}
+      {section('Probabilités 1X2', probability_html, collapsible=True)}
       <div class="pl-market-grid">{market_table('Total de buts', 'Over / Under', 12)}{market_table('Pair / impair', 'Pair / impair', 4)}</div>
       {extra_markets}
-      {section('Sélections jouables', playable_html, f'Cote juste minimale : {analysis.get("minimum_odds", 1.5):.2f}')}
+      {section('Sélections jouables', playable_html, f'Cote juste minimale : {analysis.get("minimum_odds", 1.5):.2f}', collapsible=True)}
       {('<section class="pl-notes">' + model_notes + '</section>') if model_notes else ''}
       <footer class="pl-foot">Les probabilités sont des estimations statistiques, sans garantie de résultat.</footer>
     </section>
