@@ -181,11 +181,11 @@ from site_audit import register_site_audit
 register_site_audit(app)
 db.init_app(app)
 
-MATCH_API_URL = (
-    "https://888starz.bet/service-api/LiveFeed/Get1x2_VZip"
-    "?sports=85&count=50&lng=fr&gr=789&mode=4&country=96&partner=233"
-    "&getEmpty=true&virtualSports=true&noFilterBlockEvent=true"
-)
+MATCH_API_URL = os.getenv(
+    "MATCH_API_URL",
+    "https://starz-relay-dash.lovable.app/api/888/live"
+    "?sports=85&count=40&lng=fr&country=96",
+).strip()
 MATCH_API_HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
