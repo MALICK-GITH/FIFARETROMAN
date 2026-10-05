@@ -517,6 +517,19 @@ class TrackingMatchResult(db.Model):
     updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
+class TrackingMatchObservation(db.Model):
+    """Append-only snapshots whenever 888Starz changes a tracked match score/state."""
+    __tablename__ = "tracking_match_observations"
+
+    id = db.Column(db.Integer, primary_key=True)
+    match_id = db.Column(db.String(80), nullable=False, index=True)
+    home_score = db.Column(db.Integer, nullable=True)
+    away_score = db.Column(db.Integer, nullable=True)
+    state = db.Column(db.String(24), nullable=False)
+    source = db.Column(db.String(32), nullable=False, default="888Starz")
+    observed_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, index=True)
+
+
 class TrackingCoupon(db.Model):
     """Coupon history used by the tracking dashboard and share page."""
     __tablename__ = "tracking_coupons"
@@ -552,6 +565,7 @@ class TrackedPrediction(db.Model):
     book_odds = db.Column(db.Float, nullable=True)
     confidence = db.Column(db.Float, nullable=True)
     odds_snapshot = db.Column(db.Text, nullable=True)
+    logos_snapshot = db.Column(db.Text, nullable=True)
     provider_count = db.Column(db.Integer, nullable=True)
     provider_total = db.Column(db.Integer, nullable=True)
     engine = db.Column(db.String(40), nullable=False, default="consensus-v1")

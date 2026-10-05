@@ -6,7 +6,8 @@ import secrets
 
 from sqlalchemy import or_
 
-from models import db, TrackingCoupon, TrackingMatchResult, TrackedPrediction, TrackingSyncState
+from models import (db, MatchArchive, TrackingCoupon, TrackingMatchObservation,
+                    TrackingMatchResult, TrackedPrediction, TrackingSyncState)
 
 
 def _utcnow():
@@ -195,7 +196,7 @@ def _settle_saved_rows():
     return settled
 
 
-def _record_match_results(fixtures, observed_at=None):
+def _record_match_results(fixtures, observed_at=None, source="888Starz"):
     """Persist the latest score/status snapshot without deleting old results."""
     now = observed_at.replace(tzinfo=None) if observed_at and observed_at.tzinfo else (observed_at or _utcnow())
     for match in fixtures:
@@ -209,26 +210,94 @@ def _record_match_results(fixtures, observed_at=None):
         row.league = str(match.get("LE") or match.get("L") or row.league)
         row.kickoff = _kickoff(match.get("S")) or row.kickoff
         home_score, away_score = _match_score(match)
+        finished = row.finished or _finished_hint(match)
+        snapshot_home = home_score if home_score is not None else row.home_score
+        snapshot_away = away_score if away_score is not None else row.away_score
+        now_epoch = now.replace(tzinfo=dt.timezone.utc).timestamp()
+        if finished:
+            state = "Terminé"
+        elif row.kickoff and row.kickoff.replace(tzinfo=dt.timezone.utc).timestamp() > now_epoch:
+            state = "À venir"
+        elif home_score is not None and away_score is not None:
+            state = "En cours"
+        else:
+            state = "En attente"
+        last_observation = (TrackingMatchObservation.query.filter_by(match_id=match_id)
+                            .order_by(TrackingMatchObservation.id.desc()).first())
+        changed = (last_observation is None or
+                   (last_observation.home_score, last_observation.away_score, last_observation.state) !=
+                   (snapshot_home, snapshot_away, state))
+        if changed and (snapshot_home is not None or snapshot_away is not None or finished):
+            db.session.add(TrackingMatchObservation(
+                match_id=match_id, home_score=snapshot_home, away_score=snapshot_away,
+                state=state, source=source, observed_at=now))
         if home_score is not None and away_score is not None:
             row.home_score, row.away_score = home_score, away_score
-        row.finished = row.finished or _finished_hint(match)
+        row.finished = finished
         if row.last_seen_at is None or now > row.last_seen_at:
             row.last_seen_at = now
+
+
+def _reconcile_archived_results(current_match_ids=()):
+    """Use a locally archived final score when a pending coupon match left the feed."""
+    missing_ids = {row[0] for row in db.session.query(TrackedPrediction.match_id)
+                   .filter(TrackedPrediction.status.in_(("pending", "unknown"))).distinct().all()}
+    missing_ids.difference_update(str(match_id) for match_id in current_match_ids)
+    numeric_ids = {}
+    for match_id in missing_ids:
+        try:
+            numeric_ids[int(match_id)] = match_id
+        except (TypeError, ValueError):
+            continue
+    if not numeric_ids:
+        return 0
+    archived = MatchArchive.query.filter(MatchArchive.match_id.in_(numeric_ids)).all()
+    reconciled = 0
+    for archived_match in archived:
+        home_score, away_score = archived_match.score_final_equipe_1, archived_match.score_final_equipe_2
+        final_status = str(archived_match.statut_final or "").strip().lower()
+        is_final = any(token in final_status for token in ("termin", "finished", "final", "ended"))
+        if home_score is None or away_score is None or not is_final:
+            continue
+        match_id = numeric_ids.get(archived_match.match_id)
+        if not match_id:
+            continue
+        result = TrackingMatchResult.query.get(match_id)
+        if result is None:
+            result = TrackingMatchResult(match_id=match_id, home=archived_match.equipe_1,
+                                         away=archived_match.equipe_2, league=archived_match.ligue)
+            db.session.add(result)
+        result.home, result.away = archived_match.equipe_1, archived_match.equipe_2
+        result.league = archived_match.ligue or result.league
+        result.kickoff = archived_match.date_heure_match or result.kickoff
+        result.home_score, result.away_score, result.finished = home_score, away_score, True
+        observed_at = archived_match.updated_at or archived_match.created_at or _utcnow()
+        latest = (TrackingMatchObservation.query.filter_by(match_id=match_id)
+                  .order_by(TrackingMatchObservation.id.desc()).first())
+        if (latest is None or (latest.home_score, latest.away_score, latest.state) !=
+                (home_score, away_score, "Terminé")):
+            db.session.add(TrackingMatchObservation(
+                match_id=match_id, home_score=home_score, away_score=away_score,
+                state="Terminé", source="Archive locale", observed_at=observed_at))
+        reconciled += 1
+    return reconciled
 
 
 def refresh_saved_results(matches, stale=False, observed_at=None):
     """Refresh and settle existing coupon picks without generating new predictions."""
     fixtures = [m for m in (matches or []) if isinstance(m, dict) and m.get("I") and m.get("O1") and m.get("O2")]
     _record_match_results(fixtures, observed_at=observed_at if stale else None)
+    reconciled = _reconcile_archived_results(str(match.get("I")) for match in fixtures)
     settled = _settle_saved_rows()
     db.session.commit()
-    return {"matches": len(fixtures), "settled": settled}
+    return {"matches": len(fixtures), "settled": settled, "reconciled": reconciled}
 
 
 def sync_tracking(matches, analyzer, analyze_limit=3, stale=False, observed_at=None):
     now = _utcnow()
     fixtures = [m for m in matches if isinstance(m, dict) and m.get("I") and m.get("O1") and m.get("O2")]
     _record_match_results(fixtures, observed_at=observed_at if stale else None)
+    reconciled = _reconcile_archived_results(str(match.get("I")) for match in fixtures)
     db.session.commit()
 
     now_epoch = now.replace(tzinfo=dt.timezone.utc).timestamp()
@@ -274,7 +343,8 @@ def sync_tracking(matches, analyzer, analyze_limit=3, stale=False, observed_at=N
         cursor.value = str((offset + max(1, analyzed)) % len(todo))
     settled = _settle_saved_rows()
     db.session.commit()
-    return {"matches": len(fixtures), "analyzed": analyzed, "saved": saved, "settled": settled}
+    return {"matches": len(fixtures), "analyzed": analyzed, "saved": saved,
+            "settled": settled, "reconciled": reconciled}
 
 
 def save_coupon(user_id, picks, market="Automatique"):
@@ -314,6 +384,8 @@ def save_coupon(user_id, picks, market="Automatique"):
             fair_odds=_as_float(pick.get("fair_odds")), book_odds=_as_float(pick.get("book_odds")),
             confidence=_as_float(pick.get("confidence")),
             odds_snapshot=json.dumps(pick.get("odds_1x2", []), ensure_ascii=False),
+            logos_snapshot=json.dumps({key: pick.get(key) for key in
+                                       ("home_logo", "away_logo", "league_logo")}, ensure_ascii=False),
             provider_count=int(pick.get("provider_count") or 0),
             provider_total=int(pick.get("provider_total") or 0),
             engine="consensus-v1", source="coupon",

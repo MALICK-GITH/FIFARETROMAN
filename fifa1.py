@@ -3,6 +3,8 @@ import requests
 import os
 import sys
 import datetime
+import csv
+import io
 import random
 import re
 import json
@@ -42,10 +44,10 @@ NUMPY_DISPONIBLE = False
 
 from models import (
     db, User, SystemLog, Prediction, Alert, AccessLog,
-    UserPredictionAccess, FreePredictionAccess,
+    UserPredictionAccess, FreePredictionAccess, MatchArchive,
     PredictionCreditBalance, PredictionCreditTransaction, CreditPredictionAccess, PendingCoupon, Notification,
     PersistentSession, BackupLog, PredictionSchedule, CollectedMatch, MatchCollectionLog,
-    TrackingMatchResult, TrackingCoupon, TrackedPrediction, TrackingSyncState
+    TrackingMatchObservation, TrackingMatchResult, TrackingCoupon, TrackedPrediction, TrackingSyncState
 )
 from prediction_manager import (
     log_action, log_access, create_prediction, get_prediction_by_match,
@@ -507,6 +509,8 @@ with app.app_context():
                     connection.exec_driver_sql('ALTER TABLE tracked_predictions ADD COLUMN provider_count INTEGER')
                 if 'provider_total' not in existing_columns:
                     connection.exec_driver_sql('ALTER TABLE tracked_predictions ADD COLUMN provider_total INTEGER')
+                if 'logos_snapshot' not in existing_columns:
+                    connection.exec_driver_sql('ALTER TABLE tracked_predictions ADD COLUMN logos_snapshot TEXT')
         from oracxpred_utils import migrate_profile_photos_to_database
         migrated_photos = migrate_profile_photos_to_database()
         if migrated_photos:
@@ -749,15 +753,41 @@ def api_coupon_history():
     except Exception:
         db.session.rollback()
         app.logger.exception("Impossible d'actualiser les résultats de l'historique des coupons")
-    coupons = (TrackingCoupon.query.filter_by(user_id=get_current_user().id)
-               .order_by(TrackingCoupon.created_at.desc()).limit(30).all())
+    try:
+        page = max(1, int(request.args.get("page", 1)))
+        per_page = max(1, min(20, int(request.args.get("per_page", 10))))
+    except (TypeError, ValueError):
+        return jsonify(success=False, error="Page d’historique invalide."), 400
+    query = TrackingCoupon.query.filter_by(user_id=get_current_user().id)
+    total = query.count()
+    pages = max(1, (total + per_page - 1) // per_page)
+    page = min(page, pages)
+    coupons = (query.order_by(TrackingCoupon.created_at.desc(), TrackingCoupon.id.desc())
+               .offset((page - 1) * per_page).limit(per_page).all())
     result = []
     for coupon in coupons:
+        picks = coupon.picks.order_by(TrackedPrediction.id.asc()).all()
+        statuses = [pick.status for pick in picks]
+        summary = {key: statuses.count(key) for key in ("won", "lost", "pending", "void", "unknown")}
+        match_ids = {pick.match_id for pick in picks}
+        observations_by_match = defaultdict(list)
+        if match_ids:
+            observations = (TrackingMatchObservation.query
+                            .filter(TrackingMatchObservation.match_id.in_(match_ids))
+                            .order_by(TrackingMatchObservation.observed_at.asc(),
+                                      TrackingMatchObservation.id.asc()).all())
+            for observation in observations:
+                observations_by_match[observation.match_id].append({
+                    "home_score": observation.home_score, "away_score": observation.away_score,
+                    "state": observation.state, "observed_at": observation.observed_at.isoformat(),
+                    "source": observation.source,
+                })
         result.append({
             "id": coupon.id, "code": coupon.code, "market": coupon.market,
             "match_count": coupon.match_count, "total_odds": coupon.total_odds,
             "avg_probability": coupon.avg_probability, "status": coupon.status,
             "created_at": coupon.created_at.isoformat(),
+            "result_summary": summary,
             "picks": [{"home": pick.home, "away": pick.away, "league": pick.league,
                        "kickoff": pick.kickoff.isoformat() if pick.kickoff else None,
                        "market": pick.market, "selection": pick.selection,
@@ -765,14 +795,77 @@ def api_coupon_history():
                        "odds": pick.book_odds or pick.fair_odds,
                        "fair_odds": pick.fair_odds, "book_odds": pick.book_odds,
                        "odds_snapshot": json.loads(pick.odds_snapshot) if pick.odds_snapshot else [],
+                       "logos_snapshot": json.loads(pick.logos_snapshot) if pick.logos_snapshot else {},
                        "provider_count": pick.provider_count, "provider_total": pick.provider_total,
+                       "agreement": (f"{pick.provider_count}/{pick.provider_total}"
+                                     if pick.provider_total else None),
                        "prediction_created_at": pick.created_at.isoformat() if pick.created_at else None,
                        "status": pick.status, "home_score": pick.home_score,
                        "away_score": pick.away_score,
+                       "timeline": observations_by_match.get(pick.match_id, []),
                        "settled_at": pick.settled_at.isoformat() if pick.settled_at else None}
-                      for pick in coupon.picks.order_by(TrackedPrediction.id.asc()).all()],
+                      for pick in picks],
         })
-    return jsonify(success=True, coupons=result)
+    return jsonify(success=True, coupons=result,
+                   pagination={"page": page, "per_page": per_page, "total": total, "pages": pages})
+
+
+@app.route('/api/coupon/history/export.csv')
+@require_login
+def api_coupon_history_export():
+    """Export this player's coupon performance and pick-level audit rows as CSV."""
+    start_text, end_text = request.args.get("from", "").strip(), request.args.get("to", "").strip()
+    try:
+        start = datetime.datetime.strptime(start_text, "%Y-%m-%d") if start_text else None
+        end = datetime.datetime.strptime(end_text, "%Y-%m-%d") + datetime.timedelta(days=1) if end_text else None
+    except ValueError:
+        return jsonify(success=False, error="Dates invalides. Utilisez le format AAAA-MM-JJ."), 400
+    if start and end and start >= end:
+        return jsonify(success=False, error="La date de début doit précéder la date de fin."), 400
+    query = TrackingCoupon.query.filter_by(user_id=get_current_user().id)
+    if start:
+        query = query.filter(TrackingCoupon.created_at >= start)
+    if end:
+        query = query.filter(TrackingCoupon.created_at < end)
+    coupons = query.order_by(TrackingCoupon.created_at.desc()).all()
+    all_picks = [pick for coupon in coupons for pick in coupon.picks.order_by(TrackedPrediction.id.asc()).all()]
+    counts = {key: sum(pick.status == key for pick in all_picks)
+              for key in ("won", "lost", "pending", "void", "unknown")}
+    decided = counts["won"] + counts["lost"]
+    output = io.StringIO(newline="")
+    writer = csv.writer(output, delimiter=";", lineterminator="\r\n")
+    writer.writerow(["BILAN COUPONS ORACXPRED"])
+    writer.writerow(["Période UTC", start_text or "Début", end_text or "Aujourd’hui"])
+    writer.writerow(["Coupons", len(coupons)])
+    writer.writerow(["Sélections", len(all_picks)])
+    writer.writerow(["Gagnées", counts["won"]])
+    writer.writerow(["Perdues", counts["lost"]])
+    writer.writerow(["En attente", counts["pending"]])
+    writer.writerow(["Remboursées / nulles", counts["void"]])
+    writer.writerow(["À vérifier", counts["unknown"]])
+    writer.writerow(["Taux de réussite des sélections décidées", f"{counts['won'] / decided:.1%}" if decided else "N/A"])
+    writer.writerow([])
+    writer.writerow(["Code coupon", "Créé le UTC", "Marché coupon", "Équipe domicile", "Équipe extérieure",
+                     "Ligue", "Coup d’envoi UTC", "Marché", "Sélection initiale", "Probabilité initiale",
+                     "Cote juste initiale", "Cotes 1X2 au coupon", "Score final", "Résultat"])
+    def csv_safe(value):
+        if isinstance(value, str) and value[:1] in ("=", "+", "-", "@", "\t", "\r"):
+            return "'" + value
+        return value
+    for coupon in coupons:
+        for pick in coupon.picks.order_by(TrackedPrediction.id.asc()).all():
+            odds = json.loads(pick.odds_snapshot) if pick.odds_snapshot else []
+            odds_text = " | ".join(f"{odd.get('label')} {odd.get('cote')}" for odd in odds if isinstance(odd, dict))
+            score = (f"{pick.home_score} : {pick.away_score}"
+                     if pick.home_score is not None and pick.away_score is not None else "")
+            writer.writerow([csv_safe(coupon.code), coupon.created_at.isoformat(), csv_safe(coupon.market),
+                             csv_safe(pick.home), csv_safe(pick.away), csv_safe(pick.league),
+                             pick.kickoff.isoformat() if pick.kickoff else "", csv_safe(pick.market),
+                             csv_safe(pick.selection), f"{pick.probability * 100:.1f}%",
+                             pick.fair_odds or "", csv_safe(odds_text), score, csv_safe(pick.status)])
+    response = Response("\ufeff" + output.getvalue(), mimetype="text/csv; charset=utf-8")
+    response.headers["Content-Disposition"] = "attachment; filename=oracxpred-bilan-coupons.csv"
+    return response
 
 
 def coupon_league_matches(matches, family):
@@ -1030,6 +1123,11 @@ def api_generate_coupon():
                     "home_logo_fallback": _same_origin_888starz_logo(logo_assets["team1_logo_fallback"]),
                     "away_logo_fallback": _same_origin_888starz_logo(logo_assets["team2_logo_fallback"]),
                     "league_logo": _same_origin_888starz_logo(logo_assets["league_logo"]),
+                    "logos_snapshot": {
+                        "home_logo": _same_origin_888starz_logo(logo_assets["team1_logo"]),
+                        "away_logo": _same_origin_888starz_logo(logo_assets["team2_logo"]),
+                        "league_logo": _same_origin_888starz_logo(logo_assets["league_logo"]),
+                    },
                     "odds_1x2": _match_1x2_odds(match),
                     "league": str(match.get("LE") or match.get("L") or "Football virtuel"),
                     "kickoff": kickoff_label,
