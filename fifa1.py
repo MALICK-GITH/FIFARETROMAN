@@ -459,6 +459,12 @@ def api_live_feed():
         return response
 
 
+@app.route("/healthz", methods=["GET", "HEAD"])
+def render_health_check():
+    """Render liveness check: keep platform health independent from 888Starz."""
+    return jsonify(status="ok"), 200
+
+
 def match_feed_unavailable_page(retry_url, page_name):
     """Return a human-readable temporary-unavailability page without leaking traces."""
     return render_template_string("""
@@ -1199,7 +1205,17 @@ def home():
         selected_league = request.args.get("league", "").strip()
         selected_status = request.args.get("status", "").strip()
 
-        matches, feed_is_stale, feed_updated_at, feed_source = fetch_live_matches(with_metadata=True)
+        feed_unavailable = False
+        try:
+            matches, feed_is_stale, feed_updated_at, feed_source = fetch_live_matches(with_metadata=True)
+        except requests.RequestException as feed_error:
+            # Render should keep serving the site even when the external feed is down.
+            app.logger.warning("Accueil affiché sans flux 888Starz: %s", feed_error)
+            matches = []
+            feed_is_stale = False
+            feed_updated_at = None
+            feed_source = "888Starz indisponible"
+            feed_unavailable = True
 
         sports_detected = set()
         leagues_detected = set()
@@ -1401,7 +1417,8 @@ def home():
             can_view_predictions=can_view_predictions,
             feed_is_stale=feed_is_stale,
             feed_source=feed_source,
-            feed_updated_at=feed_updated_at.strftime('%d/%m/%Y %H:%M UTC') if feed_updated_at else ''
+            feed_updated_at=feed_updated_at.strftime('%d/%m/%Y %H:%M UTC') if feed_updated_at else '',
+            feed_unavailable=feed_unavailable,
         )
 
     except Exception as e:
@@ -5792,9 +5809,14 @@ TEMPLATE = """<!DOCTYPE html>
     <a href="/coupon" style="display:inline-flex;align-items:center;margin:8px 0 0;padding:9px 14px;border-radius:10px;background:linear-gradient(135deg,#667eea,#764ba2);color:#fff;font-size:12px;font-weight:800;text-decoration:none;box-shadow:0 4px 14px #667eea55;">✦ Générateur de coupons Luna</a>
     <a href="/suivi" style="display:inline-flex;align-items:center;margin:8px 0 0 6px;padding:9px 14px;border-radius:10px;background:#eef0ff;color:#515db3;font-size:12px;font-weight:800;text-decoration:none;">Suivi des prédictions</a>
     </div>
-    {% if feed_source != '888starz' %}
-    <div style="max-width:1100px;margin:0 auto 18px;padding:11px 15px;border-radius:10px;background:#fff4dd;color:#76510d;font-size:13px;">
-        Flux {{ feed_source }} utilisé{% if feed_is_stale %} depuis le cache{% endif %}. Dernière mise à jour {{ feed_updated_at }}.
+    {% if feed_unavailable %}
+    <div role="status" style="max-width:1100px;margin:0 auto 18px;padding:12px 15px;border-radius:10px;background:#fff4dd;color:#76510d;font-size:13px;">
+        Le site reste disponible, mais le flux de matchs 888Starz ne répond pas actuellement. Aucun match n’est affiché pour le moment.
+        <a href="/" style="margin-left:8px;color:#515db3;font-weight:800;">Réessayer</a>
+    </div>
+    {% elif feed_is_stale %}
+    <div role="status" style="max-width:1100px;margin:0 auto 18px;padding:11px 15px;border-radius:10px;background:#fff4dd;color:#76510d;font-size:13px;">
+        Flux 888Starz indisponible : affichage du dernier cache reçu{% if feed_updated_at %} le {{ feed_updated_at }}{% endif %}.
     </div>
     {% endif %}
     
@@ -5900,6 +5922,11 @@ TEMPLATE = """<!DOCTYPE html>
     </div>
 
     <section class="matches-content" aria-label="Liste des matchs">
+        {% if not data %}
+        <div role="status" style="grid-column:1/-1;padding:22px;text-align:center;color:#657086;">
+            {% if feed_unavailable %}Les matchs réapparaîtront dès que le flux 888Starz sera joignable.{% else %}Aucun match ne correspond aux filtres sélectionnés.{% endif %}
+        </div>
+        {% endif %}
         {% for m in data %}
         <article class="fixture-card{% if m.is_live %} is-live{% endif %}">
             <div class="fixture-top">
