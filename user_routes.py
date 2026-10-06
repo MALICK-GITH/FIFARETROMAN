@@ -6,11 +6,12 @@ Gestion des utilisateurs : inscription, connexion, notifications, etc.
 
 from flask import Blueprint, current_app, request, render_template_string, session, redirect, url_for, jsonify, send_from_directory, send_file
 from datetime import datetime
+from sqlalchemy import or_
 from io import BytesIO
 import os
 
 from models import (
-    db, User, Prediction, Notification, UserPredictionAccess,
+    db, User, Prediction, Notification, NotificationRead, UserPredictionAccess,
     FreePredictionAccess, PredictionCreditBalance, CreditPredictionAccess
 )
 from oracxpred_utils import (
@@ -180,19 +181,28 @@ def user_notifications():
     if not user:
         return redirect(url_for('user.user_login'))
     
-    # Récupérer les notifications non lues et récentes
-    notifications = Notification.query.filter(
-        (Notification.user_id == user_id) | (Notification.is_global == True)
-    ).filter(
-        Notification.is_read == False
-    ).order_by(Notification.created_at.desc()).limit(50).all()
+    # Récupérer les notifications non lues, non expirées et leur total exact.
+    global_read = db.session.query(NotificationRead.id).filter(
+        NotificationRead.notification_id == Notification.id,
+        NotificationRead.user_id == user_id).exists()
+    unread_query = Notification.query.filter(or_(
+        (Notification.user_id == user_id) & (Notification.is_read == False),
+        (Notification.is_global == True) & (~global_read)
+    )).filter((Notification.expires_at.is_(None)) | (Notification.expires_at > datetime.utcnow()))
+    unread_count = unread_query.count()
+    notifications = unread_query.order_by(Notification.created_at.desc()).limit(50).all()
     
     return jsonify({
+        'unread_count': unread_count,
         'notifications': [{
             'id': n.id,
             'title': n.title,
             'message': n.message,
             'type': n.notification_type,
+            'url': ('/admin/notifications' if user.is_admin else
+                    '/coupon#coupon-history' if 'coupon' in (n.notification_type or '').lower() else
+                    '/suivi' if 'match' in (n.notification_type or '').lower() or 'result' in (n.notification_type or '').lower() else
+                    '/profile'),
             'priority': n.priority,
             'display_duration': n.display_duration,
             'created_at': n.created_at.isoformat()
@@ -213,8 +223,14 @@ def mark_notification_read(notification_id):
     if notification.user_id != user_id and not notification.is_global:
         return jsonify({'error': 'Non autorisé'}), 403
     
-    notification.is_read = True
-    notification.read_at = datetime.utcnow()
+    if notification.is_global:
+        already_read = NotificationRead.query.filter_by(
+            notification_id=notification.id, user_id=user_id).first()
+        if not already_read:
+            db.session.add(NotificationRead(notification_id=notification.id, user_id=user_id))
+    else:
+        notification.is_read = True
+        notification.read_at = datetime.utcnow()
     db.session.commit()
     
     return jsonify({'success': True})

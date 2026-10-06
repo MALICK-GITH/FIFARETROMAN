@@ -623,6 +623,17 @@ class Notification(db.Model):
         return f"<Notification {self.title} - {'global' if self.is_global else f'user:{self.user_id}'}>"
 
 
+class NotificationRead(db.Model):
+    """Per-user read receipt for a shared announcement."""
+    __tablename__ = "notification_reads"
+    __table_args__ = (db.UniqueConstraint('notification_id', 'user_id', name='uq_notification_read_user'),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    notification_id = db.Column(db.Integer, db.ForeignKey('notifications.id'), nullable=False, index=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
+    read_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+
 class PersistentSession(db.Model):
     """Sessions persistantes pour reconnexion automatique après redémarrage serveur"""
     __tablename__ = "persistent_sessions"

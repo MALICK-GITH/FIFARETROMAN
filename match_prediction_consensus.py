@@ -157,7 +157,9 @@ def _consume_guru(data, markets):
     recommendation = prediction.get("recommendation") or {}
     confidence = recommendation.get("confidenceScore")
     markets_data = prediction.get("markets") or {}
-    winner = markets_data.get("matchWinner") or {}
+    # Le schéma public actuel emploie `markets.1X2`; garder les anciens noms
+    # pour ne pas casser une réponse provenant d'un déploiement précédent.
+    winner = markets_data.get("1X2") or markets_data.get("matchWinner") or {}
     for selection in ("home", "draw", "away"):
         _add_market(markets, "FIFA Guru", "1X2", selection, winner.get(selection), confidence=confidence)
     for selection, probability in (markets_data.get("doubleChance") or {}).items():
@@ -165,11 +167,14 @@ def _consume_guru(data, markets):
     btts = markets_data.get("bothTeamsToScore") or {}
     for selection in ("yes", "no"):
         _add_market(markets, "FIFA Guru", "BTTS", selection, btts.get(selection), confidence=confidence)
-    for group in ("totals",):
-        for item in markets_data.get(group) or []:
-            if isinstance(item, dict):
-                for selection in ("over", "under"):
-                    _add_market(markets, "FIFA Guru", group, selection, item.get(selection), item.get("line"), confidence)
+    totals = markets_data.get("overUnder") or markets_data.get("totals") or []
+    if isinstance(totals, dict):
+        totals = [totals]
+    for item in totals:
+        if isinstance(item, dict):
+            for selection in ("over", "under"):
+                _add_market(markets, "FIFA Guru", "Total de buts", selection,
+                            item.get(selection), item.get("line"), confidence)
     parity = markets_data.get("parity") or prediction.get("parity") or {}
     for selection in ("even", "odd"):
         _add_market(markets, "FIFA Guru", "Pair / impair", selection,
@@ -189,11 +194,25 @@ def _consume_guru(data, markets):
                 _add_market(markets, "FIFA Guru", "Handicap", selection,
                             item.get(selection), item.get("line"), confidence)
     expected = prediction.get("expectedGoals") or {}
+    factors = recommendation.get("factors") or {}
+    try:
+        sample_count = int(factors.get("homeSample") or 0) + int(factors.get("awaySample") or 0)
+    except (TypeError, ValueError):
+        sample_count = 0
+    head_to_head = prediction.get("headToHead")
+    confidence_label = recommendation.get("confidence")
+    quality_parts = []
+    if confidence_label:
+        quality_parts.append(f"Confiance {confidence_label}")
+    if factors.get("leagueKnown") is not None:
+        quality_parts.append("Ligue reconnue" if factors["leagueKnown"] else "Modèle global")
+    if isinstance(head_to_head, dict) and head_to_head.get("lastMatches"):
+        quality_parts.append(f"{len(head_to_head['lastMatches'])} confrontations récentes")
     return {
         "expected": expected,
-        "level": model.get("level") or prediction.get("league"),
-        "samples": model.get("matches") or (prediction.get("teams", {}).get("home", {}).get("samples")),
-        "quality": recommendation.get("confidence"),
+        "level": model.get("level") or prediction.get("league") or "AI FIFA Guru · modèle public",
+        "samples": model.get("matches") or sample_count or (prediction.get("teams", {}).get("home", {}).get("samples")),
+        "quality": " · ".join(quality_parts) or None,
         "explanation": prediction.get("explanation") or "",
     }
 
@@ -295,7 +314,9 @@ def analyze_match(match):
     )
     jobs["FIFA Guru"] = lambda: _post_json(
         GURU_URL,
-        {"league": teams["league"], "home": teams["home"], "away": teams["away"]},
+        {"Value": [{"O1": teams["home"], "O2": teams["away"],
+                    "L": teams["league"], "E": match.get("E") or []}],
+         "explain": False},
     )
     jobs["ParityAI"] = lambda: _post_json(
         PARITY_URL,
