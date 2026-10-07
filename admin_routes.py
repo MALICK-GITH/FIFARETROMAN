@@ -11,7 +11,7 @@ import os
 from functools import wraps
 
 from models import (
-    db, User, Prediction, SystemLog,
+    db, User, Prediction, SystemLog, Notification,
     UserPredictionAccess, FreePredictionAccess, PredictionCreditBalance,
     PredictionCreditTransaction, Notification, PersistentSession, BackupLog,
     PredictionSchedule, Alert, CollectedMatch, MatchCollectionLog
@@ -245,6 +245,14 @@ def admin_add_prediction_credits(user_id):
         user_id=user.id, amount=amount,
         reason='admin_custom_grant' if custom_offer else 'admin_grant',
         admin_id=session.get('user_id')))
+    admin_id = session.get('user_id')
+    db.session.add(Notification(
+        user_id=user.id, is_global=False,
+        title='Crédits de prédiction ajoutés',
+        message=f'{amount} prédiction(s) ajoutée(s) à votre compte. Nouveau solde : {balance_after}.',
+        notification_type='credits', priority='normal', display_duration=7000,
+        is_read=False, created_by=admin_id,
+    ))
     db.session.commit()
     log_action('admin_action', f"{amount} prédictions {('personnalisées ' if custom_offer else '')}ajoutées au compte {user.username}",
                user_id=user.id, admin_id=session.get('user_id'), severity='info',

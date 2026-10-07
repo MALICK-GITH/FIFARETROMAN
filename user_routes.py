@@ -199,15 +199,122 @@ def user_notifications():
             'title': n.title,
             'message': n.message,
             'type': n.notification_type,
-            'url': ('/admin/notifications' if user.is_admin else
-                    '/coupon#coupon-history' if 'coupon' in (n.notification_type or '').lower() else
-                    '/suivi' if 'match' in (n.notification_type or '').lower() or 'result' in (n.notification_type or '').lower() else
-                    '/profile'),
+            'url': _notification_url(n, user),
             'priority': n.priority,
             'display_duration': n.display_duration,
             'created_at': n.created_at.isoformat()
         } for n in notifications]
     })
+
+
+def _notification_url(notification, user):
+    kind = (notification.notification_type or '').lower()
+    if 'coupon' in kind or 'result' in kind:
+        return '/coupon#coupon-history'
+    if 'match' in kind or 'prediction' in kind:
+        return '/suivi'
+    if 'credit' in kind or 'account' in kind:
+        return '/profile'
+    return '/admin/notifications' if user.is_admin else '/profile'
+
+
+def _notification_category_query(query, category):
+    category = (category or 'all').lower()
+    if category == 'coupon':
+        return query.filter(Notification.notification_type.ilike('%coupon%'))
+    if category == 'match':
+        return query.filter(or_(Notification.notification_type.ilike('%match%'),
+                                Notification.notification_type.ilike('%prediction%'),
+                                Notification.notification_type.ilike('%result%')))
+    if category == 'account':
+        return query.filter(or_(Notification.notification_type.ilike('%credit%'),
+                                Notification.notification_type.ilike('%account%')))
+    if category == 'admin':
+        return query.filter(Notification.is_global == True)
+    return query
+
+
+@user_bp.route('/notifications/feed')
+def user_notifications_feed():
+    user_id = session.get('user_id')
+    if not user_id:
+        return jsonify({'error': 'Non authentifié'}), 401
+    user = User.query.get(user_id)
+    if not user:
+        return jsonify({'error': 'Compte introuvable'}), 401
+    try:
+        page = max(1, int(request.args.get('page', '1')))
+        per_page = max(1, min(50, int(request.args.get('per_page', '20'))))
+    except (TypeError, ValueError):
+        return jsonify({'error': 'Pagination invalide'}), 400
+    category, state = request.args.get('category', 'all'), request.args.get('state', 'all')
+    visible = Notification.query.filter(or_(Notification.user_id == user_id,
+                                             Notification.is_global == True)).filter(
+        or_(Notification.expires_at.is_(None), Notification.expires_at > datetime.utcnow()))
+    query = _notification_category_query(visible, category)
+    global_read = db.session.query(NotificationRead.id).filter(
+        NotificationRead.notification_id == Notification.id,
+        NotificationRead.user_id == user_id).exists()
+    unread_clause = or_((Notification.user_id == user_id) & (Notification.is_read == False),
+                        (Notification.is_global == True) & (~global_read))
+    if state == 'unread':
+        query = query.filter(unread_clause)
+    elif state == 'read':
+        query = query.filter(or_((Notification.user_id == user_id) & (Notification.is_read == True),
+                                 (Notification.is_global == True) & global_read))
+    total = query.count()
+    pages = max(1, (total + per_page - 1) // per_page)
+    page = min(page, pages)
+    rows = query.order_by(Notification.created_at.desc(), Notification.id.desc()).offset(
+        (page - 1) * per_page).limit(per_page).all()
+    global_ids = {row.id for row in rows if row.is_global}
+    read_global_ids = {row[0] for row in db.session.query(NotificationRead.notification_id).filter(
+        NotificationRead.user_id == user_id,
+        NotificationRead.notification_id.in_(global_ids or {-1})).all()}
+    def category_name(notification):
+        kind = (notification.notification_type or '').lower()
+        if 'coupon' in kind or 'result' in kind: return 'coupon'
+        if 'match' in kind or 'prediction' in kind: return 'match'
+        if 'credit' in kind or 'account' in kind: return 'account'
+        return 'admin' if notification.is_global else 'info'
+    unread_count = visible.filter(unread_clause).count()
+    return jsonify(success=True, unread_count=unread_count,
+                   pagination={'page': page, 'pages': pages, 'total': total},
+                   notifications=[{'id': n.id, 'title': n.title, 'message': n.message,
+                       'type': n.notification_type, 'category': category_name(n),
+                       'priority': n.priority,
+                       'is_read': n.is_read if not n.is_global else n.id in read_global_ids,
+                       'created_at': n.created_at.isoformat(), 'url': _notification_url(n, user)}
+                       for n in rows])
+
+
+@user_bp.route('/notifications/read-all', methods=['POST'])
+def user_notifications_read_all():
+    user_id = session.get('user_id')
+    if not user_id:
+        return jsonify({'error': 'Non authentifié'}), 401
+    now = datetime.utcnow()
+    unread_global_query = Notification.query.filter(
+        Notification.is_global == True,
+        or_(Notification.expires_at.is_(None), Notification.expires_at > now),
+        ~db.session.query(NotificationRead.id).filter(
+            NotificationRead.notification_id == Notification.id,
+            NotificationRead.user_id == user_id).exists())
+    for item in unread_global_query.all():
+        db.session.add(NotificationRead(notification_id=item.id, user_id=user_id, read_at=now))
+    Notification.query.filter(Notification.user_id == user_id, Notification.is_read == False,
+        or_(Notification.expires_at.is_(None), Notification.expires_at > now)).update(
+            {'is_read': True, 'read_at': now}, synchronize_session=False)
+    db.session.commit()
+    return jsonify(success=True)
+
+
+@user_bp.route('/notifications/center')
+def user_notification_center():
+    if not session.get('user_id') or not User.query.get(session.get('user_id')):
+        return redirect(url_for('user.user_login'))
+    from notification_center_template import NOTIFICATION_CENTER_TEMPLATE
+    return render_template_string(NOTIFICATION_CENTER_TEMPLATE)
 
 
 @user_bp.route('/notification/<int:notification_id>/read', methods=['POST'])

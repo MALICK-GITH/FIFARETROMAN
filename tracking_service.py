@@ -7,7 +7,7 @@ import secrets
 from sqlalchemy import or_
 
 from models import (db, MatchArchive, TrackingCoupon, TrackingMatchObservation,
-                    TrackingMatchResult, TrackedPrediction, TrackingSyncState)
+                    TrackingMatchResult, TrackedPrediction, TrackingSyncState, Notification)
 
 
 def _utcnow():
@@ -180,6 +180,7 @@ def _settle_saved_rows():
             pick.settled_at = now
             settled += 1
     for coupon in TrackingCoupon.query.all():
+        previous_status = coupon.status
         statuses = [pick.status for pick in coupon.picks.all()]
         if statuses and all(status == "won" for status in statuses):
             coupon.status = "won"
@@ -193,6 +194,21 @@ def _settle_saved_rows():
             coupon.status = "unknown"
         else:
             coupon.status = "pending"
+        if (coupon.user_id and coupon.status in ("won", "lost", "void")
+                and previous_status not in ("won", "lost", "void")):
+            status_labels = {"won": "gagné", "lost": "perdu", "void": "remboursé / nul"}
+            title = f"Coupon {coupon.code} : {status_labels[coupon.status]}"
+            message = (f"Votre coupon {coupon.code} est {status_labels[coupon.status]}. "
+                       f"Bilan : {statuses.count('won')} gagné(s), {statuses.count('lost')} perdu(s), "
+                       f"{statuses.count('void')} nul(s). Consultez le détail de chaque match dans l’historique.")
+            duplicate = Notification.query.filter_by(
+                user_id=coupon.user_id, title=title, notification_type="coupon_result").first()
+            if not duplicate:
+                db.session.add(Notification(
+                    user_id=coupon.user_id, is_global=False, title=title, message=message,
+                    notification_type="coupon_result", priority="normal", display_duration=8000,
+                    is_read=False, created_by=coupon.user_id,
+                ))
     return settled
 
 
