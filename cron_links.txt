@@ -1,0 +1,4 @@
+https://fifaretroman.onrender.com/cron/sync-matches?secret=MOON1234
+https://fifaretroman.onrender.com/cron/update-results?secret=MOON1234
+https://fifaretroman.onrender.com/cron/settle-pending?secret=MOON1234
+https://fifaretroman.onrender.com/cron/cleanup?secret=MOON1234

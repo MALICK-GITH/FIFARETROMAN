@@ -74,10 +74,23 @@ def register_cron_routes(app):
         
         try:
             # Récupérer les matchs depuis l'API
-            MATCH_API_URL = os.getenv("MATCH_API_URL", "https://api.example.com/matches")
+            MATCH_API_URL = os.getenv(
+                "MATCH_API_URL",
+                "https://starz-relay-dash.lovable.app/api/888/live?sports=85&count=40&lng=fr&country=96"
+            ).strip()
+            
+            MATCH_API_HEADERS = {
+                "User-Agent": (
+                    "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
+                    "(KHTML, like Gecko) Chrome/139.0.0.0 Mobile Safari/537.36"
+                ),
+                "Accept": "application/json, text/plain, */*",
+                "Accept-Language": "fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7",
+                "Cache-Control": "public, max-age=5",
+            }
             
             try:
-                response = requests.get(MATCH_API_URL, timeout=30)
+                response = requests.get(MATCH_API_URL, headers=MATCH_API_HEADERS, timeout=30)
                 if response.status_code == 200:
                     matches = response.json()
                 else:
@@ -131,10 +144,23 @@ def register_cron_routes(app):
             return jsonify({"error": "Unauthorized"}), 401
         
         try:
-            MATCH_API_URL = os.getenv("MATCH_API_URL", "https://api.example.com/matches")
+            MATCH_API_URL = os.getenv(
+                "MATCH_API_URL",
+                "https://starz-relay-dash.lovable.app/api/888/live?sports=85&count=40&lng=fr&country=96"
+            ).strip()
+            
+            MATCH_API_HEADERS = {
+                "User-Agent": (
+                    "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
+                    "(KHTML, like Gecko) Chrome/139.0.0.0 Mobile Safari/537.36"
+                ),
+                "Accept": "application/json, text/plain, */*",
+                "Accept-Language": "fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7",
+                "Cache-Control": "public, max-age=5",
+            }
             
             try:
-                response = requests.get(MATCH_API_URL, timeout=30)
+                response = requests.get(MATCH_API_URL, headers=MATCH_API_HEADERS, timeout=30)
                 if response.status_code == 200:
                     matches = response.json()
                 else:
