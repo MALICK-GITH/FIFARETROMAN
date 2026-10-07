@@ -1,0 +1,350 @@
+"""
+🕐 CRON JOB ENDPOINTS - Suivi automatique des matchs
+===================================================
+
+Endpoints HTTP sécurisés pour les tâches planifiées (cron jobs).
+Permet le suivi des matchs et la mise à jour des résultats en arrière-plan,
+même quand aucun utilisateur n'est connecté.
+
+Services de cron compatibles :
+- cron-job.org (gratuit)
+- EasyCron
+- SetCronJob
+- Cron de votre serveur (Linux crontab)
+"""
+
+import os
+import requests
+from datetime import datetime
+from flask import request, jsonify
+
+from models import db, TrackingMatchResult, TrackedPrediction, TrackingCoupon
+from tracking_service import sync_tracking, refresh_saved_results
+from match_prediction_consensus import analyze_match
+
+
+# Clé secrète pour sécuriser les endpoints cron
+CRON_SECRET_KEY = os.getenv("TRACKING_CRON_SECRET", os.getenv("CRON_SECRET_KEY", "your-secret-cron-key-change-this"))
+
+
+def verify_cron_secret():
+    """Vérifie que la requête vient d'un cron autorisé"""
+    secret = request.headers.get("X-Cron-Secret") or request.args.get("secret")
+    return secret == CRON_SECRET_KEY
+
+
+def register_cron_routes(app):
+    """Enregistre tous les endpoints cron"""
+
+    @app.route("/cron/health", methods=["GET"])
+    def cron_health():
+        """
+        Endpoint de santé pour vérifier que le cron fonctionne.
+        À appeler toutes les 5-10 minutes.
+        
+        Exemple: https://votre-site.com/cron/health?secret=VOTRE_SECRET
+        """
+        if not verify_cron_secret():
+            return jsonify({"error": "Unauthorized"}), 401
+        
+        return jsonify({
+            "status": "ok",
+            "timestamp": datetime.utcnow().isoformat(),
+            "message": "Cron endpoint is working"
+        })
+
+
+    @app.route("/cron/sync-matches", methods=["POST", "GET"])
+    def cron_sync_matches():
+        """
+        Synchronise les matchs en cours et génère des prédictions automatiques.
+        
+        À appeler toutes les 5-10 minutes pendant les heures de matchs.
+        
+        Exemple: https://votre-site.com/cron/sync-matches?secret=VOTRE_SECRET
+        
+        Ce cron:
+        - Récupère les matchs en cours depuis l'API
+        - Enregistre les observations de scores
+        - Génère des prédictions automatiques pour les matchs à venir
+        - Met à jour le curseur de synchronisation
+        """
+        if not verify_cron_secret():
+            return jsonify({"error": "Unauthorized"}), 401
+        
+        try:
+            # Récupérer les matchs depuis l'API
+            MATCH_API_URL = os.getenv("MATCH_API_URL", "https://api.example.com/matches")
+            
+            try:
+                response = requests.get(MATCH_API_URL, timeout=30)
+                if response.status_code == 200:
+                    matches = response.json()
+                else:
+                    matches = []
+            except Exception as e:
+                return jsonify({
+                    "success": False,
+                    "error": f"Failed to fetch matches: {str(e)}"
+                }), 500
+            
+            # Synchroniser avec le système de tracking
+            with app.app_context():
+                result = sync_tracking(
+                    matches=matches,
+                    analyzer=analyze_match,
+                    analyze_limit=3,  # Analyser 3 matchs par exécution
+                    stale=False
+                )
+                
+                return jsonify({
+                    "success": True,
+                    "timestamp": datetime.utcnow().isoformat(),
+                    "matches_processed": len(matches),
+                    "predictions_saved": result.get("saved", 0),
+                    "cursor_updated": True
+                })
+                
+        except Exception as e:
+            return jsonify({
+                "success": False,
+                "error": str(e),
+                "timestamp": datetime.utcnow().isoformat()
+            }), 500
+
+
+    @app.route("/cron/update-results", methods=["POST", "GET"])
+    def cron_update_results():
+        """
+        Met à jour les résultats des matchs terminés.
+        
+        À appeler toutes les 2-5 minutes pendant les heures de matchs.
+        
+        Exemple: https://votre-site.com/cron/update-results?secret=VOTRE_SECRET
+        
+        Ce cron:
+        - Récupère les scores finaux des matchs
+        - Met à jour les prédictions avec les résultats (won/lost/void)
+        - Met à jour le statut des coupons
+        """
+        if not verify_cron_secret():
+            return jsonify({"error": "Unauthorized"}), 401
+        
+        try:
+            MATCH_API_URL = os.getenv("MATCH_API_URL", "https://api.example.com/matches")
+            
+            try:
+                response = requests.get(MATCH_API_URL, timeout=30)
+                if response.status_code == 200:
+                    matches = response.json()
+                else:
+                    matches = []
+            except Exception as e:
+                return jsonify({
+                    "success": False,
+                    "error": f"Failed to fetch matches: {str(e)}"
+                }), 500
+            
+            with app.app_context():
+                # Rafraîchir les résultats sauvegardés
+                result = refresh_saved_results(matches)
+                
+                return jsonify({
+                    "success": True,
+                    "timestamp": datetime.utcnow().isoformat(),
+                    "matches_updated": len(matches),
+                    "predictions_settled": result.get("settled", 0),
+                    "coupons_updated": result.get("reconciled", 0)
+                })
+                
+        except Exception as e:
+            return jsonify({
+                "success": False,
+                "error": str(e),
+                "timestamp": datetime.utcnow().isoformat()
+            }), 500
+
+
+    @app.route("/cron/settle-pending", methods=["POST", "GET"])
+    def cron_settle_pending():
+        """
+        Finalise les prédictions en attente (pour les matchs terminés).
+        
+        À appeler toutes les 10-15 minutes.
+        
+        Exemple: https://votre-site.com/cron/settle-pending?secret=VOTRE_SECRET
+        
+        Ce cron:
+        - Vérifie les prédictions en statut "pending"
+        - Marque comme "unknown" si le score n'est pas disponible après 30 min
+        - Met à jour les coupons en conséquence
+        """
+        if not verify_cron_secret():
+            return jsonify({"error": "Unauthorized"}), 401
+        
+        try:
+            with app.app_context():
+                from tracking_service import _settle_saved_rows
+                
+                settled = _settle_saved_rows()
+                db.session.commit()
+                
+                return jsonify({
+                    "success": True,
+                    "timestamp": datetime.utcnow().isoformat(),
+                    "predictions_settled": settled
+                })
+                
+        except Exception as e:
+            return jsonify({
+                "success": False,
+                "error": str(e),
+                "timestamp": datetime.utcnow().isoformat()
+            }), 500
+
+
+    @app.route("/cron/collect-matches", methods=["POST", "GET"])
+    def cron_collect_matches():
+        """
+        Collecte automatiquement les matchs depuis l'API.
+        
+        À appeler toutes les 15-30 minutes.
+        
+        Exemple: https://votre-site.com/cron/collect-matches?secret=VOTRE_SECRET
+        
+        Ce cron:
+        - Récupère les matchs depuis l'API externe
+        - Les enregistre dans la base de données
+        - Met à jour les logs de collecte
+        """
+        if not verify_cron_secret():
+            return jsonify({"error": "Unauthorized"}), 401
+        
+        try:
+            from match_collector import MatchCollector
+            
+            with app.app_context():
+                collector = MatchCollector(source_type="api")
+                result = collector.collect_matches()
+                
+                return jsonify({
+                    "success": True,
+                    "timestamp": datetime.utcnow().isoformat(),
+                    "matches_collected": result.get("matches_count", 0),
+                    "new_matches": result.get("new_matches", 0),
+                    "updated_matches": result.get("updated_matches", 0)
+                })
+                
+        except Exception as e:
+            return jsonify({
+                "success": False,
+                "error": str(e),
+                "timestamp": datetime.utcnow().isoformat()
+            }), 500
+
+
+    @app.route("/cron/cleanup", methods=["POST", "GET"])
+    def cron_cleanup():
+        """
+        Nettoyage des données anciennes.
+        
+        À appeler une fois par jour (ex: à 3h du matin).
+        
+        Exemple: https://votre-site.com/cron/cleanup?secret=VOTRE_SECRET
+        
+        Ce cron:
+        - Supprime les matchs archivés vieux de plus de 30 jours
+        - Nettoie les prédictions en erreur
+        - Libère de l'espace dans la base de données
+        """
+        if not verify_cron_secret():
+            return jsonify({"error": "Unauthorized"}), 401
+        
+        try:
+            from datetime import timedelta
+            
+            with app.app_context():
+                cutoff_date = datetime.utcnow() - timedelta(days=30)
+                
+                # Supprimer les résultats de matchs vieux de plus de 30 jours
+                deleted_results = TrackingMatchResult.query.filter(
+                    TrackingMatchResult.last_seen_at < cutoff_date
+                ).delete()
+                
+                # Supprimer les prédictions en statut "unknown" vieux de plus de 7 jours
+                cutoff_unknown = datetime.utcnow() - timedelta(days=7)
+                deleted_unknown = TrackedPrediction.query.filter(
+                    TrackedPrediction.status == "unknown",
+                    TrackedPrediction.settled_at < cutoff_unknown
+                ).delete()
+                
+                db.session.commit()
+                
+                return jsonify({
+                    "success": True,
+                    "timestamp": datetime.utcnow().isoformat(),
+                    "deleted_results": deleted_results,
+                    "deleted_unknown_predictions": deleted_unknown
+                })
+                
+        except Exception as e:
+            return jsonify({
+                "success": False,
+                "error": str(e),
+                "timestamp": datetime.utcnow().isoformat()
+            }), 500
+
+
+    @app.route("/cron/stats", methods=["GET"])
+    def cron_stats():
+        """
+        Retourne des statistiques sur le système de tracking.
+        
+        À appeler une fois par heure pour monitoring.
+        
+        Exemple: https://votre-site.com/cron/stats?secret=VOTRE_SECRET
+        """
+        if not verify_cron_secret():
+            return jsonify({"error": "Unauthorized"}), 401
+        
+        try:
+            with app.app_context():
+                pending = TrackedPrediction.query.filter_by(status="pending").count()
+                won = TrackedPrediction.query.filter_by(status="won").count()
+                lost = TrackedPrediction.query.filter_by(status="lost").count()
+                unknown = TrackedPrediction.query.filter_by(status="unknown").count()
+                
+                active_coupons = TrackingCoupon.query.filter_by(status="pending").count()
+                
+                return jsonify({
+                    "success": True,
+                    "timestamp": datetime.utcnow().isoformat(),
+                    "predictions": {
+                        "pending": pending,
+                        "won": won,
+                        "lost": lost,
+                        "unknown": unknown,
+                        "total": pending + won + lost + unknown
+                    },
+                    "coupons": {
+                        "active": active_coupons
+                    }
+                })
+                
+        except Exception as e:
+            return jsonify({
+                "success": False,
+                "error": str(e),
+                "timestamp": datetime.utcnow().isoformat()
+            }), 500
+
+
+    print("✅ Cron routes registered:")
+    print("  - /cron/health (vérification santé)")
+    print("  - /cron/sync-matches (synchronisation matchs)")
+    print("  - /cron/update-results (mise à jour résultats)")
+    print("  - /cron/settle-pending (finalisation prédictions)")
+    print("  - /cron/collect-matches (collecte matchs)")
+    print("  - /cron/cleanup (nettoyage)")
+    print("  - /cron/stats (statistiques)")
+    print(f"\n⚠️  IMPORTANT: Définissez CRON_SECRET_KEY dans .env")

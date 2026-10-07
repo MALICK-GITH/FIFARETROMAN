@@ -65,6 +65,8 @@ app = Flask(__name__)
 _TRACKING_SYNC_LOCK = threading.Lock()
 from admin_ui import install_admin_ui
 install_admin_ui(app)
+from cron_routes import register_cron_routes
+register_cron_routes(app)
 app.config["SQLALCHEMY_DATABASE_URI"] = os.getenv("DATABASE_URL", "sqlite:///oracxpred.db")
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
 

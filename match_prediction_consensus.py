@@ -194,9 +194,11 @@ def _consume_guru(data, markets):
                 _add_market(markets, "FIFA Guru", "Handicap", selection,
                             item.get(selection), item.get("line"), confidence)
     expected = prediction.get("expectedGoals") or {}
-    factors = recommendation.get("factors") or {}
+    factors = (recommendation.get("confidenceFactors") or recommendation.get("factors") or {})
+    team_samples = factors.get("teamSamples") or {}
     try:
-        sample_count = int(factors.get("homeSample") or 0) + int(factors.get("awaySample") or 0)
+        sample_count = int(team_samples.get("home", factors.get("homeSample", 0)) or 0) + int(
+            team_samples.get("away", factors.get("awaySample", 0)) or 0)
     except (TypeError, ValueError):
         sample_count = 0
     head_to_head = prediction.get("headToHead")
@@ -206,14 +208,42 @@ def _consume_guru(data, markets):
         quality_parts.append(f"Confiance {confidence_label}")
     if factors.get("leagueKnown") is not None:
         quality_parts.append("Ligue reconnue" if factors["leagueKnown"] else "Modèle global")
-    if isinstance(head_to_head, dict) and head_to_head.get("lastMatches"):
-        quality_parts.append(f"{len(head_to_head['lastMatches'])} confrontations récentes")
+    if isinstance(head_to_head, dict):
+        h2h_count = head_to_head.get("matches") or factors.get("h2hMatches")
+        if h2h_count:
+            quality_parts.append(f"{h2h_count} confrontations")
+    value_bets = []
+    value_market_labels = {
+        1: "1X2 · domicile", 2: "1X2 · nul", 3: "1X2 · extérieur",
+        4: "Double chance · 1X", 5: "Double chance · 12", 6: "Double chance · X2",
+        7: "Handicap · domicile", 8: "Handicap · extérieur",
+        9: "Total · plus", 10: "Total · moins",
+        11: "Total domicile · plus", 12: "Total domicile · moins",
+        13: "Total extérieur · plus", 14: "Total extérieur · moins",
+    }
+    for item in prediction.get("valueBets") or []:
+        if not isinstance(item, dict):
+            continue
+        try:
+            market_type = int(item.get("marketType"))
+            edge = float(item.get("edge"))
+            model_probability = float(item.get("modelProbability"))
+            offered_odds = float(item.get("offeredOdds"))
+            fair_odds = float(item.get("fairOdds"))
+        except (TypeError, ValueError):
+            continue
+        if market_type not in value_market_labels or offered_odds <= 1 or not 0 <= model_probability <= 1:
+            continue
+        value_bets.append({"market": value_market_labels[market_type], "market_type": market_type,
+                           "offered_odds": offered_odds, "probability": model_probability,
+                           "fair_odds": fair_odds, "edge": edge, "line": item.get("line")})
     return {
         "expected": expected,
         "level": model.get("level") or prediction.get("league") or "AI FIFA Guru · modèle public",
         "samples": model.get("matches") or sample_count or (prediction.get("teams", {}).get("home", {}).get("samples")),
         "quality": " · ".join(quality_parts) or None,
         "explanation": prediction.get("explanation") or "",
+        "value_bets": value_bets,
     }
 
 
@@ -312,11 +342,10 @@ def analyze_match(match):
         {"league": teams["league"], "home": teams["home"], "away": teams["away"],
          "lines": [1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9.5]},
     )
+    guru_event = {key: match[key] for key in ("I", "S", "O1", "O2", "L", "E", "AE")
+                  if key in match}
     jobs["FIFA Guru"] = lambda: _post_json(
-        GURU_URL,
-        {"Value": [{"O1": teams["home"], "O2": teams["away"],
-                    "L": teams["league"], "E": match.get("E") or []}],
-         "explain": False},
+        GURU_URL, {"Id": 0, "Success": True, "Value": [guru_event], "explain": False},
     )
     jobs["ParityAI"] = lambda: _post_json(
         PARITY_URL,
@@ -341,7 +370,7 @@ def analyze_match(match):
         view = {"name": name, "ok": item["ok"], "reason": item.get("reason", "")}
         if item["ok"]:
             data = item["data"]
-            if data.get("success") is False or data.get("ok") is False:
+            if data.get("success") is False or data.get("Success") is False or data.get("ok") is False:
                 error = data.get("error") or data.get("message") or "Prédiction indisponible"
                 view.update(ok=False, reason=str(error)[:180])
             else:
