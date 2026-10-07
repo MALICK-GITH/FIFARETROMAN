@@ -208,10 +208,22 @@ def _consume_guru(data, markets):
         quality_parts.append(f"Confiance {confidence_label}")
     if factors.get("leagueKnown") is not None:
         quality_parts.append("Ligue reconnue" if factors["leagueKnown"] else "Modèle global")
+    h2h_summary = None
     if isinstance(head_to_head, dict):
         h2h_count = head_to_head.get("matches") or factors.get("h2hMatches")
         if h2h_count:
             quality_parts.append(f"{h2h_count} confrontations")
+        try:
+            h2h_summary = {
+                "matches": int(h2h_count or 0),
+                "home_wins": int(head_to_head.get("winsHome", head_to_head.get("homeWins", 0)) or 0),
+                "draws": int(head_to_head.get("draws", 0) or 0),
+                "away_wins": int(head_to_head.get("winsAway", head_to_head.get("awayWins", 0)) or 0),
+                "avg_goals": float(head_to_head.get("avgGoals", 0) or 0),
+                "recent": head_to_head.get("last") or head_to_head.get("lastMatches") or [],
+            }
+        except (TypeError, ValueError):
+            h2h_summary = None
     value_bets = []
     value_market_labels = {
         1: "1X2 · domicile", 2: "1X2 · nul", 3: "1X2 · extérieur",
@@ -244,6 +256,9 @@ def _consume_guru(data, markets):
         "quality": " · ".join(quality_parts) or None,
         "explanation": prediction.get("explanation") or "",
         "value_bets": value_bets,
+        "head_to_head": h2h_summary,
+        "confidence_score": recommendation.get("confidenceScore"),
+        "confidence_factors": factors,
     }
 
 

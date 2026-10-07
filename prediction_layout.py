@@ -168,11 +168,44 @@ def render_match_section(analysis, home, away):
                 f"<div class='pl-model-pick'><span>{safe(family_title(pick))}</span>"
                 f"<b>{safe(selection(pick.get('selection')))} · {pct(pick):.0f}%</b></div>"
             )
+        guru_details = []
+        if provider.get("name") == "FIFA Guru" and ok:
+            for item in (provider.get("value_bets") or [])[:4]:
+                try:
+                    line = f" · ligne {float(item['line']):g}" if item.get("line") is not None else ""
+                    guru_details.append(
+                        "<div class='pl-model-pick'><span>Value bet · "
+                        + safe(str(item.get("market") or "Marché")) + line + "</span><b>"
+                        + f"{float(item['probability']) * 100:.1f}% · cote "
+                        + f"{float(item['offered_odds']):.2f} · edge {float(item['edge']) * 100:.1f}%"
+                        + "</b></div>"
+                    )
+                except (KeyError, TypeError, ValueError):
+                    continue
+            h2h = provider.get("head_to_head")
+            if isinstance(h2h, dict) and h2h.get("matches"):
+                guru_details.append(
+                    "<small>Confrontations directes · "
+                    + f"{int(h2h.get('matches', 0))} matchs · "
+                    + f"{int(h2h.get('home_wins', 0))} domicile · {int(h2h.get('draws', 0))} nuls · "
+                    + f"{int(h2h.get('away_wins', 0))} extérieur · moyenne {float(h2h.get('avg_goals', 0)):.1f} buts"
+                    + "</small>"
+                )
+            confidence_score = provider.get("confidence_score")
+            try:
+                confidence_text = f"Confiance du modèle · {float(confidence_score) * 100:.0f}%"
+            except (TypeError, ValueError):
+                confidence_text = ""
+            if confidence_text:
+                guru_details.insert(0, "<small>" + confidence_text + "</small>")
+            if not provider.get("value_bets"):
+                guru_details.append("<small>Aucun pari à valeur détecté pour les cotes reçues.</small>")
         return (
             f"<article class='pl-model {'good' if ok else 'bad'}'><header><i></i>"
             f"<b>{safe(provider.get('name', 'Moteur IA'))}</b><span>{'ACTIF' if ok else 'INDISPONIBLE'}</span></header>"
             f"<small class='pl-meta'>{safe(str(details))}</small>"
-            f"<div class='pl-model-picks'>{''.join(picks) or '<small>Aucune sélection reçue</small>'}</div></article>"
+            f"<div class='pl-model-picks'>{''.join(picks) or '<small>Aucune sélection reçue</small>'}"
+            f"{''.join(guru_details)}</div></article>"
         )
 
     consensus_candidates = [p for p in recommendations if p.get("provider_count", 0) >= 2]
