@@ -530,6 +530,23 @@ class TrackingMatchObservation(db.Model):
     observed_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, index=True)
 
 
+class UserMatchFollow(db.Model):
+    """A player's private watchlist entry for a match without a coupon pick."""
+    __tablename__ = "user_match_follows"
+    __table_args__ = (db.UniqueConstraint("user_id", "match_id", name="uq_user_match_follow"),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    match_id = db.Column(db.String(80), nullable=False, index=True)
+    home = db.Column(db.String(200), nullable=False)
+    away = db.Column(db.String(200), nullable=False)
+    league = db.Column(db.String(200), nullable=False, default="Football virtuel")
+    kickoff = db.Column(db.DateTime, nullable=True, index=True)
+    odds_snapshot = db.Column(db.Text, nullable=True)
+    logos_snapshot = db.Column(db.Text, nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, index=True)
+
+
 class TrackingCoupon(db.Model):
     """Coupon history used by the tracking dashboard and share page."""
     __tablename__ = "tracking_coupons"

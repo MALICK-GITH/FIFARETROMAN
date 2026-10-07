@@ -7,7 +7,8 @@ import secrets
 from sqlalchemy import or_
 
 from models import (db, MatchArchive, TrackingCoupon, TrackingMatchObservation,
-                    TrackingMatchResult, TrackedPrediction, TrackingSyncState, Notification)
+                    TrackingMatchResult, TrackedPrediction, TrackingSyncState, Notification,
+                    UserMatchFollow)
 
 
 def _utcnow():
@@ -226,12 +227,19 @@ def _record_match_results(fixtures, observed_at=None, source="888Starz"):
         row.league = str(match.get("LE") or match.get("L") or row.league)
         row.kickoff = _kickoff(match.get("S")) or row.kickoff
         home_score, away_score = _match_score(match)
-        finished = row.finished or _finished_hint(match)
+        finished_hint = _finished_hint(match)
+        has_current_score = home_score is not None and away_score is not None
+        # A terminal flag alone is not enough to settle a coupon: some feed
+        # updates briefly omit the final score while retaining an older live
+        # score. Keep that event pending until a complete score is confirmed.
+        finished = bool(has_current_score and (row.finished or finished_hint))
         snapshot_home = home_score if home_score is not None else row.home_score
         snapshot_away = away_score if away_score is not None else row.away_score
         now_epoch = now.replace(tzinfo=dt.timezone.utc).timestamp()
         if finished:
             state = "Terminé"
+        elif finished_hint and not has_current_score:
+            state = "Final à confirmer"
         elif row.kickoff and row.kickoff.replace(tzinfo=dt.timezone.utc).timestamp() > now_epoch:
             state = "À venir"
         elif home_score is not None and away_score is not None:
@@ -476,3 +484,49 @@ def tracking_data(status="all", league="all", limit=500, user_id=None):
                       "win_rate": counts["won"] / decided if decided else 0,
                       "brier_score": brier_score,
                       "avg_odds": sum(odds) / len(odds) if odds else 0}}
+
+
+def followed_matches_data(user_id):
+    """Return a user's standalone match watchlist with preserved result timelines."""
+    follows = UserMatchFollow.query.filter_by(user_id=user_id).order_by(
+        UserMatchFollow.created_at.desc(), UserMatchFollow.id.desc()).all()
+    if not follows:
+        return []
+    ids = {row.match_id for row in follows}
+    results = {row.match_id: row for row in TrackingMatchResult.query.filter(
+        TrackingMatchResult.match_id.in_(ids)).all()}
+    observations = (TrackingMatchObservation.query.filter(
+        TrackingMatchObservation.match_id.in_(ids)).order_by(
+            TrackingMatchObservation.observed_at.asc(), TrackingMatchObservation.id.asc()).all())
+    timelines = {match_id: [] for match_id in ids}
+    for event in observations:
+        timelines[event.match_id].append({
+            "home_score": event.home_score, "away_score": event.away_score,
+            "state": event.state, "source": event.source,
+            "observed_at": event.observed_at.isoformat(),
+        })
+    now = _utcnow()
+    rows = []
+    for follow in follows:
+        latest = results.get(follow.match_id)
+        if latest and latest.finished and latest.home_score is not None and latest.away_score is not None:
+            status = "finished"
+        elif (latest and latest.home_score is not None and latest.away_score is not None
+              and latest.last_seen_at and (now - latest.last_seen_at).total_seconds() < 15 * 60):
+            status = "live"
+        elif follow.kickoff and follow.kickoff > now:
+            status = "upcoming"
+        else:
+            status = "unknown"
+        rows.append({
+            "match_id": follow.match_id, "home": follow.home, "away": follow.away,
+            "league": follow.league, "kickoff": follow.kickoff.isoformat() if follow.kickoff else None,
+            "created_at": follow.created_at.isoformat() if follow.created_at else None,
+            "odds_snapshot": json.loads(follow.odds_snapshot) if follow.odds_snapshot else [],
+            "logos_snapshot": json.loads(follow.logos_snapshot) if follow.logos_snapshot else {},
+            "status": status,
+            "home_score": latest.home_score if latest else None,
+            "away_score": latest.away_score if latest else None,
+            "timeline": timelines.get(follow.match_id, []),
+        })
+    return rows

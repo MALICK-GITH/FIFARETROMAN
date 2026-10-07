@@ -17,7 +17,8 @@ from dotenv import load_dotenv
 from match_prediction_consensus import analyze_match, render_match_section
 from coupon_template import COUPON_TEMPLATE
 from tracking_service import (market_key_for, refresh_saved_results,
-                              save_coupon as save_tracked_coupon, side_for, sync_tracking, tracking_data)
+                              save_coupon as save_tracked_coupon, side_for, sync_tracking, tracking_data,
+                              followed_matches_data)
 from tracking_template import TRACKING_TEMPLATE
 
 # Configurer l'encodage UTF-8 pour Windows
@@ -47,7 +48,8 @@ from models import (
     UserPredictionAccess, FreePredictionAccess, MatchArchive,
     PredictionCreditBalance, PredictionCreditTransaction, CreditPredictionAccess, PendingCoupon, Notification,
     PersistentSession, BackupLog, PredictionSchedule, CollectedMatch, MatchCollectionLog,
-    TrackingMatchObservation, TrackingMatchResult, TrackingCoupon, TrackedPrediction, TrackingSyncState
+    TrackingMatchObservation, TrackingMatchResult, TrackingCoupon, TrackedPrediction, TrackingSyncState,
+    UserMatchFollow
 )
 from prediction_manager import (
     log_action, log_access, create_prediction, get_prediction_by_match,
@@ -154,13 +156,16 @@ body[data-ui-screen="admin"] input,body[data-ui-screen="admin"] select,body[data
 NOTIFICATION_BELL_WIDGET = r'''<style>
 #orx-notification-widget{position:fixed;z-index:12000;top:78px;right:16px;font-family:inherit;color:#20283a}
 #orx-notification-toggle{position:relative;display:grid;place-items:center;width:46px;height:46px;border:1px solid #e2e6ef;border-radius:50%;background:#fff;color:#5965c7;box-shadow:0 5px 20px #20283a20;cursor:pointer}
+#orx-notification-toggle.has-new{animation:orx-bell-pulse 1.8s ease-in-out infinite}
+@keyframes orx-bell-pulse{0%,100%{box-shadow:0 5px 20px #20283a20}50%{box-shadow:0 0 0 7px #6875dc20,0 5px 24px #5965c755}}
+#orx-notification-live{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 #orx-notification-toggle svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 #orx-notification-count{position:absolute;top:-4px;right:-4px;min-width:19px;height:19px;padding:0 5px;border:2px solid #fff;border-radius:12px;background:#e34f5f;color:#fff;font-size:10px;font-weight:800;line-height:15px;text-align:center}
 #orx-notification-panel{position:absolute;top:54px;right:0;width:min(360px,calc(100vw - 24px));max-height:min(70vh,520px);overflow:auto;border:1px solid #e5e8f1;border-radius:16px;background:#fff;box-shadow:0 16px 50px #18223b35}
 #orx-notification-panel[hidden]{display:none!important}.orx-notification-head{position:sticky;top:0;display:flex;align-items:center;justify-content:space-between;padding:14px 16px;border-bottom:1px solid #edf0f5;background:#fff;font-weight:800}.orx-notification-head small{color:#778197;font-size:11px;font-weight:650}.orx-notification-list{display:grid;padding:6px}.orx-notification-item{display:grid;gap:5px;width:100%;padding:12px;border:0;border-radius:11px;background:#fff;color:#303b52;text-align:left;cursor:pointer}.orx-notification-item:hover{background:#f5f6fc}.orx-notification-item b{font-size:13px}.orx-notification-item span{color:#657086;font-size:12px;line-height:1.45}.orx-notification-item time{color:#8b94a5;font-size:10px}.orx-notification-empty{padding:22px 15px;color:#778197;text-align:center;font-size:13px}.orx-notification-footer{display:block;padding:12px;border-top:1px solid #edf0f5;color:#5965c7;text-align:center;text-decoration:none;font-size:12px;font-weight:850}
 @media(max-width:600px){#orx-notification-widget{top:78px;right:10px}#orx-notification-toggle{width:42px;height:42px}}
-</style><div id="orx-notification-widget"><button id="orx-notification-toggle" type="button" aria-label="Notifications" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg><span id="orx-notification-count" hidden>0</span></button><section id="orx-notification-panel" hidden><header class="orx-notification-head"><span>Notifications</span><small id="orx-notification-summary">Chargement…</small></header><div class="orx-notification-list" id="orx-notification-list"></div><a class="orx-notification-footer" href="/notifications/center">Ouvrir le centre complet →</a></section></div>
-<script>(function(){const button=document.getElementById('orx-notification-toggle'),panel=document.getElementById('orx-notification-panel'),badge=document.getElementById('orx-notification-count'),list=document.getElementById('orx-notification-list'),summary=document.getElementById('orx-notification-summary');if(!button)return;const safe=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));const date=value=>{const d=new Date(value);return Number.isNaN(d.getTime())?'':d.toLocaleString('fr-FR',{dateStyle:'short',timeStyle:'short'})};async function refresh(){try{const response=await fetch('/notifications',{headers:{Accept:'application/json'}});if(!response.ok)throw new Error();const data=await response.json();const count=Number(data.unread_count)||0;badge.textContent=count>99?'99+':String(count);badge.hidden=count===0;summary.textContent=count?count+' non lue'+(count>1?'s':''):'Tout est à jour';list.replaceChildren();const notifications=data.notifications||[];if(!notifications.length){const empty=document.createElement('div');empty.className='orx-notification-empty';empty.textContent='Aucune notification non lue.';list.append(empty)}notifications.forEach(item=>{const entry=document.createElement('button');entry.type='button';entry.className='orx-notification-item';entry.innerHTML='<b>'+safe(item.title)+'</b><span>'+safe(item.message)+'</span><time>'+safe(date(item.created_at))+'</time>';entry.addEventListener('click',async()=>{entry.disabled=true;try{await fetch('/notification/'+encodeURIComponent(item.id)+'/read',{method:'POST',headers:{Accept:'application/json'}})}finally{window.location.href=item.url||'/profile'}});list.append(entry)})}catch(_){summary.textContent='Impossible de charger';if(!list.childElementCount){const empty=document.createElement('div');empty.className='orx-notification-empty';empty.textContent='Notifications momentanément indisponibles.';list.append(empty)}}}button.addEventListener('click',async()=>{const opening=panel.hidden;panel.hidden=!opening;button.setAttribute('aria-expanded',String(opening));if(opening)await refresh()});document.addEventListener('click',event=>{if(!event.target.closest('#orx-notification-widget')){panel.hidden=true;button.setAttribute('aria-expanded','false')}});document.addEventListener('keydown',event=>{if(event.key==='Escape'){panel.hidden=true;button.setAttribute('aria-expanded','false')}});refresh();setInterval(()=>{if(!document.hidden&&!panel.hidden)refresh()},60000)})();</script>'''
+</style><div id="orx-notification-widget"><button id="orx-notification-toggle" type="button" aria-label="Notifications" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg><span id="orx-notification-count" hidden>0</span></button><span id="orx-notification-live" aria-live="polite" aria-atomic="true"></span><section id="orx-notification-panel" hidden><header class="orx-notification-head"><span>Notifications</span><small id="orx-notification-summary">Chargement…</small></header><div class="orx-notification-list" id="orx-notification-list"></div><a class="orx-notification-footer" href="/notifications/center">Ouvrir le centre complet →</a></section></div>
+<script>(function(){const button=document.getElementById('orx-notification-toggle'),panel=document.getElementById('orx-notification-panel'),badge=document.getElementById('orx-notification-count'),list=document.getElementById('orx-notification-list'),summary=document.getElementById('orx-notification-summary'),live=document.getElementById('orx-notification-live');if(!button)return;let knownIds=null;const safe=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));const date=value=>{const d=new Date(value);return Number.isNaN(d.getTime())?'':d.toLocaleString('fr-FR',{dateStyle:'short',timeStyle:'short'})};async function refresh(){try{const response=await fetch('/notifications',{headers:{Accept:'application/json'},cache:'no-store'});if(!response.ok)throw new Error();const data=await response.json(),count=Number(data.unread_count)||0,notifications=data.notifications||[],ids=new Set(notifications.map(item=>String(item.id))),fresh=knownIds===null?[]:notifications.filter(item=>!knownIds.has(String(item.id)));knownIds=ids;badge.textContent=count>99?'99+':String(count);badge.hidden=count===0;button.setAttribute('aria-label',count?'Notifications, '+count+' non lue'+(count>1?'s':''):'Notifications');summary.textContent=count?count+' non lue'+(count>1?'s':''):'Tout est à jour';if(fresh.length){button.classList.add('has-new');live.textContent=fresh.length===1?'Nouvelle notification : '+fresh[0].title:fresh.length+' nouvelles notifications';}list.replaceChildren();if(!notifications.length){const empty=document.createElement('div');empty.className='orx-notification-empty';empty.textContent='Aucune notification non lue.';list.append(empty)}notifications.forEach(item=>{const entry=document.createElement('button');entry.type='button';entry.className='orx-notification-item';entry.innerHTML='<b>'+safe(item.title)+'</b><span>'+safe(item.message)+'</span><time>'+safe(date(item.created_at))+'</time>';entry.addEventListener('click',async()=>{entry.disabled=true;try{await fetch('/notification/'+encodeURIComponent(item.id)+'/read',{method:'POST',headers:{Accept:'application/json'}})}finally{window.location.href=item.url||'/profile'}});list.append(entry)})}catch(_){summary.textContent='Notifications momentanément indisponibles';if(!list.childElementCount){const empty=document.createElement('div');empty.className='orx-notification-empty';empty.textContent='Impossible de charger les notifications.';list.append(empty)}}}button.addEventListener('click',async()=>{const opening=panel.hidden;panel.hidden=!opening;button.setAttribute('aria-expanded',String(opening));if(opening){button.classList.remove('has-new');live.textContent='';await refresh()}});document.addEventListener('click',event=>{if(!event.target.closest('#orx-notification-widget')){panel.hidden=true;button.setAttribute('aria-expanded','false')}});document.addEventListener('keydown',event=>{if(event.key==='Escape'){panel.hidden=true;button.setAttribute('aria-expanded','false')}});refresh();setInterval(()=>{if(!document.hidden)refresh()},15000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()})})();</script>'''
 
 
 @app.after_request
@@ -764,13 +769,63 @@ def tracking_page():
 @require_login
 def api_tracking_data():
     try:
-        return jsonify(success=True, **tracking_data(
+        data = tracking_data(
             status=request.args.get("status", "all"),
             league=request.args.get("league", "all"),
             limit=request.args.get("limit", 500),
-            user_id=session.get("user_id")))
+            user_id=session.get("user_id"))
+        data["followed_matches"] = followed_matches_data(session.get("user_id"))
+        return jsonify(success=True, **data)
     except (TypeError, ValueError):
         return jsonify(success=False, error="Filtres de suivi invalides."), 400
+
+
+@app.route('/api/matches/<int:match_id>/follow', methods=['GET', 'POST', 'DELETE'])
+@require_login
+def api_follow_match(match_id):
+    user_id = session.get("user_id")
+    match_key = str(match_id)
+    follow = UserMatchFollow.query.filter_by(user_id=user_id, match_id=match_key).first()
+    if request.method == 'GET':
+        return jsonify(success=True, followed=follow is not None)
+    if request.method == 'DELETE':
+        if follow:
+            db.session.delete(follow)
+            db.session.commit()
+        return jsonify(success=True, followed=False)
+    if follow:
+        return jsonify(success=True, followed=True, message="Ce match est déjà dans votre suivi.")
+
+    payload = request.get_json(silent=True) or {}
+    home, away = str(payload.get("home") or "").strip(), str(payload.get("away") or "").strip()
+    if not home or not away:
+        return jsonify(success=False, error="Les informations du match sont incomplètes."), 400
+    try:
+        odds = payload.get("odds_snapshot") or []
+        logos = payload.get("logos_snapshot") or {}
+        if not isinstance(odds, list) or not isinstance(logos, dict):
+            raise ValueError
+        kickoff_ts = float(payload.get("kickoff_ts") or 0)
+        kickoff = (datetime.datetime.fromtimestamp(kickoff_ts, datetime.timezone.utc).replace(tzinfo=None)
+                   if kickoff_ts > 0 else None)
+    except (TypeError, ValueError, OverflowError, OSError):
+        return jsonify(success=False, error="Les informations de suivi sont invalides."), 400
+    follow = UserMatchFollow(
+        user_id=user_id, match_id=match_key, home=home[:200], away=away[:200],
+        league=str(payload.get("league") or "Football virtuel")[:200], kickoff=kickoff,
+        odds_snapshot=json.dumps(odds, ensure_ascii=False),
+        logos_snapshot=json.dumps(logos, ensure_ascii=False),
+    )
+    db.session.add(follow)
+    try:
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        follow = UserMatchFollow.query.filter_by(user_id=user_id, match_id=match_key).first()
+        if not follow:
+            app.logger.exception("Impossible d’enregistrer le suivi du match %s", match_key)
+            return jsonify(success=False, error="Impossible d’enregistrer ce match pour le moment."), 409
+    return jsonify(success=True, followed=True, message="Match ajouté à votre suivi.")
 
 
 @app.route('/api/public/hooks/sync-tracking', methods=['POST'])
@@ -2820,6 +2875,18 @@ def match_details(match_id):
             "prediction_analyzed": isinstance(visible_prediction, dict),
         }
         match_image_json = json.dumps(match_image_payload, ensure_ascii=True).replace("<", "\\u003c")
+        match_follow_payload = {
+            "match_id": route_match_id, "home": str(team1), "away": str(team2),
+            "league": str(league), "kickoff_ts": kickoff_ts if kickoff_ts else None,
+            "odds_snapshot": _match_1x2_odds(match),
+            "logos_snapshot": {
+                "home_logo": _same_origin_888starz_logo(logo_assets["team1_logo"]),
+                "away_logo": _same_origin_888starz_logo(logo_assets["team2_logo"]),
+                "league_logo": _same_origin_888starz_logo(logo_assets["league_logo"]),
+            },
+        }
+        match_follow_json = json.dumps(match_follow_payload, ensure_ascii=True).replace("<", "\\u003c")
+        match_follow_script = r'''<script>(function(){const button=document.getElementById('follow-match-button'),state=document.getElementById('follow-match-state');if(!button)return;const data=JSON.parse(document.getElementById('follow-match-data').textContent),endpoint='/api/matches/'+encodeURIComponent(data.match_id)+'/follow';async function sync(){try{const response=await fetch(endpoint,{headers:{Accept:'application/json'}});if(response.status===401){button.textContent='Connectez-vous pour suivre';button.disabled=true;return}const result=await response.json();if(!response.ok)throw new Error(result.error||'Suivi indisponible');button.dataset.followed=String(result.followed);button.textContent=result.followed?'✓ Match suivi':'☆ Suivre ce match';button.classList.toggle('is-following',result.followed)}catch(_){state.textContent='Suivi momentanément indisponible.'}}button.addEventListener('click',async()=>{button.disabled=true;state.textContent='';try{const followed=button.dataset.followed==='true',response=await fetch(endpoint,{method:followed?'DELETE':'POST',headers:{'Content-Type':'application/json','Accept':'application/json'},body:followed?undefined:JSON.stringify(data)}),result=await response.json();if(!response.ok)throw new Error(result.error||'Action impossible');button.dataset.followed=String(result.followed);button.textContent=result.followed?'✓ Match suivi':'☆ Suivre ce match';button.classList.toggle('is-following',result.followed);state.textContent=result.message||'Votre suivi a été actualisé.'}catch(error){state.textContent=error.message||'Impossible de modifier le suivi.'}finally{button.disabled=false}});sync()})();</script>'''
         match_image_script = r'''<script>
           (function(){
             const button=document.getElementById('create-match-image');
@@ -2937,6 +3004,10 @@ def match_details(match_id):
                 .match-image-tools {{ display:flex; gap:8px; flex-wrap:wrap; margin:12px 0; }}
                 .match-image-tools button,.match-image-tools a {{ display:inline-flex; align-items:center; justify-content:center; padding:10px 14px; border:0; border-radius:10px; background:linear-gradient(135deg,#667eea,#764ba2); color:#fff; font-size:13px; font-weight:800; text-decoration:none; cursor:pointer; }}
                 .match-image-tools a {{ background:#eef0ff; color:#515db3; }}
+                .follow-match-actions {{ display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin:12px 0; }}
+                .follow-match-btn {{ min-height:42px; padding:10px 16px; border:1px solid #dfe3ef; border-radius:12px; background:#fff; color:#5362c1; font-weight:800; cursor:pointer; }}
+                .follow-match-btn.is-following {{ background:#eef8f2; border-color:#b9e4c8; color:#237449; }}
+                .follow-match-state {{ color:#738096; font-size:12px; }}
                 .match-image-preview {{ display:block; width:100%; height:auto; margin:10px 0 18px; border:1px solid #e5e7f1; border-radius:14px; box-shadow:0 8px 24px rgba(35,43,75,.1); }}
                 .match-image-preview[hidden] {{ display:none !important; }}
                 .detail-analytics {{ margin:14px 0; border:1px solid #e2e5ef; border-radius:13px; background:#fff; overflow:hidden; }}
@@ -3159,6 +3230,9 @@ def match_details(match_id):
                 <div class="container detail-shell">
                 <a href="/" class="back-btn">&larr; Retour à la liste</a>
                 <a href="/coupon" class="back-btn" style="margin-left:12px">✦ Générer un coupon</a>
+                <div class="follow-match-actions">{('<button type="button" class="follow-match-btn" id="follow-match-button">☆ Suivre ce match</button>' if get_current_user() else '<a class="back-btn" href="/login">Connectez-vous pour suivre ce match</a>')}<span class="follow-match-state" id="follow-match-state" role="status" aria-live="polite"></span></div>
+                <script type="application/json" id="match-follow-data">{match_follow_json}</script>
+                {match_follow_script}
                 {f'<div class="feed-stale-note">Flux {feed_source} utilisé · données du {feed_updated_at.strftime("%d/%m/%Y %H:%M UTC")}{" (cache ancien)" if feed_is_stale else ""}</div>' if feed_source != '888starz' and feed_updated_at else ''}
                 <div class="match-overview">
                     <div class="match-overview-meta"><span class="match-overview-competition">{league_logo_html}{html.escape(str(league))} · {sport_logo_html}{html.escape(str(sport))}</span><strong>{statut_match}</strong></div>
