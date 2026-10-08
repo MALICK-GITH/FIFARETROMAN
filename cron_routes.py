@@ -23,6 +23,19 @@ from tracking_service import sync_tracking, refresh_saved_results
 from match_prediction_consensus import analyze_match
 
 
+def _matches_from_feed(payload):
+    """Validate and unwrap the compact 888Starz/relay response envelope."""
+    if isinstance(payload, list):
+        # Keep compatibility with relays configured to return the Value array directly.
+        return [match for match in payload if isinstance(match, dict)]
+    if not isinstance(payload, dict) or payload.get("Success") is not True:
+        raise ValueError("Le flux 888Starz a renvoyé une réponse invalide.")
+    matches = payload.get("Value")
+    if not isinstance(matches, list):
+        raise ValueError("Le flux 888Starz ne contient pas de liste Value valide.")
+    return [match for match in matches if isinstance(match, dict)]
+
+
 # Clé secrète pour sécuriser les endpoints cron
 CRON_SECRET_KEY = os.getenv("TRACKING_CRON_SECRET", os.getenv("CRON_SECRET_KEY", "your-secret-cron-key-change-this"))
 
@@ -92,9 +105,9 @@ def register_cron_routes(app):
             try:
                 response = requests.get(MATCH_API_URL, headers=MATCH_API_HEADERS, timeout=30)
                 if response.status_code == 200:
-                    matches = response.json()
+                    matches = _matches_from_feed(response.json())
                 else:
-                    matches = []
+                    raise ValueError(f"Le flux 888Starz a répondu HTTP {response.status_code}.")
             except Exception as e:
                 return jsonify({
                     "success": False,
@@ -162,9 +175,9 @@ def register_cron_routes(app):
             try:
                 response = requests.get(MATCH_API_URL, headers=MATCH_API_HEADERS, timeout=30)
                 if response.status_code == 200:
-                    matches = response.json()
+                    matches = _matches_from_feed(response.json())
                 else:
-                    matches = []
+                    raise ValueError(f"Le flux 888Starz a répondu HTTP {response.status_code}.")
             except Exception as e:
                 return jsonify({
                     "success": False,

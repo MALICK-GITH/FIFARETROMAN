@@ -278,9 +278,10 @@ def _record_match_results(fixtures, observed_at=None, source="888Starz"):
 
 
 def _reconcile_archived_results(current_match_ids=()):
-    """Use a locally archived final score when a pending coupon match left the feed."""
+    """Use a locally archived final score when a followed/picked match left the feed."""
     missing_ids = {row[0] for row in db.session.query(TrackedPrediction.match_id)
                    .filter(TrackedPrediction.status.in_(("pending", "unknown"))).distinct().all()}
+    missing_ids.update(row[0] for row in db.session.query(UserMatchFollow.match_id).distinct().all())
     missing_ids.difference_update(str(match_id) for match_id in current_match_ids)
     numeric_ids = {}
     for match_id in missing_ids:
@@ -503,6 +504,10 @@ def tracking_data(status="all", league="all", limit=500, user_id=None):
 
 def followed_matches_data(user_id):
     """Return a user's standalone match watchlist with preserved result timelines."""
+    # A follow may outlive the live-feed entry. Resolve any archived final before
+    # building the response so the page can display the final score immediately.
+    if _reconcile_archived_results():
+        db.session.commit()
     follows = UserMatchFollow.query.filter_by(user_id=user_id).order_by(
         UserMatchFollow.created_at.desc(), UserMatchFollow.id.desc()).all()
     if not follows:
