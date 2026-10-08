@@ -76,6 +76,22 @@ def user_register():
             user.profile_photo_data, user.profile_photo_mimetype = profile_photo_payload
             user.profile_photo = None
         db.session.add(user)
+        db.session.flush()
+        # Avertir chaque administrateur dans le centre de notifications dès
+        # qu'un compte est créé, sans exposer la notification aux autres joueurs.
+        admins = User.query.filter_by(is_admin=True, is_active=True).all()
+        for admin in admins:
+            db.session.add(Notification(
+                user_id=admin.id,
+                is_global=False,
+                title="Nouvelle inscription",
+                message=f"{username} vient de créer un compte. Consultez la gestion des comptes.",
+                notification_type="new_account",
+                priority="normal",
+                display_duration=8000,
+                is_read=False,
+                created_by=user.id,
+            ))
         db.session.commit()
         
         log_action('user_register', f"Inscription: {username}", user_id=user.id, severity='info')
@@ -209,6 +225,8 @@ def user_notifications():
 
 def _notification_url(notification, user):
     kind = (notification.notification_type or '').lower()
+    if kind == 'new_account' and user.is_admin:
+        return '/admin/users'
     if 'coupon' in kind or 'result' in kind:
         return '/coupon#coupon-history'
     if 'match' in kind or 'prediction' in kind:
