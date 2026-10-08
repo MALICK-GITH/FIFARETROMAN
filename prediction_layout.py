@@ -108,6 +108,157 @@ def _strength_radar(analysis, home, away):
     )
 
 
+def _patterno_research(context, home, away):
+    """Render supplementary historical context returned by Patterno."""
+    if not isinstance(context, dict):
+        return ""
+    safe = html.escape
+
+    def number(value, digits=1):
+        try:
+            return f"{float(value):.{digits}f}"
+        except (TypeError, ValueError):
+            return "—"
+
+    def percent(value):
+        return f"{number(value)}%" if value is not None else "—"
+
+    def whole(value):
+        try:
+            return str(int(value))
+        except (TypeError, ValueError):
+            return "0"
+
+    def score_chips(items):
+        if not isinstance(items, list) or not items:
+            return ""
+        return "<div class='pl-patterno-scores'>" + "".join(
+            f"<span>{safe(str(item.get('score') or '—'))} <small>{percent(item.get('pct'))}</small></span>"
+            for item in items[:5] if isinstance(item, dict)
+        ) + "</div>"
+
+    def team_card(team_data, team_name):
+        if not isinstance(team_data, dict):
+            return ""
+        stats = (
+            ("Matchs observés", str(team_data.get("matches", "—"))),
+            ("Buts marqués / match", number(team_data.get("avgFor"))),
+            ("Buts encaissés / match", number(team_data.get("avgAgainst"))),
+            ("Buts totaux / match", number(team_data.get("avgGoals"))),
+            ("Victoires · nuls · défaites", " · ".join(percent(team_data.get(key)) for key in ("win", "drawPct", "loss"))),
+            ("Plus de 2,5 buts", percent(team_data.get("over25"))),
+            ("Plus de 3,5 buts", percent(team_data.get("over35"))),
+            ("Les deux marquent", percent(team_data.get("btts"))),
+            ("Clean sheets", percent(team_data.get("cleanSheet"))),
+            ("Buts marqués domicile / extérieur", f"{number(team_data.get('avgHomeFor'))} / {number(team_data.get('avgAwayFor'))}"),
+            ("Matchs domicile / extérieur", f"{whole(team_data.get('homeMatches'))} / {whole(team_data.get('awayMatches'))}"),
+        )
+        stat_html = "".join(
+            f"<div><span>{safe(label)}</span><b>{safe(value)}</b></div>" for label, value in stats
+        )
+        recent = team_data.get("last") or []
+        recent_html = "".join(
+            f"<li><span>{safe(str(item.get('date') or ''))} · {safe(str(item.get('opp') or 'Adversaire'))}</span>"
+            f"<b>{safe(str(item.get('f', '—')))}–{safe(str(item.get('a', '—')))} · {safe(str(item.get('res') or '—'))}</b></li>"
+            for item in recent[:4] if isinstance(item, dict)
+        )
+        recent_section = ("<small class='pl-patterno-caption'>Derniers matchs de l’équipe</small><ul>"
+                          + recent_html + "</ul>") if recent_html else ""
+        league_rows = "".join(
+            f"<li>{safe(str(item.get('name') or 'Ligue'))} · {whole(item.get('matches'))} matchs</li>"
+            for item in (team_data.get("leagues") or [])[:3] if isinstance(item, dict)
+        )
+        leagues_section = ("<small class='pl-patterno-caption'>Ligues les plus fréquentes</small><ul>"
+                           + league_rows + "</ul>") if league_rows else ""
+        return (
+            f"<article class='pl-patterno-team'><h5>{safe(str(team_name))}</h5>"
+            f"<div class='pl-patterno-statgrid'>{stat_html}</div>"
+            f"{score_chips(team_data.get('topScores'))}"
+            f"{recent_section}"
+            f"{leagues_section}"
+            "</article>"
+        )
+
+    def recent_duels(items):
+        return "".join(
+            f"<li><span>{safe(str(item.get('date') or ''))} · {safe(str(item.get('league') or ''))}</span>"
+            f"<b>{safe(str(item.get('home') or ''))} {safe(str(item.get('h', '—')))}–{safe(str(item.get('g', '—')))} {safe(str(item.get('away') or ''))}</b></li>"
+            for item in (items or [])[:4] if isinstance(item, dict)
+        )
+
+    home_team, away_team = context.get("home_team"), context.get("away_team")
+    team_cards = "".join((team_card(home_team, home), team_card(away_team, away)))
+    h2h = context.get("h2h")
+    h2h_html = ""
+    if isinstance(h2h, dict):
+        h2h_recent = ("<small class='pl-patterno-caption'>Duels récents</small><ul>"
+                      + recent_duels(h2h.get("recent")) + "</ul>") if h2h.get("recent") else ""
+        h2h_html = (
+            "<article class='pl-patterno-h2h'><h5>Confrontations directes</h5>"
+            f"<p><b>{whole(h2h.get('matches'))}</b> matchs · moyenne <b>{number(h2h.get('avgGoals'))}</b> buts"
+            f" · +2,5 <b>{percent(h2h.get('over25'))}</b> · BTTS <b>{percent(h2h.get('btts'))}</b></p>"
+            f"<p>{safe(str(home))} : <b>{whole(h2h.get('aWin'))}</b> victoires · Nuls : <b>{whole(h2h.get('draws'))}</b> · "
+            f"{safe(str(away))} : <b>{whole(h2h.get('bWin'))}</b> victoires</p>"
+            f"{score_chips(h2h.get('topScores'))}"
+            f"{h2h_recent}"
+            "</article>"
+        )
+    league = context.get("league")
+    league_html = ""
+    if isinstance(league, dict):
+        label = "Tendance globale du dataset" if context.get("league_is_global_fallback") else str(league.get("name") or context.get("league_name") or "Ligue")
+        league_stats = (
+            ("Matchs", str(league.get("matches", "—"))),
+            ("Équipes", str(league.get("teams", "—"))),
+            ("Buts / match", number(league.get("avgGoals"))),
+            ("Buts domicile / extérieur", f"{number(league.get('avgHome'))} / {number(league.get('avgAway'))}"),
+            ("Plus de 1,5 buts", percent(league.get("over15"))),
+            ("Plus de 2,5 buts", percent(league.get("over25"))),
+            ("Plus de 3,5 buts", percent(league.get("over35"))),
+            ("Plus de 4,5 buts", percent(league.get("over45"))),
+            ("BTTS", percent(league.get("btts"))),
+            ("1 · N · 2", " · ".join(percent(league.get(key)) for key in ("homeWin", "draw", "awayWin"))),
+        )
+        league_stats_html = "".join(
+            f"<div><span>{safe(key)}</span><b>{safe(value)}</b></div>" for key, value in league_stats
+        )
+        league_html = (
+            f"<article class='pl-patterno-league'><h5>{safe(label)}</h5>"
+            f"<div class='pl-patterno-statgrid'>{league_stats_html}</div>"
+            f"{score_chips(league.get('topScores'))}</article>"
+        )
+    if not team_cards and not h2h_html and not league_html:
+        return "<div class='pl-empty'>Les données historiques Patterno sont momentanément indisponibles pour ces équipes.</div>"
+    meta = context.get("meta") or {}
+    period = ""
+    if meta.get("from") or meta.get("to"):
+        period = f"Base Patterno · {meta.get('total', '—')} matchs · {meta.get('from', '?')} → {meta.get('to', '?')}"
+    styles = ("<style>.pl-patterno-data{margin-top:12px;padding:0 12px 12px;border:1px solid #ffffff20;"
+              "border-radius:13px;background:#07101b66}.pl-patterno-data>summary{padding:13px 0;color:#eaf7f1;"
+              "font-size:12px;font-weight:800;cursor:pointer}.pl-patterno-teams{display:grid;grid-template-columns:"
+              "repeat(2,minmax(0,1fr));gap:9px}.pl-patterno-team,.pl-patterno-h2h,.pl-patterno-league{min-width:0;"
+              "margin-top:9px;padding:11px;border:1px solid #ffffff18;border-radius:11px;background:#ffffff08}"
+              ".pl-patterno-data h5{margin:0 0 8px;color:#fff;font-size:12px}.pl-patterno-statgrid{display:grid;"
+              "grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}.pl-patterno-statgrid>div{display:grid;gap:3px;"
+              "padding:6px;border-radius:7px;background:#0002}.pl-patterno-statgrid span{color:#9eb1c1;font-size:9px}"
+              ".pl-patterno-statgrid b{color:#e9f6f0;font-size:10px}.pl-patterno-scores{display:flex;gap:5px;"
+              "flex-wrap:wrap;margin-top:8px}.pl-patterno-scores span{padding:5px 7px;border-radius:7px;"
+              "background:#ffffff10;color:#eaf7f1;font-size:10px;font-weight:800}.pl-patterno-scores small{"
+              "margin-left:4px;color:#78e8c1;font-size:9px}.pl-patterno-caption{display:block;margin:8px 0 4px;"
+              "color:#9eb1c1;font-size:9px}.pl-patterno-team ul,.pl-patterno-h2h ul{display:grid;gap:4px;"
+              "margin:4px 0 0;padding:0;list-style:none}.pl-patterno-team li,.pl-patterno-h2h li{display:flex;"
+              "justify-content:space-between;gap:8px;padding:5px 6px;border-radius:6px;background:#ffffff08;"
+              "color:#b8c9d8;font-size:9px}.pl-patterno-team li b,.pl-patterno-h2h li b{color:#f1f6fa;"
+              "text-align:right}.pl-patterno-h2h p{margin:5px 0;color:#b8c9d8;font-size:10px;line-height:1.5}"
+              "@media(max-width:640px){.pl-patterno-teams{grid-template-columns:1fr}}</style>")
+    return (
+        styles +
+        "<details class='pl-patterno-data'><summary>Patterno · historiques des équipes, duel et ligue</summary>"
+        f"<small class='pl-patterno-caption'>{safe(period) if period else 'Statistiques historiques Patterno'}</small>"
+        f"<div class='pl-patterno-teams'>{team_cards}</div>{h2h_html}{league_html}</details>"
+    )
+
+
 def render_match_section(analysis, home, away, match_id=None):
     safe = html.escape
     providers = analysis.get("providers") or []
@@ -388,6 +539,7 @@ def render_match_section(analysis, home, away, match_id=None):
         f"<p><b>{safe(p['name'])} :</b> {safe(p['explanation'])}</p>"
         for p in providers if p.get("ok") and p.get("explanation")
     )
+    patterno_research_html = _patterno_research(analysis.get("patterno_context"), home, away)
     explain_widget = ""
     if match_id is not None:
         explain_widget = f"""
@@ -431,6 +583,7 @@ def render_match_section(analysis, home, away, match_id=None):
       <details class="pl-deep-dive"><summary>Analyses détaillées · modèles, radar et marchés</summary>
         {section('Prédictions par modèle', '<div class="pl-model-grid">' + ''.join(provider_html(p) for p in providers) + '</div>', collapsible=True)}
         {section('Parlons des équipes', teams_html, collapsible=True)}
+        {patterno_research_html}
         {section('Force des équipes · style PES', radar_html, 'Échelle commune 0–100 · rouge domicile · bleu extérieur', collapsible=True)}
         {section('Probabilités 1X2', probability_html, collapsible=True)}
         <div class="pl-market-grid">{market_table('Total de buts', 'Over / Under', 12)}{market_table('Pair / impair', 'Pair / impair', 4, show_unavailable=True)}</div>

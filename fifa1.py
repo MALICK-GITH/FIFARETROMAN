@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from collections import defaultdict
 from dotenv import load_dotenv
 from match_prediction_consensus import analyze_match, render_match_section
-from patterno_explainer import explain_patterno
+from patterno_api import explain_match as explain_patterno
 from coupon_template import COUPON_TEMPLATE
 from tracking_service import (market_key_for, refresh_saved_results,
                               save_coupon as save_tracked_coupon, side_for, sync_tracking, tracking_data,
@@ -2296,7 +2296,7 @@ def match_details(match_id):
                 )
             else:
                 session.pop('prediction_confirmation_token', None)
-                prediction_analysis = analyze_match(match)
+                prediction_analysis = analyze_match(match, include_patterno_context=True)
                 prediction_analysis.setdefault("provenance", {})["feed"] = {
                     "source": feed_source, "stale": bool(feed_is_stale),
                     "updated_at": feed_updated_at.isoformat() if feed_updated_at else None,
@@ -2336,7 +2336,7 @@ def match_details(match_id):
                             f'</div>' + prediction_section_html
                         )
         elif reusable_access:
-            prediction_analysis = analyze_match(match)
+            prediction_analysis = analyze_match(match, include_patterno_context=True)
             prediction_analysis.setdefault("provenance", {})["feed"] = {
                 "source": feed_source, "stale": bool(feed_is_stale),
                 "updated_at": feed_updated_at.isoformat() if feed_updated_at else None,

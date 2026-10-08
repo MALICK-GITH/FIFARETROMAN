@@ -8,19 +8,23 @@ import os
 import re
 import threading
 import time
-import unicodedata
 from datetime import datetime, timezone
 
 import requests
 from dotenv import load_dotenv
+from patterno_api import match_context as patterno_match_context, predict_match as patterno_predict
 
 load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 
 
-PATTERNO_URL = "https://pattern-match-finder.lovable.app/api/public/v1/predict"
 SCORE_LEAGUE_URL = "https://score-league-api.lovable.app/api/public/predict"
 GURU_URL = "https://ai-fifa-guru.lovable.app/api/public/predict"
 PARITY_URL = "https://fifa-ai-trainer.lovable.app/api/public/predict"
+FURY_X1_URL = os.getenv(
+    "FURY_X1_API_URL",
+    "https://fury-insight-api.lovable.app/api/public/v1/predict",
+).strip()
+FURY_X1_API_KEY = os.getenv("FURY_X1_API_KEY", "").strip()
 MIN_FAIR_ODDS = 1.50
 TIMEOUT_SECONDS = 12
 _CACHE_TTL_SECONDS = 180
@@ -53,12 +57,6 @@ def _get_json(url, params):
     if not response.ok or not isinstance(data, dict):
         raise RuntimeError(f"HTTP {response.status_code} · réponse JSON invalide")
     return data
-
-
-def _team_slug(team):
-    normalized = unicodedata.normalize("NFKD", str(team or ""))
-    ascii_name = "".join(char for char in normalized if not unicodedata.combining(char))
-    return re.sub(r"[^a-z0-9]+", "-", ascii_name.lower()).strip("-")
 
 
 def _market_key(family, line=None):
@@ -331,7 +329,134 @@ def _consume_parity(data, markets):
     }
 
 
-def analyze_match(match):
+def _fury_probability(value):
+    """Convert probabilities expressed as fractions, percentages, or percent strings."""
+    if isinstance(value, str):
+        value = value.strip().replace("%", "")
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return None
+    if 1 < value <= 100:
+        value /= 100
+    return value if 0 <= value <= 1 else None
+
+
+def _consume_fury_x1(data, markets):
+    """Normalize the Fury X1 API Lab response into the shared market model."""
+    prediction = data.get("prediction") if isinstance(data.get("prediction"), dict) else {}
+    model = data.get("model") if isinstance(data.get("model"), dict) else {}
+    ensemble = data.get("ensemble") if isinstance(data.get("ensemble"), dict) else {}
+    expected = (prediction.get("expectedGoals") or data.get("expectedGoals") or
+                ensemble.get("blendedExpectedGoals") or {})
+    confidence = _fury_probability(prediction.get("confidence", data.get("confidence")))
+
+    metrics = prediction.get("marketMetrics") or data.get("marketMetrics") or []
+    if isinstance(metrics, dict):
+        metrics = [dict(value, market=key) if isinstance(value, dict) else
+                   {"market": key, "probability": value} for key, value in metrics.items()]
+    for item in metrics:
+        if not isinstance(item, dict):
+            continue
+        label = str(item.get("family") or item.get("market") or item.get("label") or item.get("name") or "").strip()
+        probability = _fury_probability(item.get("probability", item.get("prob")))
+        item_confidence = _fury_probability(item.get("confidence"))
+        line = item.get("line")
+        selection = str(item.get("selection") or item.get("pick") or "").strip().lower()
+        normalized = f"{label} {selection}".lower().replace("· hors seuil 1.80", "").strip()
+        if line is None:
+            match_line = re.search(
+                r"(?:over/under\s+(?:over|under)|over|under|total(?: de buts)?|team total\s+(?:home|away)\s+(?:over|under)|handicap)\s+(-?\d+(?:\.\d+)?)",
+                normalized,
+            )
+            if match_line:
+                line = match_line.group(1)
+        if normalized.startswith("1x2"):
+            selection = next((side for side in ("home", "draw", "away") if side in normalized), selection)
+            family = "1X2"
+        elif normalized.startswith("double chance"):
+            selection = next((pick for pick in ("1x", "12", "x2") if pick in normalized), selection)
+            family = "Double chance"
+        elif normalized.startswith("draw no bet"):
+            selection = next((side for side in ("home", "away") if side in normalized), selection)
+            family = "Draw no bet"
+        elif normalized.startswith("team total"):
+            side = "home" if "home" in normalized else "away" if "away" in normalized else ""
+            selection = next((side_pick for side_pick in ("over", "under") if side_pick in normalized), selection)
+            family = f"Total équipe {side}" if side else "Total équipe"
+        elif normalized.startswith("over/under") or normalized.startswith("total"):
+            selection = next((side for side in ("over", "under") if side in normalized), selection)
+            family = "Total de buts"
+        elif normalized.startswith("btts") or normalized.startswith("both teams"):
+            selection = "yes" if "yes" in normalized else "no" if "no" in normalized else selection
+            family = "BTTS"
+        elif normalized.startswith("odd/even") or normalized.startswith("pair / impair"):
+            if selection in ("even", "pair"):
+                selection = "even"
+            elif selection in ("odd", "impair"):
+                selection = "odd"
+            else:
+                selection = "even" if "even" in normalized or "pair" in normalized else "odd" if "odd" in normalized or "impair" in normalized else selection
+            family = "Pair / impair"
+        elif normalized.startswith("handicap"):
+            selection = next((side for side in ("home", "away") if side in normalized), selection)
+            family = "Handicap"
+        elif normalized.startswith("correct score") or normalized.startswith("score exact"):
+            score = re.search(r"(\d+)\s*[:\-]\s*(\d+)", normalized)
+            selection = f"{score.group(1)}-{score.group(2)}" if score else selection
+            family = "Score exact"
+        else:
+            continue
+        _add_market(markets, "FURY X1", family, selection, probability, line,
+                    confidence=item_confidence if item_confidence is not None else confidence)
+
+    # Also accept the compact market objects used by earlier API deployments.
+    winner = prediction.get("1x2") or prediction.get("matchWinner") or {}
+    for selection in ("home", "draw", "away"):
+        _add_market(markets, "FURY X1", "1X2", selection,
+                    _fury_probability(winner.get(selection)), confidence=confidence)
+    totals = prediction.get("overUnder") or prediction.get("totals") or []
+    if isinstance(totals, dict):
+        totals = [{"line": line, **values} for line, values in totals.items() if isinstance(values, dict)]
+    for item in totals:
+        if isinstance(item, dict):
+            for selection in ("over", "under"):
+                _add_market(markets, "FURY X1", "Total de buts", selection,
+                            _fury_probability(item.get(selection)), item.get("line"), confidence)
+    btts = prediction.get("btts") or prediction.get("bothTeamsToScore") or {}
+    for selection in ("yes", "no"):
+        _add_market(markets, "FURY X1", "BTTS", selection,
+                    _fury_probability(btts.get(selection)), confidence=confidence)
+    parity = prediction.get("parity") or prediction.get("oddEven") or {}
+    for selection in ("even", "odd"):
+        _add_market(markets, "FURY X1", "Pair / impair", selection,
+                    _fury_probability(parity.get(selection)), confidence=confidence)
+    exact = prediction.get("exactScore") or prediction.get("correctScore") or {}
+    scores = exact if isinstance(exact, list) else (exact.get("top") or exact.get("scores") or [])
+    if isinstance(exact, dict) and (exact.get("mostLikely") or exact.get("best")):
+        most_likely = exact.get("mostLikely") or exact.get("best")
+        if isinstance(most_likely, dict):
+            scores = list(scores) + [most_likely]
+        else:
+            scores = list(scores) + [{
+                "score": most_likely,
+                "probability": exact.get("probability", exact.get("confidence")),
+            }]
+    for item in scores:
+        if isinstance(item, dict):
+            _add_market(markets, "FURY X1", "Score exact", item.get("score"),
+                        _fury_probability(item.get("probability", item.get("prob"))), confidence=confidence)
+
+    return {
+        "expected": {"home": expected.get("home", expected.get("homeGoals")),
+                     "away": expected.get("away", expected.get("awayGoals"))},
+        "level": model.get("profile") or model.get("level") or "FURY X1",
+        "samples": model.get("trainingSamples") or model.get("matches"),
+        "quality": (data.get("dataQuality") or {}).get("level") if isinstance(data.get("dataQuality"), dict) else None,
+        "explanation": "",
+    }
+
+def analyze_match(match, include_patterno_context=False):
     """Query every provider, then return a provider-weighted-by-consensus view model."""
     cache_key = (str(match.get("I", "")), str(match.get("O1", "")), str(match.get("O2", "")),
                  str(match.get("L") or match.get("LE") or ""), json.dumps(
@@ -341,17 +466,25 @@ def analyze_match(match):
         cached = _CACHE.get(cache_key)
         if cached and now - cached[0] < _CACHE_TTL_SECONDS:
             result = copy.deepcopy(cached[1])
-            result["cache_hit"] = True
-            return result
+        else:
+            cached = None
+    if cached:
+        if include_patterno_context and not result.get("patterno_context"):
+            try:
+                result["patterno_context"] = patterno_match_context(
+                    match.get("O1", ""), match.get("O2", ""), match.get("L") or match.get("LE") or "")
+                with _CACHE_LOCK:
+                    _CACHE[cache_key] = (cached[0], copy.deepcopy(result))
+            except Exception:
+                result["patterno_context"] = None
+        result["cache_hit"] = True
+        return result
     teams = {"home": match.get("O1", ""), "away": match.get("O2", ""),
              "league": match.get("L") or match.get("LE") or ""}
     provider_results = {}
     jobs = {}
 
-    jobs["Patterno"] = lambda: _get_json(
-        PATTERNO_URL,
-        {"home": _team_slug(teams["home"]), "away": _team_slug(teams["away"])},
-    )
+    jobs["Patterno"] = lambda: patterno_predict(teams["home"], teams["away"])
     jobs["Score League IA"] = lambda: _post_json(
         SCORE_LEAGUE_URL,
         {"league": teams["league"], "home": teams["home"], "away": teams["away"],
@@ -366,21 +499,47 @@ def analyze_match(match):
         PARITY_URL,
         {"league": teams["league"], "home": teams["home"], "away": teams["away"]},
     )
+    fury_event = {key: match[key] for key in
+                  ("I", "S", "O1", "O2", "O1I", "O2I", "O1IMG", "O2IMG", "SI", "L", "LI", "CN", "CE", "E", "AE")
+                  if key in match}
+    if not isinstance(fury_event.get("E"), list) or not fury_event["E"]:
+        fury_event["E"] = [
+            {**odd, "G": odd.get("G", group.get("G"))}
+            for group in (fury_event.get("AE") or []) if isinstance(group, dict)
+            for odd in (group.get("ME") or []) if isinstance(odd, dict)
+        ]
+    fury_headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if FURY_X1_API_KEY:
+        fury_headers["x-api-key"] = FURY_X1_API_KEY
+    jobs["FURY X1"] = lambda: _post_json(
+        FURY_X1_URL,
+        {"source": "external_platform", "match": fury_event},
+        fury_headers,
+    )
 
-    with ThreadPoolExecutor(max_workers=4) as executor:
+    with ThreadPoolExecutor(max_workers=5) as executor:
         futures = {executor.submit(call): name for name, call in jobs.items()}
+        context_future = (executor.submit(patterno_match_context, teams["home"], teams["away"], teams["league"])
+                          if include_patterno_context else None)
         for future, name in ((future, name) for future, name in futures.items()):
             try:
                 provider_results[name] = {"ok": True, "data": future.result()}
             except Exception as exc:
                 provider_results[name] = {"ok": False, "reason": str(exc)[:180]}
+        patterno_context = None
+        if context_future:
+            try:
+                patterno_context = context_future.result()
+            except Exception:
+                patterno_context = None
 
     markets = {}
     consumers = {"Patterno": _consume_patterno, "Score League IA": _consume_score_league,
-                 "FIFA Guru": _consume_guru, "ParityAI": _consume_parity}
+                 "FIFA Guru": _consume_guru, "ParityAI": _consume_parity,
+                 "FURY X1": _consume_fury_x1}
     provider_views = []
     expected_goals = []
-    for name in ("Patterno", "Score League IA", "FIFA Guru", "ParityAI"):
+    for name in ("Patterno", "Score League IA", "FIFA Guru", "ParityAI", "FURY X1"):
         item = provider_results.get(name, {"ok": False, "reason": "Fournisseur indisponible"})
         view = {"name": name, "ok": item["ok"], "reason": item.get("reason", "")}
         if item["ok"]:
@@ -457,6 +616,8 @@ def analyze_match(match):
         "score": None,
         "odds_1x2": {"home_1": None, "draw_N": None, "away_2": None},
     }
+
+
     score_data = match.get("SC") if isinstance(match.get("SC"), dict) else {}
     full_score = score_data.get("FS") if isinstance(score_data.get("FS"), dict) else {}
     if full_score:
@@ -481,6 +642,7 @@ def analyze_match(match):
               "expected_goals": expected_goals, "providers_ok": sum(p["ok"] for p in provider_views),
               "providers_total": len(provider_views), "minimum_odds": MIN_FAIR_ODDS,
               "has_consensus": any(item["provider_count"] >= 2 for item in recommendations),
+              "patterno_context": patterno_context if include_patterno_context else None,
               "cache_hit": False,
               "provenance": {"calculated_at": datetime.now(timezone.utc).isoformat(),
                              "source": "888Starz", "input": match_context}}
