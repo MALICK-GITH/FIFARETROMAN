@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from collections import defaultdict
 from dotenv import load_dotenv
 from match_prediction_consensus import analyze_match, render_match_section
+from patterno_explainer import explain_patterno
 from coupon_template import COUPON_TEMPLATE
 from tracking_service import (market_key_for, refresh_saved_results,
                               save_coupon as save_tracked_coupon, side_for, sync_tracking, tracking_data,
@@ -2012,6 +2013,36 @@ def traduire_pari_type_groupe(type_pari, groupe, param, team1=None, team2=None, 
     # Fallback avec informations de debug
     return f"Pari G{groupe}-T{type_pari}" + (f"-P{param}" if param is not None else "")
 
+@app.route('/api/match/<int:match_id>/patterno-explain', methods=['POST'])
+def api_patterno_match_explain(match_id):
+    user = get_current_user()
+    if not user or not user.is_active:
+        return jsonify(success=False, error="Connectez-vous pour demander une explication."), 401
+    access = prediction_access_for(user, str(match_id))
+    if access not in ("unlimited", "same_trial", "same_credit"):
+        return jsonify(success=False,
+                       error="Consultez d’abord la prédiction de ce match pour demander son explication."), 403
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        payload = {}
+    question = str(payload.get("question") or "").strip()
+    if len(question) > 600:
+        return jsonify(success=False, error="La question ne doit pas dépasser 600 caractères."), 400
+    try:
+        matches, _stale, _updated_at, _source = fetch_live_matches(with_metadata=True)
+        match = next((item for item in matches if str(item.get("I")) == str(match_id)), None)
+        if not match:
+            return jsonify(success=False, error="Ce match n’est plus disponible dans le flux."), 404
+        explanation = explain_patterno(match.get("O1", ""), match.get("O2", ""), question)
+        return jsonify(success=True, explanation=explanation)
+    except ValueError as exc:
+        return jsonify(success=False, error=str(exc)), 400
+    except Exception as exc:
+        app.logger.warning("Échec de l'explication Patterno pour le match %s: %s", match_id, exc)
+        return jsonify(success=False,
+                       error="L’explication Patterno est momentanément indisponible. Réessayez plus tard."), 503
+
+
 @app.route('/match/<int:match_id>', methods=['GET', 'POST'])
 def match_details(match_id):
     # Les détails du match sont consultables sans abonnement aux prédictions.
@@ -2271,7 +2302,7 @@ def match_details(match_id):
                     "updated_at": feed_updated_at.isoformat() if feed_updated_at else None,
                 }
                 consensus_available = prediction_analysis.get("has_consensus", False)
-                rendered_prediction = render_match_section(prediction_analysis, team1, team2)
+                rendered_prediction = render_match_section(prediction_analysis, team1, team2, route_match_id)
                 charged = True
                 if consensus_available and prediction_access == "trial":
                     charged = record_free_prediction(current_user, route_match_id)
@@ -2310,7 +2341,7 @@ def match_details(match_id):
                 "source": feed_source, "stale": bool(feed_is_stale),
                 "updated_at": feed_updated_at.isoformat() if feed_updated_at else None,
             }
-            prediction_section_html = render_match_section(prediction_analysis, team1, team2)
+            prediction_section_html = render_match_section(prediction_analysis, team1, team2, route_match_id)
         elif chargeable_access:
             confirmation_token = secrets.token_urlsafe(32)
             session['prediction_confirmation_token'] = confirmation_token
