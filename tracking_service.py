@@ -180,6 +180,21 @@ def _settle_saved_rows():
             pick.away_score = result.away_score
             pick.settled_at = now
             settled += 1
+
+    # An unresolved selection must not leave an unusable coupon in the user's
+    # history. Remove the whole coupon and all its legs; keep global match
+    # results/observations intact for individual match tracking and other users.
+    unknown_rows = TrackedPrediction.query.filter_by(status="unknown").all()
+    unknown_coupon_ids = {row.coupon_id for row in unknown_rows if row.coupon_id is not None}
+    for row in unknown_rows:
+        if row.coupon_id is None:
+            db.session.delete(row)
+    if unknown_coupon_ids:
+        coupons = TrackingCoupon.query.filter(TrackingCoupon.id.in_(unknown_coupon_ids)).all()
+        for coupon in coupons:
+            TrackedPrediction.query.filter_by(coupon_id=coupon.id).delete(synchronize_session=False)
+            db.session.delete(coupon)
+
     for coupon in TrackingCoupon.query.all():
         previous_status = coupon.status
         statuses = [pick.status for pick in coupon.picks.all()]

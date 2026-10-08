@@ -278,6 +278,29 @@ def render_match_section(analysis, home, away):
             return ""
         return section(title, body, note, collapsible=True)
 
+    def quick_market(family, title, limit=3):
+        rows = sorted(
+            (pick for pick in markets if pick.get("family") == family),
+            key=lambda pick: (pick.get("provider_count", 0), pct(pick)), reverse=True,
+        )[:limit]
+        if not rows:
+            body = "<p class='pl-quick-unavailable'>Non estimé par les modèles</p>"
+        else:
+            body = "".join(
+                "<div class='pl-quick-pick'><span>"
+                + safe(selection(pick.get("selection")))
+                + (f" · {safe(str(pick['line']))}" if pick.get("line") not in (None, "") else "")
+                + "</span><b>"
+                + f"{pct(pick):.1f}%"
+                + "</b><small>Accord "
+                + f"{pick.get('provider_count', 0)}/{pick.get('provider_total', 0)}"
+                + " · Cote juste "
+                + (f"{float(pick['fair_odds']):.2f}" if pick.get("fair_odds") is not None else "—")
+                + "</small></div>"
+                for pick in rows
+            )
+        return f"<article class='pl-quick-market'><h4>{safe(title)}</h4>{body}</article>"
+
     market_layout = "<div class='pl-market-grid'>" + "".join((
         market_table("Total de buts", "Over / Under", 12),
         market_table("Pair / impair", "Pair / impair", 4, show_unavailable=True),
@@ -319,19 +342,23 @@ def render_match_section(analysis, home, away):
         .pl-probabilities{{display:grid;gap:10px}}.pl-prob>div{{display:flex;justify-content:space-between;margin-bottom:4px}}.pl-prob span,.pl-prob b{{font-size:10px}}.pl-prob span{{color:#dce7ef}}.pl-prob b{{color:#fff}}.pl-prob>i{{display:block;height:6px;overflow:hidden;border-radius:8px;background:#ffffff1a}}.pl-prob u{{display:block;height:100%;border-radius:8px;background:linear-gradient(90deg,#37c995,#80ebbd)}}
         .pl-market-grid{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}}.pl-market-grid>.pl-section{{margin-top:12px}}.pl-picks{{display:grid;gap:5px}}.pl-pick{{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px;border-radius:8px;background:#ffffff09}}.pl-pick>div{{display:grid;gap:3px;min-width:0}}.pl-pick b{{color:#eaf1f7;font-size:9px;overflow-wrap:anywhere}}.pl-pick small{{color:#91a8ba;font-size:8px}}.pl-pick>strong{{color:#75e8c4;font-size:10px;text-align:right;white-space:nowrap}}.pl-pick>strong small{{display:block;margin-top:2px;color:#f0cf83;font-weight:600}}.pl-empty{{padding:10px;color:#9eb1c1;font-size:10px}}.pl-notes{{color:#b9c9d6;font-size:10px;line-height:1.5}}.pl-notes p{{margin:5px 0}}.pl-foot{{margin-top:11px;color:#91a5b7;font-size:9px;line-height:1.5}}
         @media(max-width:640px){{.match-prediction-layout{{margin:13px 0;padding:11px;border-radius:15px}}.pl-head h3{{font-size:17px}}.pl-head p{{font-size:9px}}.pl-count{{font-size:8px;padding:6px 7px}}.pl-model-grid,.pl-market-grid,.pl-provenance{{grid-template-columns:1fr}}.pl-section,.pl-market-grid>.pl-section{{margin-top:9px;padding:11px}}}}
+        .pl-quick-markets{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:12px}}.pl-quick-title{{grid-column:1/-1;margin:0;color:#dce8f1;font-size:11px}}.pl-quick-market{{min-width:0;padding:12px;border:1px solid #ffffff20;border-radius:13px;background:#ffffff0b}}.pl-quick-market h4{{margin:0 0 9px;color:#dce8f1;font-size:11px}}.pl-quick-pick{{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 8px;padding:7px 0;border-top:1px solid #ffffff12}}.pl-quick-pick span{{color:#f4f7fb;font-size:10px;font-weight:750;overflow-wrap:anywhere}}.pl-quick-pick>b{{color:#78e8c1;font-size:11px}}.pl-quick-pick small{{grid-column:1/-1;color:#9eb1c1;font-size:9px}}.pl-quick-unavailable{{margin:0;color:#abb8c8;font-size:10px}}.pl-deep-dive{{margin-top:12px;border:1px solid #ffffff20;border-radius:13px;background:#ffffff08;overflow:hidden}}.pl-deep-dive>summary{{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:14px;color:#f4f7fb;font-size:12px;font-weight:800;cursor:pointer;list-style:none}}.pl-deep-dive>summary::-webkit-details-marker{{display:none}}.pl-deep-dive>summary::after{{content:'＋';color:#79edc6;font-size:17px}}.pl-deep-dive[open]>summary::after{{content:'−'}}.pl-deep-dive[open]>:not(summary){{margin-left:12px;margin-right:12px}}@media(max-width:640px){{.pl-quick-markets{{grid-template-columns:1fr}}.pl-deep-dive>summary{{padding:12px}}}}
       </style>
       <header class="pl-head"><div><small>Conseil de prédiction · moteurs</small><h3>Prédictions du match</h3><p>Comparaison des analyses reçues.</p></div>
         <span class="pl-count">{analysis.get('providers_ok', 0)}/{analysis.get('providers_total', 0)} actifs</span></header>
       {consensus}
+      <div class="pl-quick-markets"><h4 class="pl-quick-title">Marchés clés</h4>{quick_market('Pair / impair', 'Pair / impair', 2)}{quick_market('Score exact', 'Score exact', 3)}</div>
       <details class="pl-provenance-fold"><summary>Sources et actualisation <span>{safe(str(source_name))} · {safe(str(feed_time))}</span></summary>{provenance_html}</details>
-      {section('Prédictions par modèle', '<div class="pl-model-grid">' + ''.join(provider_html(p) for p in providers) + '</div>', collapsible=True)}
-      {section('Parlons des équipes', teams_html, collapsible=True)}
-      {section('Force des équipes · style PES', radar_html, 'Échelle commune 0–100 · rouge domicile · bleu extérieur', collapsible=True)}
-      {section('Probabilités 1X2', probability_html, collapsible=True)}
-      <div class="pl-market-grid">{market_table('Total de buts', 'Over / Under', 12)}{market_table('Pair / impair', 'Pair / impair', 4)}</div>
-      {extra_markets}
-      {section('Sélections jouables', playable_html, f'Cote juste minimale : {analysis.get("minimum_odds", 1.5):.2f}', collapsible=True)}
-      {('<section class="pl-notes">' + model_notes + '</section>') if model_notes else ''}
+      <details class="pl-deep-dive"><summary>Analyses détaillées · modèles, radar et marchés</summary>
+        {section('Prédictions par modèle', '<div class="pl-model-grid">' + ''.join(provider_html(p) for p in providers) + '</div>', collapsible=True)}
+        {section('Parlons des équipes', teams_html, collapsible=True)}
+        {section('Force des équipes · style PES', radar_html, 'Échelle commune 0–100 · rouge domicile · bleu extérieur', collapsible=True)}
+        {section('Probabilités 1X2', probability_html, collapsible=True)}
+        <div class="pl-market-grid">{market_table('Total de buts', 'Over / Under', 12)}{market_table('Pair / impair', 'Pair / impair', 4, show_unavailable=True)}</div>
+        {extra_markets}
+        {section('Sélections jouables', playable_html, f'Cote juste minimale : {analysis.get("minimum_odds", 1.5):.2f}', collapsible=True)}
+        {('<section class="pl-notes">' + model_notes + '</section>') if model_notes else ''}
+      </details>
       <footer class="pl-foot">Les probabilités sont des estimations statistiques, sans garantie de résultat.</footer>
     </section>
     """

@@ -140,18 +140,69 @@ body[data-ui-screen="admin"] table th{background:#f5f6fa!important;color:#657086
 body[data-ui-screen="admin"] table td{background:#fff!important;color:#354058!important;border-color:#edf0f5!important}
 body[data-ui-screen="admin"] table tr:hover td{background:#f8f9fd!important}
 body[data-ui-screen="admin"] input,body[data-ui-screen="admin"] select,body[data-ui-screen="admin"] textarea{background:#fff;color:#303b52;border-color:#dfe4ed}
+body[data-ui-screen="home"]{background:#f4f5fa;color:#273149}
+body[data-ui-screen="home"] .user-profile-section,body[data-ui-screen="home"] .matches-heading,body[data-ui-screen="home"] .match-filters,body[data-ui-screen="home"] .matches-content{width:min(100%,1120px);margin-left:auto;margin-right:auto}
+body[data-ui-screen="home"] .matches-content{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));align-items:stretch;gap:12px}
+body[data-ui-screen="home"] .matches-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));align-items:stretch;gap:12px}
+body[data-ui-screen="home"] .fixture-card{width:100%;height:100%;margin:0;border-radius:18px;box-shadow:0 6px 20px rgba(34,43,75,.055);transition:transform .18s ease,box-shadow .18s ease}
+body[data-ui-screen="home"] .fixture-card:hover{transform:translateY(-2px);box-shadow:0 12px 28px rgba(34,43,75,.1)}
+body[data-ui-screen="home"] .fixture-card.is-live{border-color:#efb4aa}
+body[data-ui-screen="home"] .fixture-detail{min-height:42px;border-radius:11px}
+body[data-ui-screen="tracking"] .page{max-width:1180px}
+body[data-ui-screen="tracking"] .panel,body[data-ui-screen="tracking"] .hero,body[data-ui-screen="tracking"] .stat{border-radius:18px;box-shadow:0 8px 24px rgba(35,43,75,.055)}
+body[data-ui-screen="subscription"] .container{width:min(100%,1040px)}
+body[data-ui-screen="auth"] .container,body[data-ui-screen="auth"] .card{width:min(100%,720px)}
+body[data-ui-screen="admin"] .header,body[data-ui-screen="admin"] .admin-section,body[data-ui-screen="admin"] .panel,body[data-ui-screen="admin"] .table-container,body[data-ui-screen="admin"] .logs-section{border-radius:18px}
+body[data-ui-screen="admin"] .top-links,body[data-ui-screen="admin"] .nav-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+body[data-ui-screen="admin"] .top-links a,body[data-ui-screen="admin"] .nav-bar a{min-height:40px;display:inline-flex;align-items:center;justify-content:center;padding:9px 13px;border:1px solid #e5e8f1;border-radius:11px;background:#fff;color:#5663c1;text-decoration:none;font-size:12px;font-weight:800}
+body[data-ui-screen="admin"] .top-links a:hover,body[data-ui-screen="admin"] .nav-bar a:hover{background:#f2f3ff;border-color:#d9dcf7}
+body[data-ui-screen="admin"] .stats-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.app-mobile-nav{display:none}
 @media(max-width:760px){
  body{font-size:15px}
  button,[role=button],input[type=submit],input[type=button]{min-height:42px}
  body[data-ui-screen="admin"] main{width:100%;max-width:100%;padding-left:12px!important;padding-right:12px!important}
  body[data-ui-screen="admin"] table{font-size:13px}
  body[data-ui-screen="admin"] .table-container,body[data-ui-screen="admin"] .table-wrap{max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}
- body[data-ui-screen="site"] .detail-shell{width:100%;max-width:100%;padding-left:12px;padding-right:12px}
- body[data-ui-screen="site"] .detail-shell .stats-table,body[data-ui-screen="site"] .detail-shell .alt-table,body[data-ui-screen="site"] .detail-shell .pred-table{display:block;width:100%;max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}
- body[data-ui-screen="site"] .detail-shell th,body[data-ui-screen="site"] .detail-shell td{white-space:normal;overflow-wrap:anywhere}
+ body[data-ui-screen="admin"] .top-links,body[data-ui-screen="admin"] .nav-bar{flex-wrap:nowrap;max-width:100%;overflow-x:auto;padding-bottom:5px;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+ body[data-ui-screen="admin"] .top-links::-webkit-scrollbar,body[data-ui-screen="admin"] .nav-bar::-webkit-scrollbar{display:none}
+ body[data-ui-screen="admin"] .top-links a,body[data-ui-screen="admin"] .nav-bar a{flex:none;white-space:nowrap}
+ body[data-ui-screen="admin"] .stats-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+ body[data-ui-screen="match-detail"] .detail-shell{width:100%;max-width:100%;padding-left:12px;padding-right:12px}
+ body[data-ui-screen="match-detail"] .detail-shell .stats-table,body[data-ui-screen="match-detail"] .detail-shell .alt-table,body[data-ui-screen="match-detail"] .detail-shell .pred-table{display:block;width:100%;max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}
+ body[data-ui-screen="match-detail"] .detail-shell th,body[data-ui-screen="match-detail"] .detail-shell td{white-space:normal;overflow-wrap:anywhere}
+ body[data-ui-screen="home"] .matches-content{grid-template-columns:minmax(0,1fr);gap:10px;padding-inline:10px}
+ body[data-ui-screen="home"] .matches-grid{grid-template-columns:minmax(0,1fr);gap:10px}
+ body[data-ui-screen="home"] .matches-heading{margin-inline:12px}
+ .app-mobile-nav{position:fixed;z-index:10010;right:10px;bottom:max(10px,env(safe-area-inset-bottom));left:10px;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:2px;padding:7px 5px;border:1px solid #e2e5ef;border-radius:18px;background:rgba(255,255,255,.94);box-shadow:0 10px 32px rgba(30,39,68,.18);backdrop-filter:blur(18px);}
+ .app-mobile-nav a{display:grid;place-items:center;gap:3px;min-width:0;min-height:48px;padding:5px 2px;border-radius:12px;color:#737d92;text-decoration:none;font-size:9px;font-weight:750;line-height:1.1;}
+ .app-mobile-nav a.active{background:#f0f1ff;color:#5965c7}
+ .app-mobile-nav svg{width:19px;height:19px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+ body[data-ui-screen="home"],body[data-ui-screen="tracking"],body[data-ui-screen="match-detail"],body[data-ui-screen="subscription"],body[data-ui-screen="profile"],body[data-ui-screen="notifications"]{padding-bottom:86px!important}
+ body[data-ui-screen="home"] .matches-content{padding-bottom:8px}
+ body[data-ui-screen="home"] .fixture-card{padding:12px;border-radius:16px}
+ body[data-ui-screen="tracking"] .page{padding-bottom:100px}
+ body[data-ui-screen="tracking"] .top{gap:8px}
+ body[data-ui-screen="tracking"] .nav{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
+ body[data-ui-screen="tracking"] .nav a{min-height:40px;padding:8px}
+ body[data-ui-screen="match-detail"] .detail-shell{padding-bottom:100px!important}
+ body[data-ui-screen="match-detail"] .detail-jump-nav{top:0}
+ body[data-ui-screen="subscription"] .container{padding-bottom:100px}
+ #oracx-chat-launcher{bottom:88px!important}
+ #oracx-chat-panel{bottom:154px!important;max-height:calc(100dvh - 180px)}
+ #orx-notification-widget{top:72px}
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
 """
+
+APP_PLAYER_MOBILE_NAV = '''<nav class="app-mobile-nav" aria-label="Navigation principale">
+<a href="/" data-route="home"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/></svg><span>Matchs</span></a>
+<a href="/suivi" data-route="tracking"><svg viewBox="0 0 24 24"><path d="M4 19V5m0 14h16M8 15l3-4 3 2 5-7"/></svg><span>Suivi</span></a>
+<a href="/coupon" data-route="coupon"><svg viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v18H6.5A2.5 2.5 0 0 1 4 18.5zM4 6h12M8 10h8m-8 4h7"/></svg><span>Coupon</span></a>
+<a href="/notifications/center" data-route="notifications"><svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg><span>Alertes</span></a>
+<a href="/subscription" data-route="subscription"><svg viewBox="0 0 24 24"><path d="M12 3v18m8-13H8a3 3 0 0 0 0 6h8a3 3 0 0 1 0 6H4"/></svg><span>Crédits</span></a>
+<a href="/profile" data-route="profile"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg><span>Profil</span></a>
+</nav>'''
 
 NOTIFICATION_BELL_WIDGET = r'''<style>
 #orx-notification-widget{position:fixed;z-index:12000;top:78px;right:16px;font-family:inherit;color:#20283a}
@@ -177,7 +228,13 @@ def apply_shared_apple_inspired_design(response):
         html = response.get_data(as_text=True)
         screen = ('admin' if request.path.startswith('/admin') else
                   'auth' if request.path in ('/login', '/register') else
-                  'coupon' if request.path.startswith('/coupon') else 'site')
+                  'coupon' if request.path.startswith('/coupon') else
+                  'tracking' if request.path == '/suivi' else
+                  'subscription' if request.path == '/subscription' else
+                  'match-detail' if request.path.startswith('/match/') else
+                  'notifications' if request.path.startswith('/notifications') else
+                  'profile' if request.path.startswith('/profile') else
+                  'home' if request.path in ('/', '/matchs-collectes') else 'site')
         html = re.sub(r'<body\b([^>]*)>',
                       lambda match: '<body' + match.group(1) + f' data-ui-screen="{screen}">',
                       html, count=1, flags=re.IGNORECASE)
@@ -190,6 +247,15 @@ def apply_shared_apple_inspired_design(response):
                 widgets = FLOATING_WIDGET
                 if session.get('user_id'):
                     widgets += NOTIFICATION_BELL_WIDGET
+                if screen in ('home', 'tracking', 'match-detail', 'subscription', 'profile', 'notifications'):
+                    active_route = ('tracking' if screen == 'tracking' else
+                                    'subscription' if screen == 'subscription' else
+                                    'profile' if screen == 'profile' else
+                                    'notifications' if screen == 'notifications' else 'home')
+                    nav = re.sub(r'data-route="' + active_route + r'"',
+                                 'data-route="' + active_route + '" class="active"',
+                                 APP_PLAYER_MOBILE_NAV, count=1)
+                    widgets += nav
                 html = re.sub(r'</body\s*>', lambda _match: widgets + '</body>',
                               html, count=1, flags=re.IGNORECASE)
         response.set_data(html)
@@ -2275,6 +2341,7 @@ def match_details(match_id):
             prediction_section_html = '<p>Ce compte est désactivé. Contactez l’administrateur.</p>'
         else:
             prediction_section_html = prediction_contact_html()
+        prediction_section_html = f'<div class="detail-prediction" id="prediction-zone">{prediction_section_html}</div>'
         # --- Paris alternatifs ---
         paris_alternatifs = []
         # 1. E (marchés principaux et alternatifs)
@@ -2825,15 +2892,27 @@ def match_details(match_id):
         if isinstance(visible_prediction, dict):
             raw_recommendations = visible_prediction.get("recommendations")
             candidates = [pick for pick in raw_recommendations if isinstance(pick, dict)
-                          and pick.get("provider_count", 0) >= 2
                           and pick.get("fair_odds") is not None] if isinstance(raw_recommendations, list) else []
-            try:
-                selected_image_pick = max(
-                    candidates,
-                    key=lambda pick: (int(pick.get("provider_count", 0)), float(pick.get("probability", 0))),
-                ) if candidates else None
-            except (TypeError, ValueError):
-                selected_image_pick = None
+            # La carte met en avant un seul choix : la probabilité la plus
+            # élevée parmi les marchés soutenus par au moins deux moteurs.
+            supported_candidates = [pick for pick in candidates
+                                    if int(pick.get("provider_count", 0) or 0) >= 2]
+            eligible_candidates = supported_candidates or candidates
+            def image_pick_rank(pick):
+                try:
+                    probability = float(pick.get("probability", 0) or 0)
+                except (TypeError, ValueError):
+                    probability = 0.0
+                try:
+                    agreement = int(pick.get("provider_count", 0) or 0)
+                except (TypeError, ValueError):
+                    agreement = 0
+                try:
+                    coverage = agreement / max(1, int(pick.get("provider_total", 0) or 0))
+                except (TypeError, ValueError):
+                    coverage = 0.0
+                return probability, agreement, coverage
+            selected_image_pick = max(eligible_candidates, key=image_pick_rank) if eligible_candidates else None
             selection_labels = {
                 "home": str(team1), "1": str(team1), "away": str(team2), "2": str(team2),
                 "draw": "Match nul", "x": "Match nul", "even": "Pair", "odd": "Impair",
@@ -2842,15 +2921,22 @@ def match_details(match_id):
             if selected_image_pick:
                 pick = selected_image_pick
                 raw_selection = str(pick.get("selection", ""))
-                market = str(pick.get("family", "Marché"))
-                if pick.get("line") not in (None, ""):
-                    market += f" · {pick['line']}"
+                family = str(pick.get("family", "Marché"))
+                market = family
+                line = pick.get("line")
+                if line not in (None, ""):
+                    market += f" · {line}"
                 try:
                     probability = round(float(pick.get("probability", 0)) * 100, 1)
                     fair_odds = round(float(pick["fair_odds"]), 2)
+                    selection = selection_labels.get(raw_selection.lower(), raw_selection)
+                    family_lower = family.lower()
+                    if line not in (None, "") and ("total" in family_lower or family_lower in ("over / under", "over-under")):
+                        direction = "Plus" if raw_selection.lower() in ("over", "plus", "more") else "Moins"
+                        selection = f"{direction} de {line} buts"
                     image_predictions.append({
                         "market": market,
-                        "selection": selection_labels.get(raw_selection.lower(), raw_selection),
+                        "selection": selection,
                         "probability": probability,
                         "fair_odds": fair_odds,
                         "agreement": f"{pick.get('provider_count', 0)}/{pick.get('provider_total', 0)} modèles",
@@ -2898,7 +2984,7 @@ def match_details(match_id):
               button.disabled=true;button.textContent='Création de l’image…';
               try{
                 const [homeLogo,awayLogo,leagueLogo]=await Promise.all([loadImage(data.home_logo,data.home_logo_fallback),loadImage(data.away_logo,data.away_logo_fallback),loadImage(data.league_logo)]);
-                const canvas=document.createElement('canvas'),width=1080,height=760;canvas.width=width;canvas.height=height;
+                const pick=(data.predictions||[])[0],width=1080,height=800,canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;
                 const ctx=canvas.getContext('2d');
                 const box=(x,y,w,h,r,fill,stroke)=>{ctx.beginPath();ctx.roundRect(x,y,w,h,r);ctx.fillStyle=fill;ctx.fill();if(stroke){ctx.strokeStyle=stroke;ctx.lineWidth=2;ctx.stroke()}};
                 const text=(value,x,y,font,color,align='left',max=900)=>{ctx.font=font;ctx.fillStyle=color;ctx.textAlign=align;ctx.fillText(fit(ctx,value,max),x,y,max);ctx.textAlign='left'};
@@ -2914,24 +3000,23 @@ def match_details(match_id):
                 text(data.score||'– : –',540,251,'900 32px Arial','#fff','center',170);
                 text(data.away||'Extérieur',810,237,'800 25px Arial','#fff','right',280);
                 box(70,316,940,52,13,'#ffffff20','#ffffff44');
-                text(data.predictions&&data.predictions.length?'CONSEIL CONSENSUEL DU MATCH':data.prediction_analyzed?'AUCUNE SÉLECTION COMMUNE':'PRÉDICTION NON CONSULTÉE',94,349,'800 13px Arial','#fff','left',720);
+                text(pick?'PRÉDICTION RETENUE PAR LES MODÈLES':data.prediction_analyzed?'AUCUNE SÉLECTION DISPONIBLE':'PRÉDICTION NON CONSULTÉE',94,349,'800 13px Arial','#fff','left',720);
                 text((data.model_count||0)+' moteurs actifs',986,349,'700 12px Arial','#eeedff','right',210);
-                const picks=data.predictions||[];
-                if(picks.length){
-                  picks.forEach((pick,index)=>{const y=385+index*71;box(62,y,956,62,12,index%2?'#f7f7fc':'#f0f1fa','#e4e6f0');
-                    text(pick.market||'Marché',84,y+24,'700 13px Arial','#707991','left',520);
-                    text(pick.selection||'—',84,y+47,'800 17px Arial','#303954','left',590);
-                    text((pick.probability??'—')+'%',985,y+25,'900 19px Arial','#5364c9','right',130);
-                    text((pick.agreement||'')+'  ·  Cote juste '+(pick.fair_odds??'—'),985,y+46,'600 10px Arial','#78839a','right',330);
-                  });
+                if(pick){
+                  box(62,385,956,205,18,'#f4f5fc','#dfe2f0');
+                  text(pick.market||'Marché retenu',92,426,'800 16px Arial','#707991','left',640);
+                  text(pick.selection||'—',92,487,'900 39px Arial','#303954','left',650);
+                  text((pick.probability??'—')+'%',980,484,'900 54px Arial','#5364c9','right',250);
+                  text('Accord '+(pick.agreement||'à confirmer'),92,532,'700 15px Arial','#626d83','left',520);
+                  text('Cote juste '+(pick.fair_odds??'—'),980,532,'800 15px Arial','#5364c9','right',300);
+                  box(92,551,856,9,5,'#dfe2ee');box(92,551,856*Math.max(0,Math.min(100,Number(pick.probability)||0))/100,9,5,'#6978da');
                 }else{
-                  box(62,385,956,70,12,'#f6f7fb','#e4e6f0');
-                  text(data.prediction_analyzed?'Aucun choix consensuel disponible pour ce match.':'Consulte d’abord la prédiction pour inclure les sélections des modèles.',84,427,'600 14px Arial','#66718a','left',900);
+                  box(62,385,956,205,18,'#f6f7fb','#e4e6f0');
+                  text(data.prediction_analyzed?'Aucun choix consensuel disponible pour ce match.':'Consulte d’abord la prédiction pour inclure la sélection des modèles.',92,470,'600 18px Arial','#66718a','left',900);
                 }
-                const oddsY=500;
-                text('COTES 1X2 DU MATCH',68,oddsY+28,'800 12px Arial','#59647d');
-                const odds=data.odds_1x2||[];odds.slice(0,3).forEach((odd,index)=>{const x=64+index*320;box(x,oddsY+42,300,48,11,'#f1f2fa','#e2e5ef');text(odd.label,x+16,oddsY+72,'700 13px Arial','#737e94');text(String(odd.cote??'—'),x+282,oddsY+73,'900 18px Arial','#5364c9','right',120)});
-                text('ORACXPRED · Analyses des moteurs IA',540,705,'600 11px Arial','#8c95a8','center',800);
+                text('COTES 1X2 DU MATCH',68,637,'800 12px Arial','#59647d');
+                const odds=data.odds_1x2||[];odds.slice(0,3).forEach((odd,index)=>{const x=64+index*320;box(x,651,300,48,11,'#f1f2fa','#e2e5ef');text(odd.label,x+16,681,'700 13px Arial','#737e94');text(String(odd.cote??'—'),x+282,682,'900 18px Arial','#5364c9','right',120)});
+                text('ORACXPRED · Analyses des moteurs IA',540,765,'600 11px Arial','#8c95a8','center',800);
                 const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));if(!blob)throw new Error('PNG indisponible');
                 const preview=document.getElementById('match-image-preview'),download=document.getElementById('download-match-image');if(preview.dataset.url)URL.revokeObjectURL(preview.dataset.url);const url=URL.createObjectURL(blob);preview.dataset.url=url;preview.src=url;preview.hidden=false;download.href=url;download.hidden=false;button.textContent='Image créée ✓';
               }catch(error){button.textContent='Réessayer';document.getElementById('match-image-error').textContent=error.message||'Impossible de créer l’image'}finally{button.disabled=false}
@@ -2947,28 +3032,6 @@ def match_details(match_id):
             <title>Détails du match - Système Pro</title>
             <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 
-            <!-- Auto-refresh toutes les 30 secondes -->
-            <script>
-                let refreshCountdown = 30;
-                let preserveMatchView = false;
-                window.addEventListener('scroll', () => {{ preserveMatchView = true; }}, {{ passive: true, once: true }});
-                document.addEventListener('toggle', (event) => {{
-                    if (event.target instanceof HTMLDetailsElement) preserveMatchView = true;
-                }}, true);
-                document.addEventListener('click', (event) => {{
-                    if (event.target.closest('.match-image-tools')) preserveMatchView = true;
-                }}, true);
-                function updateCountdown() {{
-                    if (refreshCountdown <= 0) {{
-                        if (preserveMatchView) {{ refreshCountdown = 30; return; }}
-                        location.reload();
-                        return;
-                    }}
-                    document.getElementById('refresh-countdown').textContent = refreshCountdown;
-                    refreshCountdown--;
-                }}
-                setInterval(updateCountdown, 1000);
-            </script>
             <style>
                 body {{ font-family: Arial; padding: 20px; background: #f4f4f4; }}
                 .container {{ max-width: 800px; margin: auto; background: white; border-radius: 10px; box-shadow: 0 2px 8px #ccc; padding: 20px; }}
@@ -3220,24 +3283,49 @@ def match_details(match_id):
                     .match-time-card {{ padding:8px 5px; }}
                     .match-time-card > div > div {{ padding:2px!important; }}
                 }}
+                /* Page détail: hiérarchie unifiée, interactions compactes, mobile d’abord. */
+                body {{ padding:0!important; background:#f3f4f8!important; color:#20283a; }}
+                body .container.detail-shell {{ width:min(100%,1080px); max-width:1080px; min-height:100vh; margin:0 auto; padding:0 24px 72px; border-radius:0; background:#f7f8fc; box-shadow:none; }}
+                .detail-topbar {{ display:flex; align-items:center; justify-content:space-between; gap:18px; padding:18px 0 13px; border-bottom:1px solid #e6e8f0; }}
+                .detail-brand {{ display:grid; gap:3px; flex:none; }} .detail-brand a {{ color:#29324b; font-size:17px; font-weight:950; letter-spacing:.07em; text-decoration:none; }} .detail-brand span {{ color:#8992a5; font-size:10px; }}
+                .detail-top-actions {{ display:flex; align-items:center; justify-content:flex-end; gap:8px; flex-wrap:wrap; }}
+                .detail-shell .back-btn,.detail-coupon-btn,.follow-match-btn {{ display:inline-flex; min-height:40px; align-items:center; justify-content:center; gap:7px; padding:9px 13px; border:1px solid #e2e5ef; border-radius:12px; background:#fff; color:#5965c7; font-size:12px; font-weight:800; text-decoration:none; cursor:pointer; transition:transform .16s ease,box-shadow .16s ease,background .16s ease; }}
+                .detail-shell .back-btn:hover,.detail-coupon-btn:hover,.follow-match-btn:hover {{ transform:translateY(-1px); box-shadow:0 5px 15px #27345114; }}
+                .detail-coupon-btn {{ border-color:transparent; background:linear-gradient(135deg,#6676df,#7651a8); color:#fff; }}
+                .follow-match-actions {{ display:flex; align-items:center; gap:6px; margin:0; }} .follow-match-btn {{ min-height:40px; }} .follow-match-btn.is-following {{ background:#eef8f2; border-color:#b9e4c8; color:#237449; }} .follow-match-state {{ position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0,0,0,0); }}
+                .detail-jump-nav {{ position:sticky; top:0; z-index:30; display:flex; gap:6px; margin:0 -2px 16px; padding:9px 2px; overflow-x:auto; border-bottom:1px solid #e7e9f1; background:#f7f8fcf2; backdrop-filter:blur(12px); scrollbar-width:none; }} .detail-jump-nav::-webkit-scrollbar {{ display:none; }} .detail-jump-nav a {{ flex:none; padding:8px 12px; border:1px solid transparent; border-radius:999px; color:#667087; font-size:11px; font-weight:800; text-decoration:none; }} .detail-jump-nav a:hover {{ border-color:#e0e3f2; background:#fff; color:#5965c7; }}
+                .match-overview {{ margin:0 0 12px; padding:clamp(18px,3vw,30px); border:1px solid #e2e5ef; border-radius:22px; background:linear-gradient(145deg,#fff 40%,#f3f2ff); box-shadow:0 10px 30px #20283a0b; }}
+                .match-overview-meta {{ color:#737e94; font-size:11px; }} .match-overview-meta strong {{ flex:none; }} .match-overview-competition {{ max-width:78%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }}
+                .match-status-badge {{ display:inline-flex; align-items:center; gap:6px; padding:7px 10px; border-radius:999px; background:#f1f2f8; color:#626d82; font-size:10px; font-weight:900; white-space:nowrap; }} .match-status-badge.live {{ background:#fff0f0; color:#b83f50; }} .match-status-badge.live::before {{ content:''; width:7px; height:7px; border-radius:50%; background:#df4b5b; box-shadow:0 0 0 4px #df4b5b20; }} .match-status-badge.finished {{ background:#edf8f2; color:#24734d; }} .match-status-badge.upcoming {{ background:#f0efff; color:#6256a8; }}
+                .match-overview-title {{ grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); gap:clamp(10px,3vw,30px); margin:22px 0 16px; font-size:clamp(17px,2.6vw,25px); }} .match-overview-team {{ gap:12px; }} .match-overview-team span:last-child {{ line-height:1.2; }} .team-logo {{ width:clamp(44px,6vw,62px); height:clamp(44px,6vw,62px); flex-basis:clamp(44px,6vw,62px); background:#f1f2fa; color:#5965c7; }} .match-overview-score {{ min-width:94px; padding:12px 16px; border:1px solid #e5e6f4; border-radius:16px; background:#f1f1fb; color:#4f5bb4; font-size:clamp(20px,3vw,29px); }}
+                .match-overview-foot {{ display:flex; align-items:center; justify-content:space-between; gap:10px; padding-top:12px; border-top:1px solid #e9eaf2; color:#7e879a; font-size:10px; }} .match-overview-foot button {{ flex:none; border:0; background:transparent; color:#5965c7; font:inherit; font-weight:800; cursor:pointer; }} .match-overview-foot button:disabled {{ opacity:.5; }}
+                .match-time-card {{ margin:0 0 14px; padding:13px 16px; border-color:#e4e6ef; border-radius:16px; background:#fff; text-align:left; }} .match-time-card > div {{ gap:10px!important; }} .match-time-card > div > div {{ padding:7px 10px!important; border-radius:11px; background:#f7f8fc; text-align:center; }} .match-time-card > div > div > div:first-child {{ color:#858da0; font-size:10px!important; font-weight:800; letter-spacing:.06em; }} .match-time-card .time-value {{ color:#4e5bb1; font-size:14px!important; }}
+                .detail-prediction {{ scroll-margin-top:70px; }} .detail-shell .match-prediction-layout {{ margin:14px 0; }}
+                .detail-share-card {{ margin:14px 0; padding:18px; border:1px solid #e2e5ef; border-radius:18px; background:#fff; box-shadow:0 7px 20px #20283a08; }} .detail-share-card h2 {{ margin:4px 0; color:#26304a; text-align:left; font-size:17px; }} .detail-share-card p {{ margin:4px 0 0; color:#7e879a; font-size:12px; }} .detail-eyebrow {{ color:#6873cb; font-size:9px; font-weight:900; letter-spacing:.12em; }} .match-image-tools {{ display:flex; gap:8px; flex-wrap:wrap; margin:12px 0 0; }} .match-image-tools button,.match-image-tools a {{ min-height:42px; padding:10px 14px; border:0; border-radius:11px; background:linear-gradient(135deg,#6676df,#7651a8); color:#fff; font-size:12px; font-weight:850; text-decoration:none; cursor:pointer; }} .match-image-tools a {{ background:#f0efff; color:#565fb3; }} .match-image-tools .share-secondary {{ border:1px solid #e3e5ef; background:#fff; color:#667087; }} .match-image-tools button:disabled {{ opacity:.6; cursor:wait; }} .match-image-error {{ min-height:0; color:#b44b4b!important; }} .match-image-error:empty {{ display:none; }} .match-image-preview {{ display:block; max-width:720px; margin:14px auto 0; border-radius:14px; }} .match-image-preview[hidden] {{ display:none!important; }}
+                .detail-analytics {{ scroll-margin-top:70px; margin:14px 0; border-color:#e2e5ef; border-radius:16px; }} .detail-analytics > summary {{ min-height:52px; color:#33405a; }} .detail-analytics > h3 {{ color:#35405a; font-size:15px; text-align:left; }} .detail-shell .stats-table,.detail-shell .alt-table {{ border-collapse:separate; border-spacing:0; overflow:hidden; border-radius:12px; background:#fff; }} .detail-shell .stats-table th,.detail-shell .alt-table th {{ background:#f0efff; color:#505c9e; }} .detail-shell .stats-table td,.detail-shell .alt-table td {{ border-color:#e8eaf1; color:#4c566d; }} .detail-shell .contact-box {{ display:none!important; }}
+                @media(max-width:700px) {{ body .container.detail-shell {{ padding:0 14px 58px; }} .detail-topbar {{ align-items:flex-start; flex-direction:column; gap:10px; padding:14px 0 11px; }} .detail-brand {{ display:flex; align-items:baseline; gap:8px; }} .detail-top-actions {{ display:grid; width:100%; grid-template-columns:auto 1fr; gap:7px; }} .detail-top-actions > .detail-coupon-btn {{ grid-column:1/-1; }} .detail-top-actions > .follow-match-actions {{ min-width:0; }} .detail-top-actions .follow-match-btn {{ width:100%; min-height:40px; padding:8px; }} .detail-shell .back-btn {{ min-height:40px; }} .detail-jump-nav {{ margin-bottom:12px; }} .match-overview {{ border-radius:18px; padding:15px; }} .match-overview-meta {{ align-items:flex-start; }} .match-overview-title {{ margin:17px 0 13px; gap:7px; font-size:14px; }} .match-overview-team {{ gap:7px; }} .match-overview-team.away {{ flex-direction:column; text-align:right; }} .match-overview-team.home {{ flex-direction:column; align-items:flex-start; }} .match-overview-team.away > span:last-child {{ text-align:right; }} .team-logo {{ width:40px; height:40px; flex-basis:40px; }} .match-overview-score {{ min-width:65px; padding:9px 7px; border-radius:12px; font-size:18px; }} .match-overview-foot {{ align-items:flex-start; flex-wrap:wrap; }} .match-time-card {{ padding:9px 7px; }} .match-time-card > div {{ grid-template-columns:repeat(3,minmax(0,1fr))!important; gap:4px!important; }} .match-time-card > div > div {{ padding:7px 3px!important; }} .match-time-card .time-value {{ font-size:12px!important; }} .detail-share-card {{ padding:15px; }} .match-image-tools > * {{ flex:1 1 auto; }} .match-image-tools a[hidden] {{ display:none!important; }} .detail-analytics[open] > :not(summary) {{ margin-left:9px; margin-right:9px; }} }}
+                @media(max-width:380px) {{ body .container.detail-shell {{ padding-right:10px; padding-left:10px; }} .match-overview-title {{ gap:4px; font-size:12px; }} .team-logo {{ width:34px; height:34px; flex-basis:34px; }} .match-overview-score {{ min-width:56px; font-size:15px; }} .detail-top-actions .back-btn,.detail-top-actions .follow-match-btn,.detail-coupon-btn {{ font-size:10px; }} }}
             </style>
         </head><body>
-            <!-- Indicateur de refresh automatique -->
-            <div class="auto-refresh-indicator">
-                🔄 Auto-refresh dans <span id="refresh-countdown" class="refresh-countdown">30</span>s
-            </div>
-
                 <div class="container detail-shell">
-                <a href="/" class="back-btn">&larr; Retour à la liste</a>
-                <a href="/coupon" class="back-btn" style="margin-left:12px">✦ Générer un coupon</a>
-                <div class="follow-match-actions">{('<button type="button" class="follow-match-btn" id="follow-match-button">☆ Suivre ce match</button>' if get_current_user() else '<a class="back-btn" href="/login">Connectez-vous pour suivre ce match</a>')}<span class="follow-match-state" id="follow-match-state" role="status" aria-live="polite"></span></div>
+                <header class="detail-topbar">
+                    <div class="detail-brand"><a href="/">ORACXPRED</a><span>Centre de match</span></div>
+                    <div class="detail-top-actions">
+                        <a href="/" class="back-btn">← Matchs</a>
+                        <div class="follow-match-actions">{('<button type="button" class="follow-match-btn" id="follow-match-button">☆ Suivre</button>' if get_current_user() else '<a class="follow-match-btn" href="/login">Connectez-vous pour suivre</a>')}<span class="follow-match-state" id="follow-match-state" role="status" aria-live="polite"></span></div>
+                        <a href="/coupon" class="detail-coupon-btn">✦ Générer un coupon</a>
+                    </div>
+                </header>
                 <script type="application/json" id="match-follow-data">{match_follow_json}</script>
                 {match_follow_script}
                 {f'<div class="feed-stale-note">Flux {feed_source} utilisé · données du {feed_updated_at.strftime("%d/%m/%Y %H:%M UTC")}{" (cache ancien)" if feed_is_stale else ""}</div>' if feed_source != '888starz' and feed_updated_at else ''}
-                <div class="match-overview">
-                    <div class="match-overview-meta"><span class="match-overview-competition">{league_logo_html}{html.escape(str(league))} · {sport_logo_html}{html.escape(str(sport))}</span><strong>{statut_match}</strong></div>
-                    <h2 class="match-overview-title"><span class="match-overview-team home">{team1_logo_html}<span>{html.escape(str(team1))}</span></span><span class="match-overview-score">{score1 if statut_match != 'PAS DÉBUTÉ' else '–'} : {score2 if statut_match != 'PAS DÉBUTÉ' else '–'}</span><span class="match-overview-team away">{team2_logo_html}<span>{html.escape(str(team2))}</span></span></h2>
+                <nav class="detail-jump-nav" aria-label="Sections du détail"><a href="#match-card">Match</a><a href="#prediction-zone">Prédictions</a><a href="#detail-image">Image</a><a href="#detail-analytics">Cotes & données</a></nav>
+                <div class="match-overview" id="match-card">
+                    <div class="match-overview-meta"><span class="match-overview-competition">{league_logo_html}{html.escape(str(league))} · {sport_logo_html}{html.escape(str(sport))}</span><strong id="match-status-live" class="match-status-badge {'live' if 'EN COURS' in statut_match else 'finished' if statut_match == 'TERMINÉ' else 'upcoming'}">{statut_match}</strong></div>
+                    <h1 class="match-overview-title"><span class="match-overview-team home">{team1_logo_html}<span>{html.escape(str(team1))}</span></span><span class="match-overview-score" id="match-score-live">{score1 if statut_match != 'PAS DÉBUTÉ' else '–'} : {score2 if statut_match != 'PAS DÉBUTÉ' else '–'}</span><span class="match-overview-team away">{team2_logo_html}<span>{html.escape(str(team2))}</span></span></h1>
+                    <div class="match-overview-foot"><span>{html.escape(kickoff_label)}</span><span id="match-updated-label">Flux 888Starz · actualisé à l’ouverture</span><button type="button" id="refresh-match-score" aria-label="Actualiser le score">↻ Actualiser</button></div>
                 </div>
+                <script>(function(){{const data=JSON.parse(document.getElementById('match-follow-data').textContent),score=document.getElementById('match-score-live'),status=document.getElementById('match-status-live'),updated=document.getElementById('match-updated-label'),refresh=document.getElementById('refresh-match-score');if(!score||!status)return;async function refreshScore(){{if(document.hidden)return;if(refresh)refresh.disabled=true;try{{const response=await fetch('/api/feed',{{headers:{{Accept:'application/json'}},cache:'no-store'}});if(!response.ok)throw new Error();const feed=await response.json(),match=(feed.Value||[]).find(item=>String(item.I)===String(data.match_id));if(!match)throw new Error();const sc=match.SC&&typeof match.SC==='object'?match.SC:{{}},fs=sc.FS&&typeof sc.FS==='object'?sc.FS:{{}},parse=value=>value===null||value===undefined||value===''?null:Number(value),home=parse(fs.S1??fs['1']),away=parse(fs.S2??fs['2']),clock=String(sc.TSS||sc.SLS||sc.CPS||sc.I||''),minute=Number(sc.TS)>0?Math.floor(Number(sc.TS)/60):((clock.match(/(\\d+)\\s*['′]/)||[])[1]?Number((clock.match(/(\\d+)\\s*['′]/)||[])[1]):0),terminal=match.F===true||/(finished|final|termin|terminé|termine|ended|full time)/i.test(clock),live=minute>0||/(live|en cours|1st half|2nd half|mi-temps)/i.test(clock),nextStatus=terminal?'TERMINÉ':live?('EN COURS'+(minute?' ('+minute+'′)':'')):'PAS DÉBUTÉ';if(home!==null&&away!==null&&Number.isFinite(home)&&Number.isFinite(away))score.textContent=(live||terminal)?home+' : '+away:'– : –';status.textContent=nextStatus;status.className='match-status-badge '+(terminal?'finished':live?'live':'upcoming');if(updated)updated.textContent=(feed.stale?'Cache 888Starz · ':'Flux actualisé · ')+new Date(feed.updated_at||Date.now()).toLocaleTimeString('fr-FR',{{hour:'2-digit',minute:'2-digit'}})}}catch(_){{if(updated)updated.textContent='Actualisation momentanément indisponible'}}finally{{if(refresh)refresh.disabled=false}}}}if(refresh)refresh.addEventListener('click',refreshScore);setInterval(refreshScore,30000);document.addEventListener('visibilitychange',()=>{{if(!document.hidden)refreshScore()}})}})();</script>
 
                 <!-- 🕐 HEURES DE COMMENCEMENT ET FIN -->
                 <div class='match-time-card'>
@@ -3258,16 +3346,21 @@ def match_details(match_id):
                 </div>
 
                 {prediction_section_html}
-                <div class="match-image-tools">
-                    <button type="button" id="create-match-image">✦ Créer l’image du match</button>
-                    <a id="download-match-image" hidden download="oracxpred-match.png">Télécharger le PNG</a>
-                </div>
-                <p id="match-image-error" role="status" style="color:#b44b4b"></p>
-                <img id="match-image-preview" class="match-image-preview" alt="Image du match générée" hidden>
+                <section class="detail-share-card" id="detail-image">
+                    <div><span class="detail-eyebrow">À PARTAGER</span><h2>Votre carte du match</h2><p>Les équipes, les logos et le conseil des modèles dans une image nette.</p></div>
+                    <div class="match-image-tools">
+                        <button type="button" id="create-match-image">✦ Créer l’image</button>
+                        <a id="download-match-image" hidden download="oracxpred-match.png">Télécharger le PNG</a>
+                        <button type="button" id="copy-match-link" class="share-secondary">Copier le lien</button>
+                    </div>
+                    <p id="match-image-error" class="match-image-error" role="status"></p>
+                    <img id="match-image-preview" class="match-image-preview" alt="Carte du match générée" hidden>
+                </section>
                 <script type="application/json" id="match-image-data">{match_image_json}</script>
                 {match_image_script}
-                <details class="detail-analytics">
-                <summary>Statistiques, graphiques et cotes du match</summary>
+                <script>(function(){{const button=document.getElementById('copy-match-link');if(button)button.addEventListener('click',async()=>{{try{{await navigator.clipboard.writeText(location.href);button.textContent='Lien copié ✓'}}catch(_){{button.textContent='Copie indisponible'}}setTimeout(()=>button.textContent='Copier le lien',2200)}})}})();</script>
+                <details class="detail-analytics" id="detail-analytics">
+                <summary>Données du match et toutes les cotes</summary>
                 <h3>Statistiques principales</h3>
                 <table class="stats-table">
                     <tr><th>Statistique</th><th>{team1}</th><th>{team2}</th></tr>
