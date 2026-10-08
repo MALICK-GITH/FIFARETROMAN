@@ -257,6 +257,67 @@ def render_match_section(analysis, home, away):
             )
     probability_html = "<div class='pl-probabilities'>" + "".join(outcome_rows) + "</div>" if outcome_rows else ""
 
+    def graph_category(pick):
+        family = str(pick.get("family") or "").lower()
+        if family == "1x2":
+            return "1x2"
+        if "score exact" in family:
+            return "score"
+        if "pair" in family or "impair" in family or "parity" in family:
+            return "parity"
+        if "total" in family or "over" in family or "under" in family or "marquent" in family:
+            return "goals"
+        return "other"
+
+    supported_graph_candidates = [
+        pick for pick in markets if isinstance(pick, dict)
+        and int(pick.get("provider_count", 0) or 0) >= 2
+    ]
+    graph_candidates = sorted(
+        supported_graph_candidates or (pick for pick in markets if isinstance(pick, dict)),
+        key=lambda pick: (int(pick.get("provider_count", 0) or 0), pct(pick)),
+        reverse=True,
+    )[:32]
+    graph_rows = []
+    for pick in graph_candidates:
+        try:
+            probability = pct(pick)
+            agreement = int(pick.get("provider_count", 0) or 0)
+            provider_total = max(0, int(pick.get("provider_total", 0) or 0))
+            agreement_pct = min(100.0, agreement / provider_total * 100) if provider_total else 0
+        except (TypeError, ValueError):
+            continue
+        label = family_title(pick) + " · " + selection(pick.get("selection"))
+        fair = pick.get("fair_odds")
+        try:
+            fair_label = f"{float(fair):.2f}" if fair is not None else "—"
+        except (TypeError, ValueError):
+            fair_label = "—"
+        graph_rows.append(
+            f"<div class='pl-graph-row' data-category='{graph_category(pick)}' "
+            f"data-probability='{probability:.1f}' data-agreement='{agreement_pct:.1f}' "
+            f"data-agreement-label='{agreement}/{provider_total} moteurs'>"
+            f"<div class='pl-graph-label'><span>{safe(label)}</span><b class='pl-graph-value'>{probability:.1f}%</b></div>"
+            f"<div class='pl-graph-track' role='img' aria-label='Probabilité estimée {probability:.1f}%'>"
+            f"<i style='width:{probability:.1f}%'></i></div>"
+            f"<small>Accord {agreement}/{provider_total} · Cote juste {safe(fair_label)}</small></div>"
+        )
+    advanced_graph_html = (
+        "<details class='pl-advanced-chart'><summary>Graphiques avancés · comparer les marchés</summary>"
+        "<p>Compare les estimations réelles des moteurs. Le mode accord montre la part des moteurs qui soutiennent chaque choix.</p>"
+        "<div class='pl-graph-controls' role='group' aria-label='Filtrer les marchés'>"
+        "<button type='button' data-filter='all' aria-pressed='true'>Tous</button>"
+        "<button type='button' data-filter='1x2' aria-pressed='false'>1X2</button>"
+        "<button type='button' data-filter='goals' aria-pressed='false'>Buts</button>"
+        "<button type='button' data-filter='parity' aria-pressed='false'>Pair / impair</button>"
+        "<button type='button' data-filter='score' aria-pressed='false'>Score exact</button></div>"
+        "<div class='pl-graph-controls pl-graph-modes' role='group' aria-label='Mesure du graphique'>"
+        "<button type='button' data-mode='probability' aria-pressed='true'>Probabilité</button>"
+        "<button type='button' data-mode='agreement' aria-pressed='false'>Accord des moteurs</button></div>"
+        f"<div class='pl-graph-rows'>{''.join(graph_rows) or '<div class=\"pl-empty\">Aucune estimation disponible pour tracer le graphique.</div>'}</div>"
+        "</details>"
+    )
+
     def market_table(family, title, limit=12, show_unavailable=False):
         rows = [p for p in markets if p.get("family") == family]
         rows.sort(key=lambda p: (p.get("provider_count", 0), pct(p)), reverse=True)
@@ -340,6 +401,7 @@ def render_match_section(analysis, home, away):
         .pl-team-scores{{padding:11px;border-radius:10px;background:#ffffff09}}.pl-team-scores>small{{color:#9db6c9;font-size:9px;font-weight:800;letter-spacing:.08em}}.pl-team-scores>div{{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:8px;margin-top:9px}}.pl-team-scores span{{display:flex;align-items:center;gap:7px;color:#e5edf4;font-size:10px;overflow-wrap:anywhere}}.pl-team-scores span:last-child{{justify-content:flex-end}}.pl-team-scores b{{color:#70e9c4;font-size:21px}}.pl-team-scores i{{color:#8198aa;font-style:normal}}
         .pl-radar-wrap{{width:min(100%,440px);margin:0 auto}}.pl-radar{{display:block;width:100%;height:auto;overflow:visible}}.pl-radar-grid{{fill:none;stroke:#ffffff20;stroke-width:1}}.pl-radar-spoke{{stroke:#ffffff1c;stroke-width:1}}.pl-radar-label{{fill:#c4d1dc;font:9px Arial,sans-serif}}.pl-radar-home{{fill:#ef535033;stroke:#ef5350;stroke-width:2.5}}.pl-radar-away{{fill:#4c9aff33;stroke:#4c9aff;stroke-width:2.5}}.pl-radar-legend{{display:flex;justify-content:center;gap:16px;flex-wrap:wrap;color:#e2eaf1;font-size:10px}}.pl-radar-legend span{{display:inline-flex;align-items:center;gap:6px;max-width:45%;overflow-wrap:anywhere}}.pl-radar-legend i{{width:9px;height:9px;flex:none;border-radius:50%}}.pl-radar-legend i.home{{background:#ef5350}}.pl-radar-legend i.away{{background:#4c9aff}}.pl-radar-scale{{display:block;margin:8px 0;color:#9eb1c1;text-align:center;font-size:9px}}.pl-radar-values{{display:grid;gap:3px;margin:10px auto 0;max-width:380px}}.pl-radar-values>div{{display:grid;grid-template-columns:minmax(0,1fr) 72px 72px;gap:8px;align-items:center;padding:6px 8px;border-radius:7px;background:#ffffff08;font-size:9px}}.pl-radar-values>div>span{{color:#c4d1dc}}.pl-radar-values b{{text-align:right}}.pl-radar-values .home{{color:#ff7777}}.pl-radar-values .away{{color:#78b5ff}}.pl-radar-values-head{{background:#ffffff12!important;font-weight:800}}
         .pl-probabilities{{display:grid;gap:10px}}.pl-prob>div{{display:flex;justify-content:space-between;margin-bottom:4px}}.pl-prob span,.pl-prob b{{font-size:10px}}.pl-prob span{{color:#dce7ef}}.pl-prob b{{color:#fff}}.pl-prob>i{{display:block;height:6px;overflow:hidden;border-radius:8px;background:#ffffff1a}}.pl-prob u{{display:block;height:100%;border-radius:8px;background:linear-gradient(90deg,#37c995,#80ebbd)}}
+        .pl-advanced-chart{{margin-top:12px;border:1px solid #6ee7c044;border-radius:13px;background:#07101b66;overflow:hidden}}.pl-advanced-chart>summary{{padding:13px;color:#f4f7fb;font-size:12px;font-weight:850;cursor:pointer;list-style:none}}.pl-advanced-chart>summary::-webkit-details-marker{{display:none}}.pl-advanced-chart>summary::after{{content:'＋';float:right;color:#79edc6;font-size:16px}}.pl-advanced-chart[open]>summary::after{{content:'−'}}.pl-advanced-chart>p{{margin:0 13px 10px;color:#9eb1c1;font-size:10px;line-height:1.45}}.pl-graph-controls{{display:flex;gap:6px;flex-wrap:wrap;padding:0 13px 9px}}.pl-graph-controls button{{min-height:32px;padding:6px 10px;border:1px solid #ffffff1c;border-radius:999px;background:#ffffff08;color:#b9c9d6;font:700 9px Arial,sans-serif;cursor:pointer}}.pl-graph-controls button[aria-pressed='true']{{border-color:#6ee7c077;background:#1e806933;color:#8cf0ce}}.pl-graph-rows{{display:grid;gap:8px;padding:2px 13px 14px}}.pl-graph-row{{padding:8px 9px;border:1px solid #ffffff10;border-radius:9px;background:#ffffff06}}.pl-graph-row[hidden]{{display:none}}.pl-graph-label{{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:5px}}.pl-graph-label span{{min-width:0;color:#e8eff5;font-size:10px;overflow-wrap:anywhere}}.pl-graph-value{{flex:none;color:#79edc6;font-size:10px}}.pl-graph-track{{height:7px;overflow:hidden;border-radius:99px;background:#ffffff16}}.pl-graph-track i{{display:block;height:100%;border-radius:inherit;background:linear-gradient(90deg,#37c995,#80ebbd);transition:width .24s ease}}.pl-graph-row small{{display:block;margin-top:5px;color:#91a8ba;font-size:8px}}
         .pl-market-grid{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}}.pl-market-grid>.pl-section{{margin-top:12px}}.pl-picks{{display:grid;gap:5px}}.pl-pick{{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px;border-radius:8px;background:#ffffff09}}.pl-pick>div{{display:grid;gap:3px;min-width:0}}.pl-pick b{{color:#eaf1f7;font-size:9px;overflow-wrap:anywhere}}.pl-pick small{{color:#91a8ba;font-size:8px}}.pl-pick>strong{{color:#75e8c4;font-size:10px;text-align:right;white-space:nowrap}}.pl-pick>strong small{{display:block;margin-top:2px;color:#f0cf83;font-weight:600}}.pl-empty{{padding:10px;color:#9eb1c1;font-size:10px}}.pl-notes{{color:#b9c9d6;font-size:10px;line-height:1.5}}.pl-notes p{{margin:5px 0}}.pl-foot{{margin-top:11px;color:#91a5b7;font-size:9px;line-height:1.5}}
         @media(max-width:640px){{.match-prediction-layout{{margin:13px 0;padding:11px;border-radius:15px}}.pl-head h3{{font-size:17px}}.pl-head p{{font-size:9px}}.pl-count{{font-size:8px;padding:6px 7px}}.pl-model-grid,.pl-market-grid,.pl-provenance{{grid-template-columns:1fr}}.pl-section,.pl-market-grid>.pl-section{{margin-top:9px;padding:11px}}}}
         .pl-quick-markets{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:12px}}.pl-quick-title{{grid-column:1/-1;margin:0;color:#dce8f1;font-size:11px}}.pl-quick-market{{min-width:0;padding:12px;border:1px solid #ffffff20;border-radius:13px;background:#ffffff0b}}.pl-quick-market h4{{margin:0 0 9px;color:#dce8f1;font-size:11px}}.pl-quick-pick{{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 8px;padding:7px 0;border-top:1px solid #ffffff12}}.pl-quick-pick span{{color:#f4f7fb;font-size:10px;font-weight:750;overflow-wrap:anywhere}}.pl-quick-pick>b{{color:#78e8c1;font-size:11px}}.pl-quick-pick small{{grid-column:1/-1;color:#9eb1c1;font-size:9px}}.pl-quick-unavailable{{margin:0;color:#abb8c8;font-size:10px}}.pl-deep-dive{{margin-top:12px;border:1px solid #ffffff20;border-radius:13px;background:#ffffff08;overflow:hidden}}.pl-deep-dive>summary{{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:14px;color:#f4f7fb;font-size:12px;font-weight:800;cursor:pointer;list-style:none}}.pl-deep-dive>summary::-webkit-details-marker{{display:none}}.pl-deep-dive>summary::after{{content:'＋';color:#79edc6;font-size:17px}}.pl-deep-dive[open]>summary::after{{content:'−'}}.pl-deep-dive[open]>:not(summary){{margin-left:12px;margin-right:12px}}@media(max-width:640px){{.pl-quick-markets{{grid-template-columns:1fr}}.pl-deep-dive>summary{{padding:12px}}}}
@@ -348,6 +410,8 @@ def render_match_section(analysis, home, away):
         <span class="pl-count">{analysis.get('providers_ok', 0)}/{analysis.get('providers_total', 0)} actifs</span></header>
       {consensus}
       <div class="pl-quick-markets"><h4 class="pl-quick-title">Marchés clés</h4>{quick_market('Pair / impair', 'Pair / impair', 2)}{quick_market('Score exact', 'Score exact', 3)}</div>
+      {advanced_graph_html}
+      <script>(function(){{const root=document.currentScript.previousElementSibling;if(!root||!root.matches('.pl-advanced-chart'))return;let filter='all',mode='probability';const rows=[...root.querySelectorAll('.pl-graph-row')],filters=root.querySelectorAll('[data-filter]'),modes=root.querySelectorAll('[data-mode]');function render(){{rows.forEach(row=>{{const visible=filter==='all'||row.dataset.category===filter;row.hidden=!visible;if(!visible)return;const value=Number(row.dataset[mode])||0,fill=row.querySelector('.pl-graph-track i'),label=row.querySelector('.pl-graph-value'),track=row.querySelector('.pl-graph-track');fill.style.width=Math.max(0,Math.min(100,value))+'%';label.textContent=mode==='probability'?value.toFixed(1)+'%':row.dataset.agreementLabel+' · '+value.toFixed(0)+'%';track.setAttribute('aria-label',mode==='probability'?'Probabilité estimée '+value.toFixed(1)+'%':'Accord '+row.dataset.agreementLabel)}})}}filters.forEach(button=>button.addEventListener('click',()=>{{filter=button.dataset.filter;filters.forEach(item=>item.setAttribute('aria-pressed',String(item===button)));render()}}));modes.forEach(button=>button.addEventListener('click',()=>{{mode=button.dataset.mode;modes.forEach(item=>item.setAttribute('aria-pressed',String(item===button)));render()}}));render()}})();</script>
       <details class="pl-provenance-fold"><summary>Sources et actualisation <span>{safe(str(source_name))} · {safe(str(feed_time))}</span></summary>{provenance_html}</details>
       <details class="pl-deep-dive"><summary>Analyses détaillées · modèles, radar et marchés</summary>
         {section('Prédictions par modèle', '<div class="pl-model-grid">' + ''.join(provider_html(p) for p in providers) + '</div>', collapsible=True)}
