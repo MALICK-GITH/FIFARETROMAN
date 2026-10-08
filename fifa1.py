@@ -2972,7 +2972,50 @@ def match_details(match_id):
             },
         }
         match_follow_json = json.dumps(match_follow_payload, ensure_ascii=True).replace("<", "\\u003c")
-        match_follow_script = r'''<script>(function(){const button=document.getElementById('follow-match-button'),state=document.getElementById('follow-match-state');if(!button)return;const data=JSON.parse(document.getElementById('follow-match-data').textContent),endpoint='/api/matches/'+encodeURIComponent(data.match_id)+'/follow';async function sync(){try{const response=await fetch(endpoint,{headers:{Accept:'application/json'}});if(response.status===401){button.textContent='Connectez-vous pour suivre';button.disabled=true;return}const result=await response.json();if(!response.ok)throw new Error(result.error||'Suivi indisponible');button.dataset.followed=String(result.followed);button.textContent=result.followed?'✓ Match suivi':'☆ Suivre ce match';button.classList.toggle('is-following',result.followed)}catch(_){state.textContent='Suivi momentanément indisponible.'}}button.addEventListener('click',async()=>{button.disabled=true;state.textContent='';try{const followed=button.dataset.followed==='true',response=await fetch(endpoint,{method:followed?'DELETE':'POST',headers:{'Content-Type':'application/json','Accept':'application/json'},body:followed?undefined:JSON.stringify(data)}),result=await response.json();if(!response.ok)throw new Error(result.error||'Action impossible');button.dataset.followed=String(result.followed);button.textContent=result.followed?'✓ Match suivi':'☆ Suivre ce match';button.classList.toggle('is-following',result.followed);state.textContent=result.message||'Votre suivi a été actualisé.'}catch(error){state.textContent=error.message||'Impossible de modifier le suivi.'}finally{button.disabled=false}});sync()})();</script>'''
+        match_follow_script = r'''<script>
+        (function(){
+          function initMatchFollow(){
+            const button=document.getElementById('follow-match-button');
+            const state=document.getElementById('follow-match-state');
+            const dataNode=document.getElementById('match-follow-data');
+            if(!button||!state||!dataNode)return;
+            let data;
+            try{data=JSON.parse(dataNode.textContent||'{}')}catch(_){state.textContent='Impossible de lire les informations de suivi.';return}
+            if(!data.match_id)return;
+            const endpoint='/api/matches/'+encodeURIComponent(data.match_id)+'/follow';
+            async function readResult(response){
+              const contentType=response.headers.get('content-type')||'';
+              if(!contentType.includes('application/json'))throw new Error(response.status===401?'Connectez-vous pour suivre ce match.':'Réponse invalide du serveur.');
+              const result=await response.json();
+              if(!response.ok)throw new Error(result.error||'Action impossible.');
+              return result;
+            }
+            function apply(result){
+              button.dataset.followed=String(Boolean(result.followed));
+              button.textContent=result.followed?'✓ Match suivi':'☆ Suivre ce match';
+              button.classList.toggle('is-following',Boolean(result.followed));
+            }
+            async function sync(){
+              try{apply(await readResult(await fetch(endpoint,{headers:{Accept:'application/json'}})))}
+              catch(error){state.textContent=error.message||'Suivi momentanément indisponible.'}
+            }
+            button.addEventListener('click',async function(){
+              if(button.disabled)return;
+              button.disabled=true;state.textContent='';
+              try{
+                const followed=button.dataset.followed==='true';
+                const response=await fetch(endpoint,{method:followed?'DELETE':'POST',headers:{'Content-Type':'application/json','Accept':'application/json'},body:followed?undefined:JSON.stringify(data)});
+                const result=await readResult(response);apply(result);
+                state.textContent=result.message||(result.followed?'Match ajouté à votre suivi.':'Match retiré de votre suivi.');
+              }catch(error){state.textContent=error.message||'Impossible de modifier le suivi.'}
+              finally{button.disabled=false}
+            });
+            sync();
+          }
+          if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',initMatchFollow,{once:true});
+          else initMatchFollow();
+        })();
+        </script>'''
         match_image_script = r'''<script>
           (function(){
             const button=document.getElementById('create-match-image');
@@ -3292,7 +3335,7 @@ def match_details(match_id):
                 .detail-shell .back-btn,.detail-coupon-btn,.follow-match-btn {{ display:inline-flex; min-height:40px; align-items:center; justify-content:center; gap:7px; padding:9px 13px; border:1px solid #e2e5ef; border-radius:12px; background:#fff; color:#5965c7; font-size:12px; font-weight:800; text-decoration:none; cursor:pointer; transition:transform .16s ease,box-shadow .16s ease,background .16s ease; }}
                 .detail-shell .back-btn:hover,.detail-coupon-btn:hover,.follow-match-btn:hover {{ transform:translateY(-1px); box-shadow:0 5px 15px #27345114; }}
                 .detail-coupon-btn {{ border-color:transparent; background:linear-gradient(135deg,#6676df,#7651a8); color:#fff; }}
-                .follow-match-actions {{ display:flex; align-items:center; gap:6px; margin:0; }} .follow-match-btn {{ min-height:40px; }} .follow-match-btn.is-following {{ background:#eef8f2; border-color:#b9e4c8; color:#237449; }} .follow-match-state {{ position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0,0,0,0); }}
+                .follow-match-actions {{ display:flex; align-items:center; gap:6px; margin:0; }} .follow-match-btn {{ min-height:40px; }} .follow-match-btn.is-following {{ background:#eef8f2; border-color:#b9e4c8; color:#237449; }} .follow-match-state {{ color:#738096; font-size:11px; }} .follow-match-state:empty {{ display:none; }}
                 .detail-jump-nav {{ position:sticky; top:0; z-index:30; display:flex; gap:6px; margin:0 -2px 16px; padding:9px 2px; overflow-x:auto; border-bottom:1px solid #e7e9f1; background:#f7f8fcf2; backdrop-filter:blur(12px); scrollbar-width:none; }} .detail-jump-nav::-webkit-scrollbar {{ display:none; }} .detail-jump-nav a {{ flex:none; padding:8px 12px; border:1px solid transparent; border-radius:999px; color:#667087; font-size:11px; font-weight:800; text-decoration:none; }} .detail-jump-nav a:hover {{ border-color:#e0e3f2; background:#fff; color:#5965c7; }}
                 .match-overview {{ margin:0 0 12px; padding:clamp(18px,3vw,30px); border:1px solid #e2e5ef; border-radius:22px; background:linear-gradient(145deg,#fff 40%,#f3f2ff); box-shadow:0 10px 30px #20283a0b; }}
                 .match-overview-meta {{ color:#737e94; font-size:11px; }} .match-overview-meta strong {{ flex:none; }} .match-overview-competition {{ max-width:78%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }}
