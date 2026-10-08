@@ -38,6 +38,8 @@ class MarketFamily(str, Enum):
     TOTAL_GOALS = "TOTAL_GOALS"
     BTTS = "BTTS"
     EXACT_SCORE = "EXACT_SCORE"
+    HANDICAP = "HANDICAP"
+    TEAM_TOTALS = "TEAM_TOTALS"
 
 class ConsensusStatus(str, Enum):
     CONSENSUS_REACHED = "CONSENSUS_REACHED"
@@ -176,6 +178,20 @@ class ProviderClients:
         return result
     
     @staticmethod
+    def query_parity_ai_live(min_margin: float = 0.05, league: str = None, timeout: float = 4.0) -> Optional[Dict]:
+        """Query ParityAI Live Bets API - détecte les value bets en temps réel"""
+        import urllib.parse
+        params = {"minMargin": str(min_margin)}
+        if league:
+            params["league"] = league
+        q = urllib.parse.urlencode(params)
+        url = f"https://fifa-ai-trainer.lovable.app/api/public/live?{q}"
+        logger.info(f"Querying ParityAI Live Bets (min_margin={min_margin})")
+        result = ProviderClients._make_request(url, "GET", timeout=timeout)
+        logger.info(f"ParityAI Live result: {'OK' if result else 'FAILED'}")
+        return result
+    
+    @staticmethod
     @lru_cache(maxsize=100)
     def query_fury_x1(league: str, home: str, away: str, timeout: float = 4.0) -> Optional[Dict]:
         """Query FURY X1 API avec cache"""
@@ -310,6 +326,7 @@ class Normalizer:
 
     @staticmethod
     def parse_parity_ai(data: Dict) -> List[NormalizedPrediction]:
+        """Parse ParityAI avec toutes les fonctionnalités disponibles"""
         preds = []
         if not data or not data.get("prediction"):
             return preds
@@ -317,6 +334,7 @@ class Normalizer:
         res = p.get("result", {})
         xg = p.get("expectedGoals", {})
         
+        # 1X2
         probs = res.get("probabilities", {})
         h = safe_float_prob(probs.get("home"))
         d = safe_float_prob(probs.get("draw"))
@@ -327,16 +345,37 @@ class Normalizer:
                 probabilities=normalize_simplex({"1": h, "X": d, "2": a}),
                 expected_goals={"home": xg.get("home"), "away": xg.get("away")}
             ))
+        
+        # Double Chance
+        dc = res.get("doubleChance", {})
+        if dc:
+            dc_1x = safe_float_prob(dc.get("1X"))
+            dc_12 = safe_float_prob(dc.get("12"))
+            dc_x2 = safe_float_prob(dc.get("X2"))
+            if dc_1x is not None:
+                preds.append(NormalizedPrediction(
+                    provider="ParityAI", family=MarketFamily.DOUBLE_CHANCE, line=None,
+                    probabilities=normalize_simplex({"1X": dc_1x, "X2": 1.0 - dc_1x}),
+                    expected_goals={"home": xg.get("home"), "away": xg.get("away")}
+                ))
+            if dc_12 is not None:
+                preds.append(NormalizedPrediction(
+                    provider="ParityAI", family=MarketFamily.DOUBLE_CHANCE, line=None,
+                    probabilities=normalize_simplex({"12": dc_12, "X": 1.0 - dc_12}),
+                    expected_goals={"home": xg.get("home"), "away": xg.get("away")}
+                ))
+            if dc_x2 is not None:
+                preds.append(NormalizedPrediction(
+                    provider="ParityAI", family=MarketFamily.DOUBLE_CHANCE, line=None,
+                    probabilities=normalize_simplex({"X2": dc_x2, "1X": 1.0 - dc_x2}),
+                    expected_goals={"home": xg.get("home"), "away": xg.get("away")}
+                ))
             
-        btts = res.get("bothTeamsToScore", {})
-        y = safe_float_prob(btts.get("yes"))
-        n = safe_float_prob(btts.get("no"))
-        if y is not None and n is not None:
-            preds.append(NormalizedPrediction(
-                provider="ParityAI", family=MarketFamily.BTTS, line=None,
-                probabilities=normalize_simplex({"YES": y, "NO": n})
-            ))
-            
+        # BTTS (Note: ParityAI ne fournit pas BTTS selon la doc)
+        # btts = res.get("bothTeamsToScore", {})
+        # ... (gardé pour compatibilité future)
+        
+        # Totals (Over/Under)
         totals = p.get("totalGoals", {}).get("lines", [])
         for t in totals:
             line = float(t.get("line", 0))
@@ -347,6 +386,75 @@ class Normalizer:
                     provider="ParityAI", family=MarketFamily.TOTAL_GOALS, line=line,
                     probabilities=normalize_simplex({"OVER": o, "UNDER": u})
                 ))
+        
+        # Parity (Pair/Impair)
+        parity = p.get("parity", {}).get("probabilities", {})
+        even = safe_float_prob(parity.get("even"))
+        odd = safe_float_prob(parity.get("odd"))
+        if even is not None and odd is not None:
+            preds.append(NormalizedPrediction(
+                provider="ParityAI", family=MarketFamily.TOTAL_GOALS, line=0.5,
+                probabilities=normalize_simplex({"PAIR": even, "IMPAIR": odd})
+            ))
+        
+        # Team Totals (buts individuels par équipe)
+        team_totals = p.get("teamTotals", {})
+        if team_totals:
+            # Home team totals
+            home_lines = team_totals.get("home", [])
+            for ht in home_lines:
+                line = float(ht.get("line", 0))
+                o = safe_float_prob(ht.get("over"))
+                u = safe_float_prob(ht.get("under"))
+                if o is not None and u is not None and line >= 0:
+                    preds.append(NormalizedPrediction(
+                        provider="ParityAI", family=MarketFamily.TEAM_TOTALS, line=line,
+                        probabilities=normalize_simplex({"OVER": o, "UNDER": u}),
+                        expected_goals={"home": xg.get("home"), "away": xg.get("away")}
+                    ))
+            
+            # Away team totals
+            away_lines = team_totals.get("away", [])
+            for at in away_lines:
+                line = float(at.get("line", 0))
+                o = safe_float_prob(at.get("over"))
+                u = safe_float_prob(at.get("under"))
+                if o is not None and u is not None and line >= 0:
+                    preds.append(NormalizedPrediction(
+                        provider="ParityAI", family=MarketFamily.TEAM_TOTALS, line=line,
+                        probabilities=normalize_simplex({"OVER": o, "UNDER": u}),
+                        expected_goals={"home": xg.get("home"), "away": xg.get("away")}
+                    ))
+        
+        # Handicaps
+        handicaps = p.get("handicap", [])
+        for hc in handicaps:
+            line = float(hc.get("line", 0))
+            home_prob = safe_float_prob(hc.get("home"))
+            away_prob = safe_float_prob(hc.get("away"))
+            push_prob = safe_float_prob(hc.get("push"))
+            if home_prob is not None and away_prob is not None:
+                # Agréger home et push, away et push
+                home_total = home_prob + (push_prob or 0)
+                away_total = away_prob + (push_prob or 0)
+                preds.append(NormalizedPrediction(
+                    provider="ParityAI", family=MarketFamily.HANDICAP, line=line,
+                    probabilities=normalize_simplex({"HOME": home_total, "AWAY": away_total}),
+                    expected_goals={"home": xg.get("home"), "away": xg.get("away")}
+                ))
+        
+        # Correct Scores (top 3)
+        correct_scores = p.get("correctScore", [])
+        for cs in correct_scores[:3]:  # Top 3 scores les plus probables
+            score = cs.get("score")
+            prob = safe_float_prob(cs.get("probability"))
+            if score and prob is not None:
+                preds.append(NormalizedPrediction(
+                    provider="ParityAI", family=MarketFamily.EXACT_SCORE, line=None,
+                    probabilities={score: prob},
+                    expected_goals={"home": xg.get("home"), "away": xg.get("away")}
+                ))
+        
         return preds
 
     @staticmethod
