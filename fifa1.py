@@ -16,6 +16,7 @@ from collections import defaultdict
 from dotenv import load_dotenv
 from match_prediction_consensus import analyze_match, render_match_section
 from patterno_api import explain_match as explain_patterno
+from oracxpred_engine import analyze_match_oracxpred, OracxpredSystem
 from coupon_template import COUPON_TEMPLATE
 from tracking_service import (market_key_for, refresh_saved_results,
                               save_coupon as save_tracked_coupon, side_for, sync_tracking, tracking_data,
@@ -1704,6 +1705,51 @@ def admin_set_plan(user_id):
     if not is_admin():
         return redirect(url_for('user_login'))
     return redirect(url_for('admin.admin_users'))
+
+
+# ==================== ORACXPRED ENGINE TEST ROUTES ====================
+
+@app.route('/admin/test-oracxpred')
+def test_oracxpred():
+    """Endpoint de test pour le moteur ORACXPRED"""
+    if not session.get('user_id'):
+        return redirect(url_for('login'))
+    
+    user = User.query.get(session['user_id'])
+    if not user or not user.is_admin:
+        return jsonify({"error": "Admin only"}), 403
+    
+    try:
+        # Test avec un match réel
+        result = analyze_match_oracxpred(
+            home="Bayern Munich",
+            away="Real Madrid",
+            league="FIFA23. Penalty",
+            home_slug="bayern-munich",
+            away_slug="real-madrid",
+            bookmaker_odds={"1": 2.25, "X": 7.50, "2": 2.15}
+        )
+        return jsonify(result)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/admin/oracxpred-health')
+def oracxpred_health():
+    """Healthcheck des 5 APIs de prédiction ORACXPRED"""
+    if not session.get('user_id'):
+        return redirect(url_for('login'))
+    
+    user = User.query.get(session['user_id'])
+    if not user or not user.is_admin:
+        return jsonify({"error": "Admin only"}), 403
+    
+    try:
+        system = OracxpredSystem()
+        health = system.run_healthcheck()
+        return jsonify(health)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
 
 
 # Route d'inscription gérée par user_bp
