@@ -1,0 +1,173 @@
+{
+  "version": "1.0.0",
+  "environment": "production",
+  "last_updated": "2026-10-08",
+  "description": "Configuration exemple des APIs de production pour FIFA Betting - REMPLISSEZ LES SECRETS",
+  
+  "app": {
+    "name": "FIFA Betting",
+    "domain": "fifaretroman.onrender.com",
+    "url": "https://fifaretroman.onrender.com",
+    "secret_key": "CHANGEZ_CECI_POUR_UN_SECRET_GENERE_ALEATOIREMENT"
+  },
+  
+  "database": {
+    "type": "postgresql",
+    "url": "postgresql://USER:PASSWORD@HOST:PORT/DATABASE",
+    "host": "aws-0-eu-west-1.pooler.supabase.com",
+    "port": 5432,
+    "database": "postgres",
+    "user": "VOTRE_USER",
+    "password": "VOTRE_PASSWORD"
+  },
+  
+  "cron": {
+    "secret": "CHANGEZ_CECI_POUR_UN_SECRET_LONG_ET_COMPLEXE",
+    "endpoints": {
+      "health": "https://fifaretroman.onrender.com/cron/health",
+      "sync_matches": "https://fifaretroman.onrender.com/cron/sync-matches",
+      "update_results": "https://fifaretroman.onrender.com/cron/update-results",
+      "settle_pending": "https://fifaretroman.onrender.com/cron/settle-pending",
+      "collect_matches": "https://fifaretroman.onrender.com/cron/collect-matches",
+      "cleanup": "https://fifaretroman.onrender.com/cron/cleanup",
+      "stats": "https://fifaretroman.onrender.com/cron/stats"
+    }
+  },
+  
+  "apis": {
+    "match_data": {
+      "name": "888Starz Live Feed",
+      "base_url": "https://starz-relay-dash.lovable.app/api/888/live",
+      "full_url": "https://starz-relay-dash.lovable.app/api/888/live?sports=85&count=40&lng=fr&country=96",
+      "method": "GET",
+      "auth_required": false,
+      "timeout": 12,
+      "headers": {
+        "User-Agent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Mobile Safari/537.36",
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7",
+        "Cache-Control": "public, max-age=5",
+        "Referer": "https://888starz.bet/"
+      },
+      "cache_ttl": 5,
+      "critical": true
+    },
+    
+    "patterno": {
+      "name": "Patterno Historical Data",
+      "base_url": "https://pattern-match-finder.lovable.app/api/public/v1",
+      "endpoints": {
+        "predict": "/predict",
+        "teams": "/teams",
+        "leagues": "/leagues",
+        "h2h": "/h2h",
+        "explain": "/explain"
+      },
+      "method": "GET",
+      "auth_required": false,
+      "timeout": 12,
+      "headers": {
+        "User-Agent": "ORACXPRED/2.0"
+      },
+      "cache_ttl": 300
+    },
+    
+    "score_league": {
+      "name": "Score League IA",
+      "url": "https://score-league-api.lovable.app/api/public/predict",
+      "method": "POST",
+      "auth_required": false,
+      "timeout": 12,
+      "headers": {
+        "Content-Type": "application/json",
+        "User-Agent": "ORACXPRED/2.0"
+      }
+    },
+    
+    "ai_fifa_guru": {
+      "name": "AI FIFA Guru",
+      "url": "https://ai-fifa-guru.lovable.app/api/public/predict",
+      "method": "POST",
+      "auth_required": false,
+      "timeout": 12,
+      "training_matches": 147626,
+      "headers": {
+        "Content-Type": "application/json",
+        "User-Agent": "ORACXPRED/2.0"
+      }
+    },
+    
+    "parity_ai": {
+      "name": "ParityAI",
+      "base_url": "https://fifa-ai-trainer.lovable.app/api/public",
+      "endpoints": {
+        "predict": "/predict",
+        "model": "/model",
+        "markets": "/markets",
+        "live": "/live",
+        "settle": "/settle"
+      },
+      "method": "GET",
+      "auth_required": false,
+      "timeout": 12,
+      "training_matches": 181422,
+      "teams": 150,
+      "leagues": 27
+    },
+    
+    "fury_x1": {
+      "name": "FURY X1",
+      "url": "https://fury-insight-api.lovable.app/api/public/v1/predict",
+      "method": "POST",
+      "auth_required": false,
+      "timeout": 12,
+      "accuracy_1x2": 0.493
+    },
+    
+    "bynara": {
+      "name": "Bynara Router API",
+      "base_url": "https://router.bynara.id/v1",
+      "model": "laguna-s-2.1",
+      "method": "POST",
+      "auth_required": true,
+      "api_key": "VOTRE_CLE_API_BYNARA_ICI",
+      "timeout": 30
+    },
+    
+    "logo_shield": {
+      "name": "Logo Shield Buddy",
+      "url": "https://logo-shield-buddy.lovable.app/api/logo",
+      "method": "GET",
+      "auth_required": false,
+      "timeout": 6
+    },
+    
+    "assets_888starz": {
+      "name": "888Starz Assets",
+      "base_url": "https://888starz.bet/sfiles",
+      "method": "GET",
+      "auth_required": false,
+      "timeout": 6
+    }
+  },
+  
+  "communication": {
+    "whatsapp": {
+      "base_url": "https://wa.me",
+      "phone": null
+    },
+    "telegram": {
+      "inbox": "https://t.me/Roidesombres225",
+      "channel": "https://t.me/SOLITAIREHACK"
+    }
+  },
+  
+  "oracxpred_engine": {
+    "enabled": true,
+    "providers": ["patterno", "score_league", "ai_fifa_guru", "parity_ai", "fury_x1"],
+    "average_correlation": 0.65,
+    "min_quorum": 2,
+    "disagreement_threshold": 0.15,
+    "value_bet_threshold": 3.0
+  }
+}
