@@ -18,6 +18,7 @@ from match_prediction_consensus import analyze_match, render_match_section
 from patterno_api import explain_match as explain_patterno
 from oracxpred_engine import analyze_match_oracxpred, OracxpredSystem
 from smart_market_selector import analyze_match_with_smart_selector, SmartMarketSelector
+from hybrid_prediction_engine import analyze_match_hybrid, HybridPredictionEngine
 from coupon_template import COUPON_TEMPLATE
 from tracking_service import (market_key_for, refresh_saved_results,
                               save_coupon as save_tracked_coupon, side_for, sync_tracking, tracking_data,
@@ -1758,11 +1759,11 @@ def test_smart_selector():
     """Endpoint de test pour le Smart Market Selector"""
     if not session.get('user_id'):
         return redirect(url_for('login'))
-    
+
     user = User.query.get(session['user_id'])
     if not user or not user.is_admin:
         return jsonify({"error": "Admin only"}), 403
-    
+
     try:
         # Test avec un match réel
         result = analyze_match_with_smart_selector(
@@ -1775,6 +1776,76 @@ def test_smart_selector():
             selection_mode="weighted_random"
         )
         return jsonify(result)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/admin/test-hybrid-master')
+def test_hybrid_master():
+    """Endpoint de test pour le moteur hybride (MASTER only - rapide)"""
+    if not session.get('user_id'):
+        return redirect(url_for('login'))
+
+    user = User.query.get(session['user_id'])
+    if not user or not user.is_admin:
+        return jsonify({"error": "Admin only"}), 403
+
+    try:
+        # Test avec ORACXPRED/MASTER only (rapide, ~3s)
+        result = analyze_match_hybrid(
+            league="FC26. Penalty",
+            home="Bayern Munich",
+            away="Real Madrid",
+            home_slug="bayern-munich",
+            away_slug="real-madrid",
+            odds_1x2={"1": 2.25, "X": 7.50, "2": 2.15},
+            use_local=False  # MASTER only
+        )
+        return jsonify(result)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/admin/test-hybrid-full')
+def test_hybrid_full():
+    """Endpoint de test pour le moteur hybride (MASTER + LOCAL - complet mais lent)"""
+    if not session.get('user_id'):
+        return redirect(url_for('login'))
+
+    user = User.query.get(session['user_id'])
+    if not user or not user.is_admin:
+        return jsonify({"error": "Admin only"}), 403
+
+    try:
+        # Test avec MASTER + LOCAL (complet, ~10s)
+        result = analyze_match_hybrid(
+            league="FC26. Penalty",
+            home="Bayern Munich",
+            away="Real Madrid",
+            home_slug="bayern-munich",
+            away_slug="real-madrid",
+            odds_1x2={"1": 2.25, "X": 7.50, "2": 2.15},
+            use_local=True  # MASTER + LOCAL
+        )
+        return jsonify(result)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/admin/hybrid-health')
+def hybrid_health():
+    """Healthcheck du moteur hybride"""
+    if not session.get('user_id'):
+        return redirect(url_for('login'))
+
+    user = User.query.get(session['user_id'])
+    if not user or not user.is_admin:
+        return jsonify({"error": "Admin only"}), 403
+
+    try:
+        engine = HybridPredictionEngine()
+        health = engine.healthcheck()
+        return jsonify(health)
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
