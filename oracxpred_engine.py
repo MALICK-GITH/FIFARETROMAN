@@ -9,6 +9,7 @@ Providers:
   4. ParityAI
   5. FURY X1
   6. Score League Enhanced (batch support, custom lines)
+  7. ORACXPRED/MASTER (master consensus with provider ranking)
 """
 
 import math
@@ -253,6 +254,38 @@ class ProviderClients:
             logger.info(f"Score League Enhanced leagues result: OK")
             return result
         logger.info(f"Score League Enhanced leagues result: FAILED")
+        return None
+
+    @staticmethod
+    def query_oracxpred_master(league: str, home: str, away: str, odds_1x2: Optional[Dict[str, float]] = None, timeout: float = 10.0) -> Optional[Dict]:
+        """Query ORACXPRED/MASTER API - Master consensus with provider ranking (no cache due to odds dict)"""
+        url = "https://oracle-api-forecasts.lovable.app/api/public/v1/predict"
+        payload = {
+            "league": league,
+            "home": home,
+            "away": away
+        }
+        if odds_1x2:
+            payload["odds1x2"] = odds_1x2
+        logger.info(f"Querying ORACXPRED/MASTER: {home} vs {away}")
+        result = ProviderClients._make_request(url, "POST", payload, timeout)
+        if result:
+            logger.info(f"ORACXPRED/MASTER result: OK (version={result.get('version')}, execution={result.get('executionMs')}ms)")
+            return result
+        logger.info(f"ORACXPRED/MASTER result: FAILED")
+        return None
+
+    @staticmethod
+    @lru_cache(maxsize=5)
+    def query_oracxpred_master_health(timeout: float = 5.0) -> Optional[Dict]:
+        """Query ORACXPRED/MASTER health endpoint"""
+        url = "https://oracle-api-forecasts.lovable.app/api/public/v1/health"
+        logger.info("Querying ORACXPRED/MASTER health")
+        result = ProviderClients._make_request(url, "GET", None, timeout)
+        if result:
+            logger.info(f"ORACXPRED/MASTER health: {result.get('status')} ({result.get('online')}/{result.get('total')})")
+            return result
+        logger.info(f"ORACXPRED/MASTER health: FAILED")
         return None
 
 # ---------------------------------------------------------------------------
@@ -647,6 +680,100 @@ class Normalizer:
 
         return preds
 
+    @staticmethod
+    def parse_oracxpred_master(data: Dict) -> List[NormalizedPrediction]:
+        """Parse ORACXPRED/MASTER API response - extract master consensus recommendations"""
+        preds = []
+        if not data:
+            return preds
+
+        # Extract league statistics from leaguePrior
+        league_prior = data.get("leaguePrior")
+        sample = league_prior.get("matches") if league_prior else None
+        xg = data.get("expectedGoals")
+
+        # Extract markets (master consensus already computed)
+        markets = data.get("markets", [])
+        for market in markets:
+            # Only extract markets with CONSENSUS status
+            if market.get("status") != "CONSENSUS":
+                continue
+
+            family_str = market.get("family")
+            line = market.get("line")
+            pick = market.get("pick")
+            probability = market.get("probability")
+
+            # Map family string to MarketFamily enum
+            family_map = {
+                "1X2": MarketFamily.ONE_X_TWO,
+                "DOUBLE_CHANCE": MarketFamily.DOUBLE_CHANCE,
+                "BTTS": MarketFamily.BTTS,
+                "TOTAL": MarketFamily.TOTAL_GOALS,
+                "PARITY": MarketFamily.TOTAL_GOALS  # Parity uses TOTAL_GOALS with line=0.5
+            }
+
+            family = family_map.get(family_str)
+            if not family:
+                continue
+
+            # Create normalized prediction with the master consensus result
+            # Include all outcomes from probs
+            probs = market.get("probs", {})
+            if not probs and pick and probability is not None:
+                # If probs not available, create simple mapping
+                probs = {pick: probability}
+
+            preds.append(NormalizedPrediction(
+                provider="ORACXPRED/MASTER",
+                family=family,
+                line=line,
+                probabilities=probs,
+                expected_goals={"home": xg.get("home"), "away": xg.get("away")} if xg else None,
+                raw_sample_size=sample,
+                reported_confidence=market.get("confidence")
+            ))
+
+        # Also extract recommendations (best markets)
+        recommendations = data.get("recommendations", [])
+        for rec in recommendations:
+            # Check if already in markets to avoid duplicates
+            if any(p.family.value == rec.get("family") and p.line == rec.get("line") for p in preds):
+                continue
+
+            family_str = rec.get("family")
+            line = rec.get("line")
+            pick = rec.get("pick")
+            probability = rec.get("probability")
+
+            family_map = {
+                "1X2": MarketFamily.ONE_X_TWO,
+                "DOUBLE_CHANCE": MarketFamily.DOUBLE_CHANCE,
+                "BTTS": MarketFamily.BTTS,
+                "TOTAL": MarketFamily.TOTAL_GOALS,
+                "PARITY": MarketFamily.TOTAL_GOALS
+            }
+
+            family = family_map.get(family_str)
+            if not family:
+                continue
+
+            probs = rec.get("probs", {})
+            if not probs and pick and probability is not None:
+                probs = {pick: probability}
+
+            preds.append(NormalizedPrediction(
+                provider="ORACXPRED/MASTER",
+                family=family,
+                line=line,
+                probabilities=probs,
+                expected_goals={"home": xg.get("home"), "away": xg.get("away")} if xg else None,
+                raw_sample_size=sample,
+                reported_confidence=rec.get("confidence")
+            ))
+
+        return preds
+
 # ---------------------------------------------------------------------------
 # 5. ADVANCED CONSENSUS ALGORITHM (inchangé)
 # ---------------------------------------------------------------------------
@@ -791,7 +918,7 @@ class OracxpredSystem:
                 return {"status": "ERROR", "latency_ms": 0}
         
         # Exécuter en parallèle
-        with ThreadPoolExecutor(max_workers=6) as executor:
+        with ThreadPoolExecutor(max_workers=7) as executor:
             futures = {
                 executor.submit(check_provider, "Patterno",
                               self.clients.query_patterno, "bayern-munich", "real-madrid"): "Patterno",
@@ -804,7 +931,9 @@ class OracxpredSystem:
                 executor.submit(check_provider, "FURY X1",
                               self.clients.query_fury_x1, "FIFA23. Penalty", "Bayern Munich", "Real Madrid"): "FURY X1",
                 executor.submit(check_provider, "Score League Enhanced",
-                              self.clients.query_score_league_enhanced, "Penalty", "Arsenal", "Barcelone"): "Score League Enhanced"
+                              self.clients.query_score_league_enhanced, "Penalty", "Arsenal", "Barcelone"): "Score League Enhanced",
+                executor.submit(check_provider, "ORACXPRED/MASTER",
+                              self.clients.query_oracxpred_master, "FC26. Penalty", "Bayern Munich", "Real Madrid"): "ORACXPRED/MASTER"
             }
 
             for future in as_completed(futures):
@@ -815,7 +944,7 @@ class OracxpredSystem:
                     logger.error(f"Healthcheck failed for {name}: {e}")
                     results[name] = {"status": "ERROR", "latency_ms": 0}
 
-        logger.info(f"Healthcheck completed: {sum(1 for r in results.values() if r['status'] == 'ONLINE')}/6 online")
+        logger.info(f"Healthcheck completed: {sum(1 for r in results.values() if r['status'] == 'ONLINE')}/7 online")
         return results
 
     def analyze_match(self, home: str, away: str, league: str, home_slug: str, away_slug: str,
@@ -843,14 +972,18 @@ class OracxpredSystem:
         def fetch_score_league_enhanced():
             return self.clients.query_score_league_enhanced(league, home, away)
 
-        with ThreadPoolExecutor(max_workers=6) as executor:
+        def fetch_oracxpred_master():
+            return self.clients.query_oracxpred_master(league, home, away, simulated_odds)
+
+        with ThreadPoolExecutor(max_workers=7) as executor:
             futures = {
                 executor.submit(fetch_patterno): "patterno",
                 executor.submit(fetch_score_league): "score_league",
                 executor.submit(fetch_ai_fifa_guru): "ai_fifa_guru",
                 executor.submit(fetch_parity_ai): "parity_ai",
                 executor.submit(fetch_fury_x1): "fury_x1",
-                executor.submit(fetch_score_league_enhanced): "score_league_enhanced"
+                executor.submit(fetch_score_league_enhanced): "score_league_enhanced",
+                executor.submit(fetch_oracxpred_master): "oracxpred_master"
             }
             
             raw_data = {}
@@ -876,6 +1009,8 @@ class OracxpredSystem:
             all_norm.extend(self.normalizer.parse_fury_x1(raw_data["fury_x1"]))
         if raw_data.get("score_league_enhanced"):
             all_norm.extend(self.normalizer.parse_score_league_enhanced(raw_data["score_league_enhanced"]))
+        if raw_data.get("oracxpred_master"):
+            all_norm.extend(self.normalizer.parse_oracxpred_master(raw_data["oracxpred_master"]))
 
         logger.info(f"Normalized {len(all_norm)} predictions from {len([v for v in raw_data.values() if v])} providers")
 

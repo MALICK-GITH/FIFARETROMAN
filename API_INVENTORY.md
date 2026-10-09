@@ -21,9 +21,25 @@ Document répertoriant toutes les API externes utilisées dans le projet.
 
 ---
 
-## 🤖 API de Prédictions IA (6 fournisseurs)
+## 🤖 API de Prédictions IA (7 fournisseurs)
 
-### 2. **Score League Enhanced API**
+### 2. **ORACXPRED/MASTER API**
+- **URL**: `https://oracle-api-forecasts.lovable.app/api/public/v1/predict`
+- **Méthode**: POST
+- **Authentification**: Aucune clé requise
+- **Version**: ORACX-RANK 2.0
+- **Données consommées**: Consensus maître des 5 providers avec classement par fiabilité
+- **Fichiers**: `oracxpred_engine.py`
+- **Particularités**:
+  - Classement automatique des providers par fiabilité (Score League IA = 93.86%, Patterno = 78.41%)
+  - Statistiques historiques par ligue (177,694 matchs, 27 ligues)
+  - Poids dynamiques basés sur la fiabilité²
+  - Abstention automatique si désaccord > 12%
+  - Détection de value bets intégrée
+  - Healthcheck de 9 endpoints (incluant H2H, équipes, ligues)
+- **Payload**: `{ "league": "FC26. Penalty", "home": "Bayern Munich", "away": "Real Madrid", "odds1x2": {"1": 2.25, "X": 7.5, "2": 2.15} }`
+
+### 3. **Score League Enhanced API**
 - **URL**: `https://score-league-api.lovable.app/api/public/predict`
 - **Méthode**: POST
 - **Authentification**: Aucune clé requise
@@ -37,7 +53,7 @@ Document répertoriant toutes les API externes utilisées dans le projet.
   - Top 12 scores exacts les plus probables
 - **Payload**: `{ "league": "Penalty", "home": "Arsenal", "away": "Barcelone", "lines": "7.5,8.5" }`
 
-### 3. **FURY X1 API**
+### 4. **FURY X1 API**
 - **URL**: `https://fury-insight-api.lovable.app/api/public/v1/predict`
 - **Méthode**: POST
 - **Authentification**: Aucune clé requise
@@ -46,7 +62,7 @@ Document répertoriant toutes les API externes utilisées dans le projet.
 - **Fichiers**: `prediction_apis.py`, `match_prediction_consensus.py`
 - **Payload**: `{ "source": "external_platform", "match": { I, S, O1, O2, L, LI, CN, CE, E, AE } }`
 
-### 4. **AI FIFA Guru**
+### 5. **AI FIFA Guru**
 - **URL**: `https://ai-fifa-guru.lovable.app/api/public/predict`
 - **Méthode**: POST
 - **Authentification**: Aucune clé requise
@@ -55,7 +71,7 @@ Document répertoriant toutes les API externes utilisées dans le projet.
 - **Fichiers**: `prediction_apis.py`, `match_prediction_consensus.py`
 - **Payload**: `{ "Id": 0, "Success": true, "Value": [match], "explain": false }`
 
-### 5. **ParityAI**
+### 6. **ParityAI**
 - **URL**: `https://fifa-ai-trainer.lovable.app/api/public/predict`
 - **Méthode**: GET
 - **Authentification**: Aucune clé requise
@@ -64,7 +80,7 @@ Document répertoriant toutes les API externes utilisées dans le projet.
 - **Fichiers**: `prediction_apis.py`, `match_prediction_consensus.py`
 - **Paramètres**: `league`, `home`, `away`
 
-### 6. **Score League IA**
+### 7. **Score League IA**
 - **URL**: `https://score-league-api.lovable.app/api/public/predict`
 - **Méthode**: POST
 - **Authentification**: Aucune clé requise
@@ -72,7 +88,7 @@ Document répertoriant toutes les API externes utilisées dans le projet.
 - **Fichiers**: `match_prediction_consensus.py`
 - **Payload**: `{ "league": "...", "home": "...", "away": "...", "lines": [1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9.5] }`
 
-### 7. **Patterno API** (Données Historiques)
+### 8. **Patterno API** (Données Historiques)
 - **Base URL**: `https://pattern-match-finder.lovable.app/api/public/v1`
 - **Endpoints**:
   - `GET /predict?home={slug}&away={slug}` - Prédiction basée sur historique
@@ -90,13 +106,13 @@ Document répertoriant toutes les API externes utilisées dans le projet.
 
 ## 🖼️ API de Logos et Images
 
-### 8. **Logo Shield Buddy**
+### 9. **Logo Shield Buddy**
 - **URL**: `https://logo-shield-buddy.lovable.app/api/logo`
 - **Méthode**: GET
 - **Utilisation**: Récupération des logos d'équipes
 - **Fichiers**: `fifa1.py`
 
-### 9. **888Starz Assets** (Images Directes)
+### 10. **888Starz Assets** (Images Directes)
 - **Base URL**: `https://888starz.bet/sfiles/{folder}/{filename}`
 - **Méthode**: GET
 - **Utilisation**: Logos de ligues, images de sports
@@ -110,7 +126,7 @@ Document répertoriant toutes les API externes utilisées dans le projet.
 
 ## 🤖 API IA Assistant (Bynara)
 
-### 10. **Bynara Router API**
+### 11. **Bynara Router API**
 - **URL**: `https://router.bynara.id/v1`
 - **Modèle**: `laguna-s-2.1`
 - **Méthode**: POST
@@ -123,7 +139,7 @@ Document répertoriant toutes les API externes utilisées dans le projet.
 
 ## 📱 API Communication
 
-### 11. **WhatsApp API**
+### 12. **WhatsApp API**
 - **URL**: `https://wa.me/{number}?text={message}`
 - **Méthode**: GET (redirection)
 - **Utilisation**: Contact WhatsApp pour ventes de prédictions
@@ -134,13 +150,13 @@ Document répertoriant toutes les API externes utilisées dans le projet.
 
 ## 📊 API Statistiques & Analytics
 
-### 12. **Chart.js CDN**
+### 13. **Chart.js CDN**
 - **URL**: `https://cdn.jsdelivr.net/npm/chart.js`
 - **Méthode**: GET
 - **Utilisation**: Bibliothèque JavaScript pour graphiques
 - **Fichiers**: `fifa1.py` (template HTML)
 
-### 13. **Flaticon Icons**
+### 14. **Flaticon Icons**
 - **URL**: `https://cdn-icons-png.flaticon.com/512/197/197604.png`
 - **Méthode**: GET
 - **Utilisation**: Icône favicon

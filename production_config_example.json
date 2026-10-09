@@ -137,6 +137,20 @@
       "top_exact_scores": 12
     },
 
+    "oracxpred_master": {
+      "name": "ORACXPRED/MASTER",
+      "url": "https://oracle-api-forecasts.lovable.app/api/public/v1/predict",
+      "method": "POST",
+      "auth_required": false,
+      "timeout": 10,
+      "version": "ORACX-RANK 2.0",
+      "master_consensus": true,
+      "provider_ranking": true,
+      "league_statistics": true,
+      "value_bet_detection": true,
+      "health_endpoints": 9
+    },
+
     "bynara": {
       "name": "Bynara Router API",
       "base_url": "https://router.bynara.id/v1",
@@ -177,7 +191,7 @@
   
   "oracxpred_engine": {
     "enabled": true,
-    "providers": ["patterno", "score_league", "ai_fifa_guru", "parity_ai", "fury_x1", "score_league_enhanced"],
+    "providers": ["patterno", "score_league", "ai_fifa_guru", "parity_ai", "fury_x1", "score_league_enhanced", "oracxpred_master"],
     "average_correlation": 0.65,
     "min_quorum": 2,
     "disagreement_threshold": 0.15,
