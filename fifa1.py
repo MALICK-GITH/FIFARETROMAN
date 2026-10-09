@@ -1,4 +1,6 @@
 from flask import Flask, request, render_template_string, session, redirect, url_for, jsonify, Response
+from flask_limiter import Limiter
+from flask_limiter.util import get_remote_address
 import requests
 import os
 import sys
@@ -35,6 +37,13 @@ if sys.platform == 'win32':
 # Charger les variables d'environnement depuis .env
 load_dotenv()
 
+# Toggle pour utiliser ORACXPRED Engine (7 providers) au lieu de l'ancien système (5 providers)
+USE_ORACXPRED_ENGINE = os.getenv("USE_ORACXPRED_ENGINE", "false").lower() == "true"
+if USE_ORACXPRED_ENGINE:
+    print("[INFO] ORACXPRED Engine activé - 7 providers + ORACXPRED/MASTER + Smart Market Selector")
+else:
+    print("[INFO] Ancien système activé - 5 providers (match_prediction_consensus)")
+
 # Systèmes de prédiction désactivés - Prêt pour API externes
 QUANTIQUE_DISPONIBLE = False
 ALTERNATIFS_AVANCE_DISPONIBLE = False
@@ -68,6 +77,12 @@ import uuid
 import html
 
 app = Flask(__name__)
+# Rate limiting pour protéger les endpoints sensibles
+limiter = Limiter(
+    app=app,
+    key_func=get_remote_address,
+    default_limits=["200 per day", "50 per hour"]
+)
 _TRACKING_SYNC_LOCK = threading.Lock()
 from admin_ui import install_admin_ui
 install_admin_ui(app)
@@ -852,6 +867,7 @@ def api_tracking_data():
 
 @app.route('/api/matches/<int:match_id>/follow', methods=['GET', 'POST', 'DELETE'])
 @require_login
+@limiter.limit("20 per minute")
 def api_follow_match(match_id):
     user_id = session.get("user_id")
     match_key = str(match_id)
@@ -899,6 +915,7 @@ def api_follow_match(match_id):
 
 
 @app.route('/api/public/hooks/sync-tracking', methods=['POST'])
+@limiter.limit("30 per minute")
 def api_sync_tracking():
     """Sync current 888Starz results; cron callers may authenticate with a secret."""
     user = get_current_user()
@@ -1113,6 +1130,7 @@ def coupon_market_matches(recommendation, market, auto_type):
 
 
 @app.route('/api/coupon/generate', methods=['POST'])
+@limiter.limit("10 per minute")
 def api_generate_coupon():
     """Generate one real, API-backed recommendation per requested fixture."""
     user = get_current_user()
@@ -1265,7 +1283,25 @@ def api_generate_coupon():
     analyzed_count = 0
     def analyze_for_coupon(match):
         try:
-            return analyze_match(match)
+            if USE_ORACXPRED_ENGINE:
+                # Utiliser ORACXPRED Engine (7 providers + ORACXPRED/MASTER + Smart Market Selector)
+                from oracxpred_engine import analyze_match_oracxpred
+                result = analyze_match_oracxpred(
+                    match.get("O1"),
+                    match.get("O2"),
+                    match.get("L") or match.get("LE") or "",
+                    match.get("O1") or "",
+                    match.get("O2") or "",
+                    None  # odds_1x2 optionnel
+                )
+                # Adapter le format pour être compatible avec le code existant
+                return {
+                    "providers": [{"name": f"Provider {i+1}", "ok": True} for i in range(result.get("total_normalized_predictions", 0))],
+                    "recommendations": result.get("consensus", [])
+                }
+            else:
+                # Utiliser l'ancien système (5 providers)
+                return analyze_match(match)
         except Exception as exc:
             app.logger.warning("Échec d'analyse du match %s pour le coupon: %s", match.get("I"), exc)
             return {"providers": [], "recommendations": []}
