@@ -8,6 +8,7 @@ Providers:
   3. AI FIFA Guru
   4. ParityAI
   5. FURY X1
+  6. Score League Enhanced (batch support, custom lines)
 """
 
 import math
@@ -206,6 +207,52 @@ class ProviderClients:
             logger.info(f"FURY X1 result: OK")
             return result
         logger.info(f"FURY X1 result: FAILED")
+        return None
+
+    @staticmethod
+    @lru_cache(maxsize=100)
+    def query_score_league_enhanced(league: str, home: str, away: str, lines: Optional[str] = None, timeout: float = 4.0) -> Optional[Dict]:
+        """Query Score League Enhanced API avec cache (support batch et lignes personnalisées)"""
+        url = "https://score-league-api.lovable.app/api/public/predict"
+        payload = {
+            "league": league,
+            "home": home,
+            "away": away
+        }
+        if lines:
+            payload["lines"] = lines
+        logger.info(f"Querying Score League Enhanced: {home} vs {away} (lines={lines})")
+        result = ProviderClients._make_request(url, "POST", payload, timeout)
+        if result:
+            logger.info(f"Score League Enhanced result: OK")
+            return result
+        logger.info(f"Score League Enhanced result: FAILED")
+        return None
+
+    @staticmethod
+    def query_score_league_enhanced_batch(matches: List[Dict], timeout: float = 10.0) -> Optional[Dict]:
+        """Query Score League Enhanced en mode batch (jusqu'à 50 matchs)"""
+        url = "https://score-league-api.lovable.app/api/public/predict"
+        payload = {"matches": matches}
+        logger.info(f"Querying Score League Enhanced batch: {len(matches)} matches")
+        result = ProviderClients._make_request(url, "POST", payload, timeout)
+        if result and "predictions" in result:
+            logger.info(f"Score League Enhanced batch result: OK ({len(result['predictions'])} predictions)")
+            return result
+        logger.info(f"Score League Enhanced batch result: FAILED")
+        return None
+
+    @staticmethod
+    @lru_cache(maxsize=10)
+    def query_score_league_enhanced_leagues(timeout: float = 4.0) -> Optional[Dict]:
+        """Liste toutes les ligues et équipes disponibles"""
+        url = "https://score-league-api.lovable.app/api/public/leagues"
+        logger.info("Querying Score League Enhanced leagues list")
+        result = ProviderClients._make_request(url, "GET", None, timeout)
+        if result:
+            logger.info(f"Score League Enhanced leagues result: OK")
+            return result
+        logger.info(f"Score League Enhanced leagues result: FAILED")
         return None
 
 # ---------------------------------------------------------------------------
@@ -507,6 +554,99 @@ class Normalizer:
                 continue
         return preds
 
+    @staticmethod
+    def parse_score_league_enhanced(data: Dict) -> List[NormalizedPrediction]:
+        """Parse Score League Enhanced API response"""
+        preds = []
+        if not data:
+            return preds
+
+        # Model info
+        model_info = data.get("modelInfo", {})
+        sample = model_info.get("trainMatches")
+        xg = data.get("expectedGoals", {})
+
+        # 1X2 / Winner
+        winner = data.get("winner", {})
+        h = safe_float_prob(winner.get("home"))
+        d = safe_float_prob(winner.get("draw"))
+        a = safe_float_prob(winner.get("away"))
+        if h is not None and d is not None and a is not None:
+            preds.append(NormalizedPrediction(
+                provider="Score League Enhanced", family=MarketFamily.ONE_X_TWO, line=None,
+                probabilities=normalize_simplex({"1": h, "X": d, "2": a}),
+                expected_goals={"home": xg.get("home"), "away": xg.get("away")},
+                raw_sample_size=sample
+            ))
+
+        # Double Chance
+        double_chance = data.get("doubleChance", {})
+        h_x = safe_float_prob(double_chance.get("homeOrDraw"))  # 1X
+        h_a = safe_float_prob(double_chance.get("homeOrAway"))  # 12
+        x_a = safe_float_prob(double_chance.get("drawOrAway"))  # X2
+        if h_x is not None and h_a is not None and x_a is not None:
+            preds.append(NormalizedPrediction(
+                provider="Score League Enhanced", family=MarketFamily.DOUBLE_CHANCE, line=None,
+                probabilities=normalize_simplex({"1X": h_x, "12": h_a, "X2": x_a}),
+                expected_goals={"home": xg.get("home"), "away": xg.get("away")},
+                raw_sample_size=sample
+            ))
+
+        # BTTS
+        btts = data.get("btts", {})
+        y = safe_float_prob(btts.get("yes"))
+        n = safe_float_prob(btts.get("no"))
+        if y is not None and n is not None:
+            preds.append(NormalizedPrediction(
+                provider="Score League Enhanced", family=MarketFamily.BTTS, line=None,
+                probabilities=normalize_simplex({"YES": y, "NO": n}),
+                expected_goals={"home": xg.get("home"), "away": xg.get("away")},
+                raw_sample_size=sample
+            ))
+
+        # Total Goals
+        total_goals = data.get("totalGoals", {})
+        over_under = total_goals.get("overUnder", [])
+        for ou in over_under:
+            line = float(ou.get("line", 0))
+            o = safe_float_prob(ou.get("over"))
+            u = safe_float_prob(ou.get("under"))
+            if o is not None and u is not None and line >= 0:
+                preds.append(NormalizedPrediction(
+                    provider="Score League Enhanced", family=MarketFamily.TOTAL_GOALS, line=line,
+                    probabilities=normalize_simplex({"OVER": o, "UNDER": u}),
+                    expected_goals={"home": xg.get("home"), "away": xg.get("away")},
+                    raw_sample_size=sample
+                ))
+
+        # Parity (Pair/Impair)
+        parity = data.get("parity", {})
+        even = safe_float_prob(parity.get("even"))
+        odd = safe_float_prob(parity.get("odd"))
+        if even is not None and odd is not None:
+            preds.append(NormalizedPrediction(
+                provider="Score League Enhanced", family=MarketFamily.TOTAL_GOALS, line=0.5,
+                probabilities=normalize_simplex({"EVEN": even, "ODD": odd}),
+                expected_goals={"home": xg.get("home"), "away": xg.get("away")},
+                raw_sample_size=sample
+            ))
+
+        # Exact Score (top 12)
+        exact_score = data.get("exactScore", {})
+        top_scores = exact_score.get("top", [])
+        for es in top_scores[:12]:
+            score = es.get("score")
+            prob = safe_float_prob(es.get("probability"))
+            if score and prob is not None:
+                preds.append(NormalizedPrediction(
+                    provider="Score League Enhanced", family=MarketFamily.EXACT_SCORE, line=None,
+                    probabilities={score: prob},
+                    expected_goals={"home": xg.get("home"), "away": xg.get("away")},
+                    raw_sample_size=sample
+                ))
+
+        return preds
+
 # ---------------------------------------------------------------------------
 # 5. ADVANCED CONSENSUS ALGORITHM (inchangé)
 # ---------------------------------------------------------------------------
@@ -651,9 +791,9 @@ class OracxpredSystem:
                 return {"status": "ERROR", "latency_ms": 0}
         
         # Exécuter en parallèle
-        with ThreadPoolExecutor(max_workers=5) as executor:
+        with ThreadPoolExecutor(max_workers=6) as executor:
             futures = {
-                executor.submit(check_provider, "Patterno", 
+                executor.submit(check_provider, "Patterno",
                               self.clients.query_patterno, "bayern-munich", "real-madrid"): "Patterno",
                 executor.submit(check_provider, "Score League IA",
                               self.clients.query_score_league, "GLOBAL", "Bayern Munich", "Real Madrid", [1.5, 2.5, 3.5, 7.5]): "Score League IA",
@@ -662,9 +802,11 @@ class OracxpredSystem:
                 executor.submit(check_provider, "ParityAI",
                               self.clients.query_parity_ai, "FIFA23. Penalty", "Bayern Munich", "Real Madrid"): "ParityAI",
                 executor.submit(check_provider, "FURY X1",
-                              self.clients.query_fury_x1, "FIFA23. Penalty", "Bayern Munich", "Real Madrid"): "FURY X1"
+                              self.clients.query_fury_x1, "FIFA23. Penalty", "Bayern Munich", "Real Madrid"): "FURY X1",
+                executor.submit(check_provider, "Score League Enhanced",
+                              self.clients.query_score_league_enhanced, "Penalty", "Arsenal", "Barcelone"): "Score League Enhanced"
             }
-            
+
             for future in as_completed(futures):
                 name = futures[future]
                 try:
@@ -672,8 +814,8 @@ class OracxpredSystem:
                 except Exception as e:
                     logger.error(f"Healthcheck failed for {name}: {e}")
                     results[name] = {"status": "ERROR", "latency_ms": 0}
-        
-        logger.info(f"Healthcheck completed: {sum(1 for r in results.values() if r['status'] == 'ONLINE')}/5 online")
+
+        logger.info(f"Healthcheck completed: {sum(1 for r in results.values() if r['status'] == 'ONLINE')}/6 online")
         return results
 
     def analyze_match(self, home: str, away: str, league: str, home_slug: str, away_slug: str,
@@ -697,14 +839,18 @@ class OracxpredSystem:
         
         def fetch_fury_x1():
             return self.clients.query_fury_x1(league, home, away)
-        
-        with ThreadPoolExecutor(max_workers=5) as executor:
+
+        def fetch_score_league_enhanced():
+            return self.clients.query_score_league_enhanced(league, home, away)
+
+        with ThreadPoolExecutor(max_workers=6) as executor:
             futures = {
                 executor.submit(fetch_patterno): "patterno",
                 executor.submit(fetch_score_league): "score_league",
                 executor.submit(fetch_ai_fifa_guru): "ai_fifa_guru",
                 executor.submit(fetch_parity_ai): "parity_ai",
-                executor.submit(fetch_fury_x1): "fury_x1"
+                executor.submit(fetch_fury_x1): "fury_x1",
+                executor.submit(fetch_score_league_enhanced): "score_league_enhanced"
             }
             
             raw_data = {}
@@ -728,6 +874,8 @@ class OracxpredSystem:
             all_norm.extend(self.normalizer.parse_parity_ai(raw_data["parity_ai"]))
         if raw_data.get("fury_x1"):
             all_norm.extend(self.normalizer.parse_fury_x1(raw_data["fury_x1"]))
+        if raw_data.get("score_league_enhanced"):
+            all_norm.extend(self.normalizer.parse_score_league_enhanced(raw_data["score_league_enhanced"]))
 
         logger.info(f"Normalized {len(all_norm)} predictions from {len([v for v in raw_data.values() if v])} providers")
 
