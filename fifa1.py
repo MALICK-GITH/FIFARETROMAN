@@ -37,13 +37,6 @@ if sys.platform == 'win32':
 # Charger les variables d'environnement depuis .env
 load_dotenv()
 
-# Toggle pour utiliser ORACXPRED Engine (7 providers) au lieu de l'ancien système (5 providers)
-USE_ORACXPRED_ENGINE = os.getenv("USE_ORACXPRED_ENGINE", "false").lower() == "true"
-if USE_ORACXPRED_ENGINE:
-    print("[INFO] ORACXPRED Engine activé - 7 providers + ORACXPRED/MASTER + Smart Market Selector")
-else:
-    print("[INFO] Ancien système activé - 5 providers (match_prediction_consensus)")
-
 # Systèmes de prédiction désactivés - Prêt pour API externes
 QUANTIQUE_DISPONIBLE = False
 ALTERNATIFS_AVANCE_DISPONIBLE = False
@@ -1143,6 +1136,7 @@ def api_generate_coupon():
     try:
         match_count = max(1, min(10, int(payload.get("count", 3))))
         minimum_probability = max(0.0, min(1.0, float(payload.get("risk_threshold", 55)) / 100))
+        prediction_engine = payload.get("prediction_engine", "old")  # old, oracxpred, or master
     except (TypeError, ValueError):
         return jsonify(success=False, error="Paramètres de coupon invalides."), 400
 
@@ -1281,9 +1275,9 @@ def api_generate_coupon():
     picks = []
     provider_summary = {}
     analyzed_count = 0
-    def analyze_for_coupon(match):
+    def analyze_for_coupon(match, engine):
         try:
-            if USE_ORACXPRED_ENGINE:
+            if engine == "oracxpred":
                 # Utiliser ORACXPRED Engine (7 providers + ORACXPRED/MASTER + Smart Market Selector)
                 from oracxpred_engine import analyze_match_oracxpred
                 result = analyze_match_oracxpred(
@@ -1299,8 +1293,26 @@ def api_generate_coupon():
                     "providers": [{"name": f"Provider {i+1}", "ok": True} for i in range(result.get("total_normalized_predictions", 0))],
                     "recommendations": result.get("consensus", [])
                 }
+            elif engine == "master":
+                # Utiliser ORACXPRED/MASTER only (très rapide, 3s)
+                from hybrid_prediction_engine import HybridPredictionEngine
+                hybrid_engine = HybridPredictionEngine()
+                result = hybrid_engine.predict(
+                    league=match.get("L") or match.get("LE") or "",
+                    home=match.get("O1"),
+                    away=match.get("O2"),
+                    home_slug=match.get("O1") or "",
+                    away_slug=match.get("O2") or "",
+                    odds_1x2=None,
+                    use_local=False  # MASTER only
+                )
+                # Adapter le format
+                return {
+                    "providers": [{"name": "ORACXPRED/MASTER", "ok": True}],
+                    "recommendations": result.markets if result.markets else []
+                }
             else:
-                # Utiliser l'ancien système (5 providers)
+                # Utiliser l'ancien système (5 providers) - default
                 return analyze_match(match)
         except Exception as exc:
             app.logger.warning("Échec d'analyse du match %s pour le coupon: %s", match.get("I"), exc)
@@ -1312,7 +1324,7 @@ def api_generate_coupon():
             batch_size = min(3, match_count - len(picks))
             batch = upcoming[offset:offset + batch_size]
             offset += len(batch)
-            results = list(executor.map(analyze_for_coupon, batch))
+            results = list(executor.map(lambda m: analyze_for_coupon(m, prediction_engine), batch))
             for match, analysis in zip(batch, results):
                 analyzed_count += 1
                 for provider in analysis.get("providers", []):
