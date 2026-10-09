@@ -121,10 +121,15 @@ class LocalEngineClient:
             from oracxpred_engine import analyze_match_oracxpred
             logger.info(f"[LOCAL] Querying: {home} vs {away} ({league})")
             result = analyze_match_oracxpred(home, away, league, home_slug, away_slug, odds_1x2)
-            logger.info(f"[LOCAL] OK: {result.get('processing_time_ms')}ms, {result.get('total_normalized_predictions')} predictions")
-            return result
+            if result and isinstance(result, dict):
+                logger.info(f"[LOCAL] OK: {result.get('processing_time_ms')}ms, {result.get('total_normalized_predictions')} predictions")
+                return result
+            else:
+                logger.warning(f"[LOCAL] Invalid result type or None")
+                return None
         except Exception as e:
             logger.error(f"[LOCAL] Error: {e}")
+            logger.warning(f"[LOCAL] Falling back to None - system will use MASTER only")
             return None
 
 # ---------------------------------------------------------------------------
