@@ -71,6 +71,12 @@ python fifa1.py
 - **But**: Statistiques de monitoring
 - **Méthode**: GET
 
+### `/cron/reconcile-engines`
+- **Fréquence**: Toutes les 10-15 minutes
+- **But**: Réconcilier automatiquement les prédictions des moteurs d'IA
+- **Méthode**: GET ou POST
+- **Note**: Met à jour le leaderboard et crée des duels entre moteurs
+
 ---
 
 ## 🌐 Configuration avec Services de Cron
@@ -140,6 +146,9 @@ crontab -e
 
 # Finaliser les prédictions toutes les 10 minutes
 */10 * * * * curl "https://votre-domaine.com/cron/settle-pending?secret=VOTRE_SECRET_KEY"
+
+# Réconcilier les moteurs d'IA toutes les 15 minutes
+*/15 * * * * curl "https://votre-domaine.com/cron/reconcile-engines?secret=VOTRE_SECRET_KEY"
 
 # Collecter les matchs toutes les 15 minutes
 */15 * * * * curl "https://votre-domaine.com/cron/collect-matches?secret=VOTRE_SECRET_KEY"

@@ -21,6 +21,7 @@ from flask import request, jsonify
 from models import db, TrackingMatchResult, TrackedPrediction, TrackingCoupon
 from tracking_service import sync_tracking, refresh_saved_results
 from match_prediction_consensus import analyze_match
+from engine_reconciliation import EngineReconciliationService
 
 
 def _matches_from_feed(payload):
@@ -334,6 +335,45 @@ def register_cron_routes(app):
             }), 500
 
 
+    @app.route("/cron/reconcile-engines", methods=["POST", "GET"])
+    def cron_reconcile_engines():
+        """
+        Réconcilie automatiquement les prédictions des moteurs d'IA.
+        
+        À appeler toutes les 10-15 minutes.
+        
+        Exemple: https://votre-site.com/cron/reconcile-engines?secret=VOTRE_SECRET
+        
+        Ce cron:
+        - Réconcilie les prédictions pending avec les résultats de matchs terminés
+        - Met à jour le leaderboard des moteurs
+        - Crée des duels entre moteurs
+        """
+        if not verify_cron_secret():
+            return jsonify({"error": "Unauthorized"}), 401
+        
+        try:
+            with app.app_context():
+                reconciliation_service = EngineReconciliationService(db)
+                stats = reconciliation_service.auto_reconcile_finished_matches(hours_back=24)
+                
+                return jsonify({
+                    "success": True,
+                    "timestamp": datetime.utcnow().isoformat(),
+                    "matches_checked": stats.get("matches_checked", 0),
+                    "matches_reconciled": stats.get("matches_reconciled", 0),
+                    "picks_reconciled": stats.get("picks_reconciled", 0),
+                    "duels_created": stats.get("duels_created", 0)
+                })
+                
+        except Exception as e:
+            return jsonify({
+                "success": False,
+                "error": str(e),
+                "timestamp": datetime.utcnow().isoformat()
+            }), 500
+
+
     @app.route("/cron/stats", methods=["GET"])
     def cron_stats():
         """
@@ -385,5 +425,6 @@ def register_cron_routes(app):
     print("  - /cron/settle-pending (finalisation prédictions)")
     print("  - /cron/collect-matches (collecte matchs)")
     print("  - /cron/cleanup (nettoyage)")
+    print("  - /cron/reconcile-engines (réconciliation moteurs IA)")
     print("  - /cron/stats (statistiques)")
     print(f"\n⚠️  IMPORTANT: Définissez CRON_SECRET_KEY dans .env")

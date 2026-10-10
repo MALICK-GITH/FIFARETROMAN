@@ -26,6 +26,9 @@ from tracking_service import (market_key_for, refresh_saved_results,
                               save_coupon as save_tracked_coupon, side_for, sync_tracking, tracking_data,
                               followed_matches_data)
 from tracking_template import TRACKING_TEMPLATE
+from contest_template import CONTEST_TEMPLATE
+from engine_contest import EngineContestService
+from engine_reconciliation import EngineReconciliationService
 
 # Configurer l'encodage UTF-8 pour Windows
 if sys.platform == 'win32':
@@ -841,6 +844,62 @@ def coupon_generator():
 def tracking_page():
     """Responsive player dashboard for automatic and coupon predictions."""
     return render_template_string(TRACKING_TEMPLATE)
+
+
+@app.route('/contest')
+@require_login
+def contest_page():
+    """AI Engines Contest and Leaderboard page."""
+    return render_template_string(CONTEST_TEMPLATE)
+
+
+@app.route('/api/contest/leaderboard')
+def api_contest_leaderboard():
+    """API endpoint to get the engine leaderboard."""
+    try:
+        contest_service = EngineContestService(db)
+        leaderboard = contest_service.get_leaderboard(period='all_time')
+        return jsonify(success=True, leaderboard=leaderboard)
+    except Exception as e:
+        app.logger.error(f"Error getting leaderboard: {e}")
+        return jsonify(success=False, error=str(e)), 500
+
+
+@app.route('/api/contest/duels')
+def api_contest_duels():
+    """API endpoint to get recent engine duels."""
+    try:
+        contest_service = EngineContestService(db)
+        duels = contest_service.get_recent_duels(limit=20)
+        return jsonify(success=True, duels=duels)
+    except Exception as e:
+        app.logger.error(f"Error getting duels: {e}")
+        return jsonify(success=False, error=str(e)), 500
+
+
+@app.route('/api/contest/stats')
+def api_contest_stats():
+    """API endpoint to get contest statistics."""
+    try:
+        reconciliation_service = EngineReconciliationService(db)
+        stats = reconciliation_service.get_reconciliation_status()
+        return jsonify(success=True, stats=stats)
+    except Exception as e:
+        app.logger.error(f"Error getting contest stats: {e}")
+        return jsonify(success=False, error=str(e)), 500
+
+
+@app.route('/api/contest/reconcile', methods=['POST'])
+@limiter.limit("30 per minute")
+def api_contest_reconcile():
+    """API endpoint to trigger manual reconciliation."""
+    try:
+        reconciliation_service = EngineReconciliationService(db)
+        stats = reconciliation_service.auto_reconcile_finished_matches(hours_back=24)
+        return jsonify(success=True, stats=stats)
+    except Exception as e:
+        app.logger.error(f"Error in manual reconciliation: {e}")
+        return jsonify(success=False, error=str(e)), 500
 
 
 @app.route('/api/tracking/data')

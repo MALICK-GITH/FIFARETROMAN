@@ -817,6 +817,115 @@ class MatchCollectionLog(db.Model):
     
     # Horodatage
     created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False, index=True)
+
+
+# ========== CONCOURS DE MOTEURS D'IA (AI ENGINE CONTEST) ==========
+
+class EnginePick(db.Model):
+    """Prédictions enregistrées pour chaque moteur de prédiction IA"""
+    __tablename__ = "engine_picks"
+    __table_args__ = (db.UniqueConstraint('match_id', 'engine_name', name='uq_engine_pick_match_engine'),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    match_id = db.Column(db.String(80), nullable=False, index=True)  # ID du match
+    engine_name = db.Column(db.String(50), nullable=False, index=True)  # Nom du moteur (ex: "ORACXPRED", "MASTER", "Patterno")
+    
+    # Informations du match
+    home_team = db.Column(db.String(200), nullable=False)
+    away_team = db.Column(db.String(200), nullable=False)
+    league = db.Column(db.String(200), nullable=False)
+    kickoff_time = db.Column(db.DateTime, nullable=False, index=True)
+    
+    # Prédiction
+    market = db.Column(db.String(50), nullable=False)  # 1X2, TOTAL_GOALS, BTTS, EXACT_SCORE, etc.
+    selection = db.Column(db.String(50), nullable=False)  # home, away, draw, over, under, yes, no, 2-1, etc.
+    line = db.Column(db.Float, nullable=True)  # Pour les over/under (ex: 2.5)
+    probability = db.Column(db.Float, nullable=False)  # Probabilité de la prédiction (0.0 à 1.0)
+    fair_odds = db.Column(db.Float, nullable=True)  # Cote juste calculée
+    
+    # Résultat (rempli après le match)
+    status = db.Column(db.String(20), default='pending', index=True)  # pending, won, lost, void
+    actual_home_score = db.Column(db.Integer, nullable=True)
+    actual_away_score = db.Column(db.Integer, nullable=True)
+    settled_at = db.Column(db.DateTime, nullable=True)
+    
+    # Métadonnées
+    prediction_data = db.Column(db.Text, nullable=True)  # JSON avec données complètes de la prédiction
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False, index=True)
+    
+    def __repr__(self):
+        return f"<EnginePick {self.engine_name} - {self.match_id} - {self.status}>"
+
+
+class EngineLeaderboard(db.Model):
+    """Statistiques agrégées pour chaque moteur de prédiction"""
+    __tablename__ = "engine_leaderboard"
+    __table_args__ = (db.UniqueConstraint('engine_name', 'period', name='uq_leaderboard_engine_period'),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    engine_name = db.Column(db.String(50), nullable=False, index=True)
+    period = db.Column(db.String(20), nullable=False, index=True)  # all_time, daily, weekly, monthly
+    
+    # Statistiques 1X2
+    total_picks_1x2 = db.Column(db.Integer, default=0)
+    won_picks_1x2 = db.Column(db.Integer, default=0)
+    lost_picks_1x2 = db.Column(db.Integer, default=0)
+    void_picks_1x2 = db.Column(db.Integer, default=0)
+    win_rate_1x2 = db.Column(db.Float, default=0.0)  # winRate = won / (won + lost) * 100
+    
+    # Statistiques Score Exact
+    total_picks_exact = db.Column(db.Integer, default=0)
+    won_picks_exact = db.Column(db.Integer, default=0)
+    lost_picks_exact = db.Column(db.Integer, default=0)
+    void_picks_exact = db.Column(db.Integer, default=0)
+    exact_rate = db.Column(db.Float, default=0.0)  # exactRate = won / (won + lost) * 100
+    
+    # Statistiques globales
+    total_picks = db.Column(db.Integer, default=0)
+    total_won = db.Column(db.Integer, default=0)
+    total_lost = db.Column(db.Integer, default=0)
+    overall_win_rate = db.Column(db.Float, default=0.0)
+    
+    # Badges
+    is_top_performer = db.Column(db.Boolean, default=False)  # Badge "En tête"
+    badge_reason = db.Column(db.String(200), nullable=True)  # Raison du badge
+    
+    # Métadonnées
+    last_updated = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    
+    def __repr__(self):
+        return f"<EngineLeaderboard {self.engine_name} - {self.period} - {self.overall_win_rate:.1f}%>"
+
+
+class EngineDuel(db.Model):
+    """Historique des duels entre moteurs match par match"""
+    __tablename__ = "engine_duels"
+    __table_args__ = (db.UniqueConstraint('match_id', 'engine_1', 'engine_2', name='uq_duel_match_engines'),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    match_id = db.Column(db.String(80), nullable=False, index=True)
+    engine_1 = db.Column(db.String(50), nullable=False, index=True)
+    engine_2 = db.Column(db.String(50), nullable=False, index=True)
+    
+    # Prédictions des deux moteurs
+    engine_1_pick = db.Column(db.String(50), nullable=False)
+    engine_2_pick = db.Column(db.String(50), nullable=False)
+    
+    # Résultat réel
+    actual_result = db.Column(db.String(50), nullable=False)  # home, away, draw, score
+    actual_home_score = db.Column(db.Integer, nullable=True)
+    actual_away_score = db.Column(db.Integer, nullable=True)
+    
+    # Vainqueur du duel
+    winner = db.Column(db.String(50), nullable=True)  # engine_1, engine_2, draw, none
+    is_draw = db.Column(db.Boolean, default=False)
+    
+    # Métadonnées
+    match_date = db.Column(db.DateTime, nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    
+    def __repr__(self):
+        return f"<EngineDuel {self.engine_1} vs {self.engine_2} - {self.winner}>"
     
     def __repr__(self) -> str:
         return f"<MatchCollectionLog {self.action_type} - {self.match_id} - {self.severity}>"
