@@ -62,7 +62,7 @@ def main():
     print("="*60)
 
     # Tests sur différents matchs avec différentes ligues
-    # Utilisation de slugs corrects pour Patterno (testés avec succès)
+    # Utilisation de slugs qui fonctionnent avec Patterno
     tests = [
         {
             "name": "1X2 - Penalty",
@@ -85,9 +85,9 @@ def main():
         {
             "name": "BTTS - High Scoring",
             "league": "FC25. Penalty",
-            "home": "Arsenal",
-            "away": "Barcelone",
-            "home_slug": "arsenal",
+            "home": "Bayern Munich",
+            "away": "Barcelona",
+            "home_slug": "bayern-munich",
             "away_slug": "barcelona",
             "odds": {"1": 2.10, "X": 3.40, "2": 3.20}
         },
@@ -95,9 +95,9 @@ def main():
             "name": "Handicap - FAVORITE",
             "league": "FIFA23. Penalty",
             "home": "PSG",
-            "away": "Manchester City",
+            "away": "Real Madrid",
             "home_slug": "psg",
-            "away_slug": "manchester-city",
+            "away_slug": "real-madrid",
             "odds": {"1": 2.50, "X": 3.20, "2": 2.70}
         }
     ]

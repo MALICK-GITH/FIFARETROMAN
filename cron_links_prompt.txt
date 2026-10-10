@@ -1,0 +1,34 @@
+PROMPT: Configuration des liens Cron Job pour FIFA Betting
+
+CONTEXTE:
+Tu dois créer ou modifier un fichier contenant les URLs des endpoints cron job pour une application de paris sportifs FIFA.
+
+FORMAT REQUIS:
+- Un lien par ligne
+- Uniquement l'URL complète, sans aucun autre texte
+- Pas de commentaires, pas d'explications
+- Pas de numérotation
+- Pas de guillemets
+
+STRUCTURE DE L'URL:
+https://[domaine]/cron/[endpoint]?secret=[secret_key]
+
+ENDPOINTS DISPONIBLES:
+1. /cron/health - Vérification santé du système
+2. /cron/sync-matches - Synchronisation des matchs
+3. /cron/update-results - Mise à jour des résultats des matchs
+4. /cron/settle-pending - Finalisation des prédictions en attente
+5. /cron/collect-matches - Collecte des matchs depuis l'API
+6. /cron/cleanup - Nettoyage des données anciennes
+7. /cron/stats - Statistiques de monitoring
+
+EXEMPLE DE SORTIE ATTENDUE:
+https://fifaretroman.onrender.com/cron/update-results?secret=MOON1234
+https://fifaretroman.onrender.com/cron/settle-pending?secret=MOON1234
+https://fifaretroman.onrender.com/cron/cleanup?secret=MOON1234
+
+DIRECTIVES:
+- Utilise uniquement les endpoints nécessaires pour le fonctionnement actuel
+- Priorise: update-results, settle-pending, cleanup
+- Assure-toi que le secret key correspond à TRACKING_CRON_SECRET
+- Le domaine doit être celui de production (fifaretroman.onrender.com)

@@ -15,7 +15,6 @@ FURY_X1_API_URL = "https://fury-insight-api.lovable.app/api/public/v1/predict"
 AI_FIFA_GURU_API_URL = "https://ai-fifa-guru.lovable.app/api/public/predict"
 PARITY_AI_API_URL = "https://fifa-ai-trainer.lovable.app/api/public/predict"
 
-FURY_X1_API_KEY = os.getenv("FURY_X1_API_KEY", "")
 
 
 class PredictionAPIs:
@@ -31,10 +30,6 @@ class PredictionAPIs:
                 'Content-Type': 'application/json'
             }
             
-            # Si une clé est disponible, l'ajouter
-            if FURY_X1_API_KEY:
-                headers['x-api-key'] = FURY_X1_API_KEY
-
             payload = {
                 "source": "oracxpred",
                 "match": {

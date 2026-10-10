@@ -42,6 +42,9 @@ class MarketFamily(str, Enum):
     EXACT_SCORE = "EXACT_SCORE"
     HANDICAP = "HANDICAP"
     TEAM_TOTALS = "TEAM_TOTALS"
+    TEAM_TOTALS_HOME = "TEAM_TOTALS_HOME"
+    TEAM_TOTALS_AWAY = "TEAM_TOTALS_AWAY"
+    PARITY = "PARITY"
 
 class ConsensusStatus(str, Enum):
     CONSENSUS_REACHED = "CONSENSUS_REACHED"
@@ -473,7 +476,7 @@ class Normalizer:
         odd = safe_float_prob(parity.get("odd"))
         if even is not None and odd is not None:
             preds.append(NormalizedPrediction(
-                provider="ParityAI", family=MarketFamily.TOTAL_GOALS, line=0.5,
+                provider="ParityAI", family=MarketFamily.PARITY, line=None,
                 probabilities=normalize_simplex({"PAIR": even, "IMPAIR": odd})
             ))
         
@@ -488,7 +491,7 @@ class Normalizer:
                 u = safe_float_prob(ht.get("under"))
                 if o is not None and u is not None and line >= 0:
                     preds.append(NormalizedPrediction(
-                        provider="ParityAI", family=MarketFamily.TEAM_TOTALS, line=line,
+                        provider="ParityAI", family=MarketFamily.TEAM_TOTALS_HOME, line=line,
                         probabilities=normalize_simplex({"OVER": o, "UNDER": u}),
                         expected_goals={"home": xg.get("home"), "away": xg.get("away")}
                     ))
@@ -501,7 +504,7 @@ class Normalizer:
                 u = safe_float_prob(at.get("under"))
                 if o is not None and u is not None and line >= 0:
                     preds.append(NormalizedPrediction(
-                        provider="ParityAI", family=MarketFamily.TEAM_TOTALS, line=line,
+                        provider="ParityAI", family=MarketFamily.TEAM_TOTALS_AWAY, line=line,
                         probabilities=normalize_simplex({"OVER": o, "UNDER": u}),
                         expected_goals={"home": xg.get("home"), "away": xg.get("away")}
                     ))
@@ -658,7 +661,7 @@ class Normalizer:
         odd = safe_float_prob(parity.get("odd"))
         if even is not None and odd is not None:
             preds.append(NormalizedPrediction(
-                provider="Score League Enhanced", family=MarketFamily.TOTAL_GOALS, line=0.5,
+                provider="Score League Enhanced", family=MarketFamily.PARITY, line=None,
                 probabilities=normalize_simplex({"EVEN": even, "ODD": odd}),
                 expected_goals={"home": xg.get("home"), "away": xg.get("away")},
                 raw_sample_size=sample
@@ -710,7 +713,9 @@ class Normalizer:
                 "DOUBLE_CHANCE": MarketFamily.DOUBLE_CHANCE,
                 "BTTS": MarketFamily.BTTS,
                 "TOTAL": MarketFamily.TOTAL_GOALS,
-                "PARITY": MarketFamily.TOTAL_GOALS  # Parity uses TOTAL_GOALS with line=0.5
+                "PARITY": MarketFamily.PARITY,
+                "TEAM_TOTALS_HOME": MarketFamily.TEAM_TOTALS_HOME,
+                "TEAM_TOTALS_AWAY": MarketFamily.TEAM_TOTALS_AWAY
             }
 
             family = family_map.get(family_str)
@@ -751,7 +756,9 @@ class Normalizer:
                 "DOUBLE_CHANCE": MarketFamily.DOUBLE_CHANCE,
                 "BTTS": MarketFamily.BTTS,
                 "TOTAL": MarketFamily.TOTAL_GOALS,
-                "PARITY": MarketFamily.TOTAL_GOALS
+                "PARITY": MarketFamily.PARITY,
+                "TEAM_TOTALS_HOME": MarketFamily.TEAM_TOTALS_HOME,
+                "TEAM_TOTALS_AWAY": MarketFamily.TEAM_TOTALS_AWAY
             }
 
             family = family_map.get(family_str)
@@ -1031,12 +1038,16 @@ class OracxpredSystem:
 
         elapsed = round((time.time() - t0) * 1000)
         logger.info(f"Match analysis completed in {elapsed}ms")
+        contributing_provider_names = sorted({item.provider for item in all_norm})
 
         return {
             "match": {"home": home, "away": away, "league": league},
             "total_normalized_predictions": len(all_norm),
             "markets_analyzed": len(consensus_results),
             "consensus": consensus_results,
+            "providers": [{"name": name, "ok": True} for name in contributing_provider_names],
+            "providers_with_data": len(contributing_provider_names),
+            "providers_total": 7,
             "processing_time_ms": elapsed
         }
 

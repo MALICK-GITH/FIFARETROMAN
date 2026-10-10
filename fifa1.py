@@ -1168,6 +1168,8 @@ def coupon_market_matches(recommendation, market, auto_type):
         "exact_score": "score exact",
         "handicap": "handicap",
         "team_totals": "total individuel",
+        "team_totals_home": "total équipe domicile",
+        "team_totals_away": "total équipe extérieur",
         "parity": "pair / impair"
     }
     
@@ -1185,9 +1187,9 @@ def coupon_market_matches(recommendation, market, auto_type):
     if target == "double chance":
         return family_normalized == "double chance"
     if target == "total individuel domicile":
-        return family_normalized in ("total équipe domicile", "total individuel")
+        return family_normalized in ("total équipe domicile", "total individuel domicile", "team total home")
     if target == "total individuel extérieur":
-        return family_normalized in ("total équipe extérieur", "total individuel")
+        return family_normalized in ("total équipe extérieur", "total individuel extérieur", "team total away")
     if target == "pair / impair":
         return family_normalized in ("pair / impair", "pair/impair")
     if target == "les deux marquent":
@@ -1197,6 +1199,21 @@ def coupon_market_matches(recommendation, market, auto_type):
     if target == "score exact":
         return family_normalized == "score exact"
     return False
+
+
+def coupon_market_eligible(recommendation, market, auto_type):
+    """Apply both the selected market family and the minimum playable fair odds."""
+    if not coupon_market_matches(recommendation, market, auto_type):
+        return False
+    target = str(auto_type if market == "Auto" else market or "").strip().lower()
+    if target in ("jouables ≥1.50", "jouables >=1.50"):
+        try:
+            probability = float(recommendation.get("probability"))
+            fair_odds = float(recommendation.get("fair_odds") or (1 / probability if probability > 0 else 0))
+        except (TypeError, ValueError, ZeroDivisionError):
+            return False
+        return fair_odds >= 1.50
+    return True
 
 
 @app.route('/api/coupon/generate', methods=['POST'])
@@ -1213,7 +1230,9 @@ def api_generate_coupon():
     try:
         match_count = max(1, min(10, int(payload.get("count", 3))))
         minimum_probability = max(0.0, min(1.0, float(payload.get("risk_threshold", 55)) / 100))
-        prediction_engine = payload.get("prediction_engine", "old")  # old, oracxpred, or master
+        prediction_engine = str(payload.get("prediction_engine", "old")).strip().lower()
+        if prediction_engine not in {"old", "oracxpred", "master"}:
+            raise ValueError("Moteur de prédiction inconnu")
     except (TypeError, ValueError):
         return jsonify(success=False, error="Paramètres de coupon invalides."), 400
 
@@ -1315,6 +1334,14 @@ def api_generate_coupon():
     league_family = str(payload.get("league", "Toutes"))[:40]
     market = str(payload.get("market", "Jouables ≥1.50"))[:60]
     auto_type = str(payload.get("auto_type", "Automatique (meilleure valeur)"))[:60]
+    valid_markets = {"Jouables ≥1.50", "Auto", "1X2", "Over / Under", "Pair / Impair", "Score exact"}
+    valid_auto_types = {
+        "Automatique (meilleure valeur)", "Vainqueur 1X2", "Double chance", "Total de buts",
+        "Total individuel domicile", "Total individuel extérieur", "Pair / Impair",
+        "Les deux marquent", "Handicap", "Score exact",
+    }
+    if market not in valid_markets or (market == "Auto" and auto_type not in valid_auto_types):
+        return jsonify(success=False, error="Le filtre de marché sélectionné est invalide."), 400
     feed_is_stale = False
     feed_updated_at = None
     feed_source = None
@@ -1355,7 +1382,7 @@ def api_generate_coupon():
     def analyze_for_coupon(match, engine):
         try:
             if engine == "oracxpred":
-                # Utiliser ORACXPRED Engine (7 providers + ORACXPRED/MASTER + Smart Market Selector)
+                # Le moteur avancé n’expose que les marchés pour lesquels son quorum est atteint.
                 from oracxpred_engine import analyze_match_oracxpred
                 result = analyze_match_oracxpred(
                     match.get("O1"),
@@ -1370,18 +1397,24 @@ def api_generate_coupon():
                     app.logger.warning("ORACXPRED engine returned invalid result for match %s", match.get("I"))
                     return {"providers": [], "recommendations": []}
                 
-                # Adapter le format pour être compatible avec le code existant
                 consensus_list = result.get("consensus", [])
                 recommendations = []
                 for cons in consensus_list:
-                    # Convertir MarketConsensusResult dataclass en dict
                     if hasattr(cons, '__dict__'):
                         cons_dict = cons.__dict__
                     else:
                         cons_dict = cons
-                    
-                    # Créer le format attendu par le coupon
-                    # Convertir les noms de famille anglais en français
+                    status = cons_dict.get("status")
+                    status = getattr(status, "value", status)
+                    if status != "CONSENSUS_REACHED":
+                        continue
+                    selection = cons_dict.get("top_selection")
+                    try:
+                        probability = float(cons_dict.get("consensus_probability"))
+                    except (TypeError, ValueError):
+                        continue
+                    if not selection or not 0 < probability <= 1:
+                        continue
                     family_mapping = {
                         "1X2": "1X2",
                         "ONE_X_TWO": "1X2",
@@ -1390,37 +1423,29 @@ def api_generate_coupon():
                         "BTTS": "les deux marquent",
                         "EXACT_SCORE": "score exact",
                         "HANDICAP": "handicap",
-                        "TEAM_TOTALS": "total individuel"
+                        "TEAM_TOTALS": "total individuel",
+                        "TEAM_TOTALS_HOME": "total équipe domicile",
+                        "TEAM_TOTALS_AWAY": "total équipe extérieur",
+                        "PARITY": "pair / impair",
                     }
                     family_raw = cons_dict.get("family", "1X2")
                     family_french = family_mapping.get(family_raw, family_raw)
-                    
-                    # Créer le format attendu par le coupon
-                    prob = cons_dict.get("consensus_probability")
-                    if prob is None:
-                        prob = 0.5  # Valeur par défaut si None
-                    
+                    providers = cons_dict.get("contributing_providers") or []
+                    fair_odds = cons_dict.get("fair_odds") or (1 / probability)
+                    provider_total = max(len(providers), int(result.get("providers_with_data") or 0))
                     recommendations.append({
                         "family": family_french,
                         "line": cons_dict.get("line"),
-                        "selection": cons_dict.get("top_selection", "home"),
-                        "probability": prob,
-                        "fair_odds": cons_dict.get("fair_odds"),
-                        "provider_count": len(cons_dict.get("contributing_providers", [])),
-                        "provider_total": 7,  # 7 providers dans ORACXPRED
-                        "confidence": cons_dict.get("disagreement_std", 0)  # Utiliser disagreement comme proxy
+                        "selection": selection,
+                        "probability": probability,
+                        "fair_odds": fair_odds,
+                        "provider_count": len(providers),
+                        "provider_total": provider_total,
+                        "confidence": None,
                     })
-                
                 return {
-                    "providers": [
-                        {"name": "Patterno", "ok": True},
-                        {"name": "Score League IA", "ok": True},
-                        {"name": "AI FIFA Guru", "ok": True},
-                        {"name": "ParityAI", "ok": True},
-                        {"name": "FURY X1", "ok": True},
-                        {"name": "Score League Enhanced", "ok": True},
-                        {"name": "ORACXPRED/MASTER", "ok": True}
-                    ],
+                    "providers": result.get("providers", []),
+                    "engine": "ORACXPRED",
                     "recommendations": recommendations
                 }
             elif engine == "master":
@@ -1434,53 +1459,69 @@ def api_generate_coupon():
                     odds_1x2=None
                 )
                 
-                # Vérifier que master_data n'est pas None
                 if not master_data:
                     app.logger.warning("MASTER engine returned invalid result for match %s", match.get("I"))
                     return {"providers": [], "recommendations": []}
                 
-                # Extraire TOUS les marchés de MASTER (pas seulement selected_market)
                 master_markets = master_data.get("markets", [])
-                
-                # Convertir les noms de famille anglais en français
                 family_mapping = {
                     "1X2": "1X2",
+                    "ONE_X_TWO": "1X2",
                     "DOUBLE_CHANCE": "double chance",
                     "TOTAL": "total de buts",
+                    "TOTAL_GOALS": "total de buts",
                     "BTTS": "les deux marquent",
-                    "PARITY": "pair / impair"
+                    "PARITY": "pair / impair",
+                    "EXACT_SCORE": "score exact",
+                    "HANDICAP": "handicap",
+                    "TEAM_TOTALS_HOME": "total équipe domicile",
+                    "TEAM_TOTALS_AWAY": "total équipe extérieur",
                 }
-                
                 recommendations = []
                 for market in master_markets:
                     if market.get("status") != "CONSENSUS":
                         continue
-                    
                     family_raw = market.get("family")
                     family_french = family_mapping.get(family_raw, family_raw)
-                    
-                    prob = market.get("probability")
-                    if prob is None:
-                        prob = 0.5
-                    
+                    try:
+                        probability = float(market.get("probability"))
+                    except (TypeError, ValueError):
+                        continue
+                    if probability > 1 and probability <= 100:
+                        probability /= 100
+                    if not 0 < probability <= 1 or not market.get("pick"):
+                        continue
+                    providers = market.get("providers") or []
+                    correlation = master_data.get("correlation") or {}
+                    provider_total = int(correlation.get("activeProviders") or len(providers))
                     recommendations.append({
                         "family": family_french,
                         "line": market.get("line"),
                         "selection": market.get("pick"),
-                        "probability": prob,
-                        "fair_odds": market.get("fairOdds"),
-                        "provider_count": len(market.get("providers", [])),
-                        "provider_total": 5,  # MASTER a 5 providers internes
-                        "confidence": market.get("confidence")
+                        "probability": probability,
+                        "fair_odds": market.get("fairOdds") or (1 / probability),
+                        "provider_count": len(providers),
+                        "provider_total": provider_total,
+                        "confidence": market.get("confidence"),
+                        "providers": providers,
                     })
-                
+                provider_rows = master_data.get("providers") or []
+                provider_summary = [
+                    {"name": item.get("name") or item.get("id") or "ORACXPRED/MASTER", "ok": item.get("status") == "ONLINE"}
+                    for item in provider_rows if isinstance(item, dict)
+                ]
+                if not provider_summary:
+                    contributors = sorted({name for item in recommendations for name in (item.get("providers") or [])})
+                    provider_summary = [{"name": name, "ok": True} for name in contributors]
                 return {
-                    "providers": [{"name": "ORACXPRED/MASTER", "ok": True}],
+                    "providers": provider_summary,
+                    "engine": "ORACXPRED/MASTER",
                     "recommendations": recommendations
                 }
             else:
-                # Utiliser l'ancien système (5 providers) - default
-                return analyze_match(match)
+                result = analyze_match(match)
+                result["engine"] = "Rapide · APIs"
+                return result
         except Exception as exc:
             app.logger.warning("Échec d'analyse du match %s pour le coupon: %s", match.get("I"), exc)
             import traceback
@@ -1496,15 +1537,34 @@ def api_generate_coupon():
             results = list(executor.map(lambda m: analyze_for_coupon(m, prediction_engine), batch))
             for match, analysis in zip(batch, results):
                 analyzed_count += 1
+                recommendations = analysis.get("recommendations", [])
+                market_candidates = [item for item in recommendations
+                                     if coupon_market_matches(item, market, auto_type)]
+                market_candidates_with_quorum = [item for item in market_candidates
+                                                  if int(item.get("provider_count", 0) or 0) >= 2
+                                                  and (item.get("probability") or 0) >= minimum_probability
+                                                  and coupon_market_eligible(item, market, auto_type)]
+                # Les moteurs avancés ne couvrent pas tous les marchés. Pour les filtres
+                # absents ou sans sélection admissible, compléter par le moteur partagé.
+                # Le quorum, le seuil de risque et le marché restent vérifiés ensuite.
+                used_fallback = False
+                if prediction_engine != "old" and not market_candidates_with_quorum:
+                    fallback_analysis = analyze_match(match)
+                    fallback_candidates = [item for item in fallback_analysis.get("recommendations", [])
+                                           if coupon_market_matches(item, market, auto_type)]
+                    if fallback_candidates:
+                        analysis = fallback_analysis
+                        analysis["engine"] = "Rapide · APIs (complément marché)"
+                        recommendations = analysis.get("recommendations", [])
+                        used_fallback = True
                 for provider in analysis.get("providers", []):
                     summary = provider_summary.setdefault(provider["name"], {"ok": 0, "failed": 0})
                     summary["ok" if provider.get("ok") else "failed"] += 1
-                # Ajuster le seuil de provider_count selon le moteur
-                min_provider_count = 2 if prediction_engine == "old" else 1
-                eligible = [item for item in analysis.get("recommendations", [])
-                            if item.get("provider_count", 0) >= min_provider_count
-                            and (item.get("probability") or 0.5) >= minimum_probability
-                            and coupon_market_matches(item, market, auto_type)]
+                # Tous les modes exigent deux sources réelles pour appeler un choix consensus.
+                eligible = [item for item in recommendations
+                            if item.get("provider_count", 0) >= 2
+                            and (item.get("probability") or 0) >= minimum_probability
+                            and coupon_market_eligible(item, market, auto_type)]
                 if not eligible:
                     continue
                 selected = max(eligible, key=lambda item: (
@@ -1556,6 +1616,8 @@ def api_generate_coupon():
                     "provider_count": int(selected.get("provider_count", 0)),
                     "provider_total": int(selected.get("provider_total", 0)),
                     "agreement": f"{selected.get('provider_count', 0)}/{selected.get('provider_total', 0)}",
+                    "prediction_engine": analysis.get("engine") or prediction_engine,
+                    "used_fallback": used_fallback,
                     "odds_1x2": _match_1x2_odds(match),
                 })
             if len(picks) >= match_count:

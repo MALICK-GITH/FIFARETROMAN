@@ -24,7 +24,6 @@ FURY_X1_URL = os.getenv(
     "FURY_X1_API_URL",
     "https://fury-insight-api.lovable.app/api/public/v1/predict",
 ).strip()
-FURY_X1_API_KEY = os.getenv("FURY_X1_API_KEY", "").strip()
 MIN_FAIR_ODDS = 1.50
 TIMEOUT_SECONDS = 12
 _CACHE_TTL_SECONDS = 180
@@ -65,10 +64,9 @@ def _market_key(family, line=None):
         family = "1X2"
     elif "double" in raw:
         family = "Double chance"
-    elif "team total" in raw or "total home" in raw or "total away" in raw:
-        family = "Total équipe domicile" if "home" in raw else "Total équipe extérieur"
-    elif "over" in raw or "under" in raw or "total" in raw or "goals" in raw:
-        family = "Total de buts"
+    elif ("team total" in raw or "total home" in raw or "total away" in raw
+          or "total équipe" in raw):
+        family = "Total équipe domicile" if "home" in raw or "domicile" in raw else "Total équipe extérieur"
     elif "btts" in raw or "both teams" in raw:
         family = "Les deux équipes marquent"
     elif "parity" in raw or "odd" in raw or "even" in raw or "pair" in raw or "impair" in raw:
@@ -77,11 +75,15 @@ def _market_key(family, line=None):
         family = "Score exact"
     elif "handicap" in raw:
         family = "Handicap"
-    elif "team total" in raw:
-        family = "Total équipe"
+    elif "over" in raw or "under" in raw or "total" in raw or "goals" in raw:
+        family = "Total de buts"
     else:
         family = str(family or "Marché")
-    line_text = str(line).strip() if line not in (None, "") else ""
+    try:
+        line_number = float(line)
+        line_text = str(int(line_number)) if line_number.is_integer() else f"{line_number:g}"
+    except (TypeError, ValueError):
+        line_text = str(line).strip() if line not in (None, "") else ""
     return family, line_text
 
 
@@ -90,17 +92,41 @@ def _add_market(markets, provider, family, selection, probability, line=None, co
         probability = float(probability)
     except (TypeError, ValueError):
         return
+    # APIs are inconsistent: some return fractions (0.65), others percentages (65).
+    # Convert percentage values before validation so they are not silently discarded.
+    if 1 < probability <= 100:
+        probability /= 100
     if not 0 <= probability <= 1 or not selection:
         return
+    if confidence is not None:
+        try:
+            confidence = float(confidence)
+            if 1 < confidence <= 100:
+                confidence /= 100
+            if not 0 <= confidence <= 1:
+                confidence = None
+        except (TypeError, ValueError):
+            confidence = None
     normalized_family, line_text = _market_key(family, line)
     selection = str(selection).strip()
-    if normalized_family == "Pair / impair":
-        selection = {"pair": "even", "even": "even", "impair": "odd", "odd": "odd"}.get(
-            selection.lower(), selection.lower())
+    selection_key = re.sub(r"\s+", " ", selection.lower().strip())
+    if normalized_family == "1X2":
+        selection = {
+            "1": "home", "1x": "home", "home": "home", "home win": "home", "domicile": "home",
+            "x": "draw", "n": "draw", "nul": "draw", "draw": "draw", "tie": "draw",
+            "2": "away", "away": "away", "away win": "away", "extérieur": "away", "exterieur": "away",
+        }.get(selection_key, selection_key)
+    elif normalized_family in {"Pair / impair", "Les deux équipes marquent"}:
+        selection = {
+            "pair": "even", "even": "even", "impair": "odd", "odd": "odd",
+            "yes": "yes", "oui": "yes", "no": "no", "non": "no",
+        }.get(selection_key, selection_key)
     elif normalized_family == "Score exact":
         score_match = re.fullmatch(r"\s*(\d+)\s*[-:]\s*(\d+)\s*", selection)
         if score_match:
             selection = f"{score_match.group(1)}-{score_match.group(2)}"
+    else:
+        selection = selection_key
     key = (normalized_family, line_text)
     market = markets.setdefault(key, {})
     market.setdefault(str(selection), {})[provider] = {
@@ -109,33 +135,69 @@ def _add_market(markets, provider, family, selection, probability, line=None, co
     }
 
 
+def _api_probability(value):
+    """Normalize an API probability supplied as a fraction or percentage."""
+    try:
+        probability = float(value)
+    except (TypeError, ValueError):
+        return None
+    if 1 < probability <= 100:
+        probability /= 100
+    return probability if 0 <= probability <= 1 else None
+
+
+def _normalize_complete_distributions(markets):
+    """Normalize complete mutually exclusive outcome sets per provider.
+
+    Overlapping markets (for example double chance) and truncated exact-score lists
+    are intentionally left untouched.
+    """
+    exclusive = {
+        "1X2": {"home", "draw", "away"},
+        "Total de buts": {"over", "under"},
+        "Les deux équipes marquent": {"yes", "no"},
+        "Pair / impair": {"even", "odd"},
+        "Handicap": {"home", "away"},
+        "Total équipe domicile": {"over", "under"},
+        "Total équipe extérieur": {"over", "under"},
+    }
+    for (family, _line), outcomes in markets.items():
+        required = exclusive.get(family)
+        if not required or not required.issubset(outcomes):
+            continue
+        providers = set.union(*(set(outcomes[name]) for name in required))
+        for provider in providers:
+            if not all(provider in outcomes[name] for name in required):
+                for name in required:
+                    outcomes[name].pop(provider, None)
+                continue
+            entries = [outcomes[name][provider] for name in required]
+            total = sum(entry["probability"] for entry in entries)
+            if total > 0:
+                for entry in entries:
+                    entry["probability"] /= total
+
+
 def _consume_patterno(data, markets):
     prediction = data.get("prediction") or {}
     if not prediction:
         raise RuntimeError("Aucune prédiction Patterno reçue")
-    confidence = prediction.get("confidence")
-    confidence = float(confidence) / 100 if confidence is not None else None
+    confidence = _api_probability(prediction.get("confidence"))
     for key, selection in (("homeWin", "home"), ("draw", "draw"), ("awayWin", "away")):
-        probability = prediction.get(key)
-        if probability is not None:
-            probability = float(probability) / 100
+        probability = _api_probability(prediction.get(key))
         _add_market(markets, "Patterno", "1X2", selection, probability, confidence=confidence)
     for line in (1.5, 2.5, 3.5, 4.5):
-        probability = prediction.get(f"over{str(line).replace('.', '')}")
+        probability = _api_probability(prediction.get(f"over{str(line).replace('.', '')}"))
         if probability is not None:
-            probability = float(probability) / 100
             _add_market(markets, "Patterno", "Total de buts", "over", probability, line)
             _add_market(markets, "Patterno", "Total de buts", "under", 1 - probability, line)
-    btts = prediction.get("btts")
+    btts = _api_probability(prediction.get("btts"))
     if btts is not None:
-        btts = float(btts) / 100
         _add_market(markets, "Patterno", "BTTS", "yes", btts)
         _add_market(markets, "Patterno", "BTTS", "no", 1 - btts)
     for item in prediction.get("scores") or []:
         if isinstance(item, dict):
-            probability = item.get("prob")
-            if probability is not None:
-                probability = float(probability) / 100
+            probability = _api_probability(item.get("prob"))
             _add_market(markets, "Patterno", "Score exact", item.get("score"), probability)
     return {
         "expected": {"home": prediction.get("lambdaHome"), "away": prediction.get("lambdaAway")},
@@ -457,7 +519,7 @@ def _consume_fury_x1(data, markets):
     }
 
 def analyze_match(match, include_patterno_context=False):
-    """Query every provider, then return a provider-weighted-by-consensus view model."""
+    """Query providers and return validated individual estimates plus quorum consensus."""
     cache_key = (str(match.get("I", "")), str(match.get("O1", "")), str(match.get("O2", "")),
                  str(match.get("L") or match.get("LE") or ""), json.dumps(
                      {key: match.get(key) for key in ("E", "AE")}, sort_keys=True, default=str))
@@ -509,8 +571,6 @@ def analyze_match(match, include_patterno_context=False):
             for odd in (group.get("ME") or []) if isinstance(odd, dict)
         ]
     fury_headers = {"Content-Type": "application/json", "Accept": "application/json"}
-    if FURY_X1_API_KEY:
-        fury_headers["x-api-key"] = FURY_X1_API_KEY
     jobs["FURY X1"] = lambda: _post_json(
         FURY_X1_URL,
         {"source": "external_platform", "match": fury_event},
@@ -558,6 +618,7 @@ def analyze_match(match, include_patterno_context=False):
                     view.update(ok=False, reason=str(exc)[:180])
         provider_views.append(view)
 
+    _normalize_complete_distributions(markets)
     recommendations = []
     market_probabilities = []
     provider_picks = {provider["name"]: [] for provider in provider_views}
@@ -600,7 +661,9 @@ def analyze_match(match, include_patterno_context=False):
                 recommendations.append(pick)
     recommendations.sort(key=lambda item: (item["provider_count"], item["probability"]), reverse=True)
     recommendations = [item for item in recommendations
-                        if item["fair_odds"] is not None and item["fair_odds"] >= MIN_FAIR_ODDS]
+                        if item["provider_count"] >= 2
+                        and item["fair_odds"] is not None
+                        and item["fair_odds"] >= MIN_FAIR_ODDS]
     for provider in provider_views:
         provider["picks"] = sorted(
             provider_picks.get(provider["name"], []),

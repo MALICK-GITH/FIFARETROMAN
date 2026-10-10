@@ -23,7 +23,7 @@ Le système utilise maintenant 3 APIs de prédiction externes avec un mécanisme
 
 ### 1. FURY X1
 - **URL :** https://fury-insight-api.lovable.app/api/public/v1/predict
-- **Auth :** x-api-key (optionnel)
+- **Auth :** aucune clé requise
 - **Précision 1X2 :** 49.3%
 - **Matchs d'entraînement :** 120,826
 - **Marchés :** 1X2, Over/Under, BTTS, Handicap, Score Exact, Pair/Impair
@@ -51,8 +51,6 @@ Le système utilise maintenant 3 APIs de prédiction externes avec un mécanisme
 DATABASE_URL=postgresql://postgres.qdhwzoqddkbvqcxgwefq:MOONLUNA6624@aws-0-eu-west-1.pooler.supabase.com:5432/postgres
 SECRET_KEY=oracxpred-secret-key-change-in-production-2024
 
-# Clé API FURY X1 (optionnel - fonctionne sans clé)
-FURY_X1_API_KEY=your_fury_x1_api_key_here
 ```
 
 ## 🤝 Système de Consensus
