@@ -1097,28 +1097,46 @@ def coupon_market_matches(recommendation, market, auto_type):
     """Match a normalized prediction market with the user's coupon market filter."""
     family = str(recommendation.get("family") or "").strip().lower()
     target = str(auto_type if market == "Auto" else market or "").strip().lower()
+    
+    # Mapping des noms de famille anglais vers français (pour ORACXPRED/MASTER)
+    family_mapping = {
+        "1x2": "1x2",
+        "one_x_two": "1x2",
+        "double_chance": "double chance",
+        "total_goals": "total de buts",
+        "total": "total de buts",
+        "btts": "les deux marquent",
+        "exact_score": "score exact",
+        "handicap": "handicap",
+        "team_totals": "total individuel",
+        "parity": "pair / impair"
+    }
+    
+    # Convertir le family en français si nécessaire
+    family_normalized = family_mapping.get(family, family)
+    
     if market == "Auto" and target.startswith("automatique"):
         return True
     if target in ("jouables ≥1.50", "jouables >=1.50", ""):
         return True
     if target in ("1x2", "vainqueur 1x2"):
-        return family == "1x2"
+        return family_normalized == "1x2"
     if target in ("over / under", "total de buts"):
-        return family in ("total", "total de buts")
+        return family_normalized in ("total", "total de buts")
     if target == "double chance":
-        return family == "double chance"
+        return family_normalized == "double chance"
     if target == "total individuel domicile":
-        return family == "total équipe domicile"
+        return family_normalized in ("total équipe domicile", "total individuel")
     if target == "total individuel extérieur":
-        return family == "total équipe extérieur"
+        return family_normalized in ("total équipe extérieur", "total individuel")
     if target == "pair / impair":
-        return family in ("pair / impair", "pair/impair")
+        return family_normalized in ("pair / impair", "pair/impair")
     if target == "les deux marquent":
-        return family in ("btts", "les deux équipes marquent")
+        return family_normalized in ("btts", "les deux équipes marquent", "les deux marquent")
     if target == "handicap":
-        return family == "handicap"
+        return family_normalized == "handicap"
     if target == "score exact":
-        return family == "score exact"
+        return family_normalized == "score exact"
     return False
 
 
@@ -1304,8 +1322,22 @@ def api_generate_coupon():
                         cons_dict = cons
                     
                     # Créer le format attendu par le coupon
+                    # Convertir les noms de famille anglais en français
+                    family_mapping = {
+                        "1X2": "1X2",
+                        "ONE_X_TWO": "1X2",
+                        "DOUBLE_CHANCE": "double chance",
+                        "TOTAL_GOALS": "total de buts",
+                        "BTTS": "les deux marquent",
+                        "EXACT_SCORE": "score exact",
+                        "HANDICAP": "handicap",
+                        "TEAM_TOTALS": "total individuel"
+                    }
+                    family_raw = cons_dict.get("family", "1X2")
+                    family_french = family_mapping.get(family_raw, family_raw)
+                    
                     recommendations.append({
-                        "family": cons_dict.get("family", "1X2"),
+                        "family": family_french,
                         "line": cons_dict.get("line"),
                         "selection": cons_dict.get("top_selection", "home"),
                         "probability": cons_dict.get("consensus_probability", 0.5),
@@ -1349,8 +1381,20 @@ def api_generate_coupon():
                 recommendations = []
                 if result.selected_market:
                     market = result.selected_market
+                    
+                    # Convertir les noms de famille anglais en français
+                    family_mapping = {
+                        "1X2": "1X2",
+                        "DOUBLE_CHANCE": "double chance",
+                        "TOTAL": "total de buts",
+                        "BTTS": "les deux marquent",
+                        "PARITY": "pair / impair"
+                    }
+                    family_raw = market.family
+                    family_french = family_mapping.get(family_raw, family_raw)
+                    
                     recommendations.append({
-                        "family": market.family,
+                        "family": family_french,
                         "line": market.line,
                         "selection": market.selection,
                         "probability": market.probability,
