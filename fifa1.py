@@ -5389,7 +5389,7 @@ ADMIN_DASHBOARD_TEMPLATE = """<!DOCTYPE html>
                         {% if u.profile_photo_data or u.profile_photo %}
                             <img src="{{ url_for('user.profile_avatar', user_id=u.id) }}" alt="avatar" class="avatar">
                         {% else %}
-                            <img src="{{ url_for('static', filename='assets/oracxpred-profile-logo.svg') }}" alt="Logo ORACXPRED" class="avatar default-avatar-image">
+                            <div class="default-avatar" aria-label="Avatar par défaut">{{ u.username[0].upper() }}</div>
                         {% endif %}
                     </td>
                     <td><strong>{{ u.username }}</strong></td>
@@ -6751,9 +6751,9 @@ TEMPLATE = """<!DOCTYPE html>
             <div class="profile-avatar-wrap">
             {% if current_user.profile_photo_data or current_user.profile_photo %}
                 <img src="{{ url_for('user.profile_avatar', user_id=current_user.id) }}" alt="" class="user-avatar" onerror="this.hidden=true;this.nextElementSibling.hidden=false">
-                <img src="{{ url_for('static', filename='assets/oracxpred-profile-logo.svg') }}" alt="Logo ORACXPRED" class="user-avatar default-avatar-image" hidden>
+                <div class="default-avatar" hidden aria-label="Avatar par défaut">{{ current_user.username[:1]|upper }}</div>
             {% else %}
-                <img src="{{ url_for('static', filename='assets/oracxpred-profile-logo.svg') }}" alt="Logo ORACXPRED" class="user-avatar default-avatar-image">
+                <div class="default-avatar" aria-label="Avatar par défaut">{{ current_user.username[:1]|upper }}</div>
             {% endif %}
             </div>
             <div class="user-info">
@@ -9302,5 +9302,6 @@ if __name__ == "__main__":
         print(f"❌ Erreur de démarrage: {e}")
         import traceback
         traceback.print_exc()
+
 
 
