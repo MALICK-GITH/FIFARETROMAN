@@ -477,7 +477,9 @@ class Normalizer:
         if even is not None and odd is not None:
             preds.append(NormalizedPrediction(
                 provider="ParityAI", family=MarketFamily.PARITY, line=None,
-                probabilities=normalize_simplex({"PAIR": even, "IMPAIR": odd})
+                # Keep outcome keys identical across parity providers so the
+                # consensus engine combines the same events (even with even).
+                probabilities=normalize_simplex({"EVEN": even, "ODD": odd})
             ))
         
         # Team Totals (buts individuels par équipe)

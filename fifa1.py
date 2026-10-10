@@ -463,6 +463,91 @@ def _match_1x2_odds(match):
     return [{"label": label, "cote": odds[label]} for label in ("1", "X", "2") if label in odds]
 
 
+def _match_1x2_odds_map(match):
+    """Return the live 888Starz 1/X/2 prices in the format used by providers."""
+    return {item["label"]: item["cote"] for item in _match_1x2_odds(match)}
+
+
+def _match_bookmaker_odds(match, family, selection, line=None):
+    """Resolve the selected market's offered 888Starz price, never a model price."""
+    family_key = str(family or "").strip().lower().replace("_", " ")
+    selection_key = str(selection or "").strip().lower()
+    try:
+        requested_line = float(line) if line is not None else None
+    except (TypeError, ValueError):
+        requested_line = None
+    labels = {1: "1", 2: "X", 3: "2"}
+    entries = []
+    for container in (match.get("E"), match.get("AE")):
+        if not isinstance(container, list):
+            continue
+        for group in container:
+            if not isinstance(group, dict):
+                continue
+            entries.append((group, group))
+            for odd in group.get("ME") or []:
+                if isinstance(odd, dict):
+                    entries.append((odd, group))
+
+    def price(odd):
+        try:
+            value = float(odd.get("C"))
+            return value if value > 1 else None
+        except (TypeError, ValueError):
+            return None
+
+    def same_line(odd):
+        if requested_line is None:
+            return True
+        for key in ("P", "L", "line", "V"):
+            value = odd.get(key)
+            try:
+                if value is not None and abs(float(value) - requested_line) < 0.001:
+                    return True
+            except (TypeError, ValueError):
+                continue
+        return False
+
+    for odd, parent in entries:
+        value = price(odd)
+        if value is None:
+            continue
+        group_id = odd.get("G", parent.get("G"))
+        try:
+            group_id = int(group_id)
+        except (TypeError, ValueError):
+            continue
+        odd_type = odd.get("T", parent.get("T"))
+        try:
+            odd_type = int(odd_type)
+        except (TypeError, ValueError):
+            odd_type = None
+        if family_key in ("1x2", "one x two") and odd_type in labels:
+            return value if group_id == 1 else None
+        if family_key in ("total de buts", "total goals", "total", "over / under") and group_id in (17, 18) and same_line(odd):
+            if (selection_key in ("over", "plus") and odd_type in (7, 9)) or (selection_key in ("under", "moins") and odd_type in (8, 10)):
+                return value
+        if family_key in ("pair / impair", "parity") and group_id in (74, 75):
+            if (selection_key in ("even", "pair") and odd_type in (1, 4, 180)) or (selection_key in ("odd", "impair") and odd_type in (2, 5, 181)):
+                return value
+        if family_key in ("les deux marquent", "btts") and group_id in (19, 20):
+            if (selection_key in ("yes", "oui") and odd_type in (1, 180)) or (selection_key in ("no", "non") and odd_type in (2, 181)):
+                return value
+        if family_key == "double chance" and group_id in (3, 8):
+            if (selection_key == "1x" and odd_type == 4) or (selection_key == "12" and odd_type == 5) or (selection_key == "x2" and odd_type == 6):
+                return value
+        if family_key == "handicap" and group_id in (2, 15) and same_line(odd):
+            if selection_key in ("home", "1") and odd_type in (1, 4):
+                return value
+            if selection_key in ("away", "2") and odd_type in (2, 3, 5):
+                return value
+        if family_key in ("score exact", "exact score") and group_id in (76, 77):
+            normalized = selection_key.replace(":", "-").replace(" ", "")
+            if normalized in {str(odd.get("P") or odd.get("N") or odd.get("name") or "").lower().replace(":", "-").replace(" ", "")}:
+                return value
+    return None
+
+
 def _match_competition(match):
     """Read the compact 888Starz competition field, with legacy aliases."""
     for key in ("L", "LE"):
@@ -1208,11 +1293,10 @@ def coupon_market_eligible(recommendation, market, auto_type):
     target = str(auto_type if market == "Auto" else market or "").strip().lower()
     if target in ("jouables ≥1.50", "jouables >=1.50"):
         try:
-            probability = float(recommendation.get("probability"))
-            fair_odds = float(recommendation.get("fair_odds") or (1 / probability if probability > 0 else 0))
-        except (TypeError, ValueError, ZeroDivisionError):
+            offered_odds = float(recommendation.get("book_odds"))
+        except (TypeError, ValueError):
             return False
-        return fair_odds >= 1.50
+        return offered_odds >= 1.50
     return True
 
 
@@ -1381,6 +1465,18 @@ def api_generate_coupon():
     analyzed_count = 0
     def analyze_for_coupon(match, engine):
         try:
+            # Le coupon et la page détail doivent partir du même jeu complet de
+            # recommandations. Le mode choisi sert à identifier la stratégie
+            # d'affichage, mais ne doit jamais retirer un marché fourni par un
+            # autre module (score exact, pair/impair, handicap, etc.).
+            complete_analysis = analyze_match(match)
+            complete_analysis["engine"] = {
+                "old": "Analyse complète · Rapide",
+                "oracxpred": "Analyse complète · Précis",
+                "master": "Analyse complète · Ultra-rapide",
+            }.get(engine, "Analyse complète")
+            return complete_analysis
+
             if engine == "oracxpred":
                 # Le moteur avancé n’expose que les marchés pour lesquels son quorum est atteint.
                 from oracxpred_engine import analyze_match_oracxpred
@@ -1390,7 +1486,7 @@ def api_generate_coupon():
                     match.get("L") or match.get("LE") or "",
                     match.get("O1") or "",
                     match.get("O2") or "",
-                    None  # odds_1x2 optionnel
+                    _match_1x2_odds_map(match)
                 )
                 # Vérifier que result n'est pas None
                 if not result or not isinstance(result, dict):
@@ -1456,7 +1552,7 @@ def api_generate_coupon():
                     league=match.get("L") or match.get("LE") or "",
                     home=match.get("O1"),
                     away=match.get("O2"),
-                    odds_1x2=None
+                    odds_1x2=_match_1x2_odds_map(match)
                 )
                 
                 if not master_data:
@@ -1538,6 +1634,9 @@ def api_generate_coupon():
             for match, analysis in zip(batch, results):
                 analyzed_count += 1
                 recommendations = analysis.get("recommendations", [])
+                for item in recommendations:
+                    item["book_odds"] = _match_bookmaker_odds(
+                        match, item.get("family"), item.get("selection"), item.get("line"))
                 market_candidates = [item for item in recommendations
                                      if coupon_market_matches(item, market, auto_type)]
                 market_candidates_with_quorum = [item for item in market_candidates
@@ -1556,6 +1655,9 @@ def api_generate_coupon():
                         analysis = fallback_analysis
                         analysis["engine"] = "Rapide · APIs (complément marché)"
                         recommendations = analysis.get("recommendations", [])
+                        for item in recommendations:
+                            item["book_odds"] = _match_bookmaker_odds(
+                                match, item.get("family"), item.get("selection"), item.get("line"))
                         used_fallback = True
                 for provider in analysis.get("providers", []):
                     summary = provider_summary.setdefault(provider["name"], {"ok": 0, "failed": 0})
@@ -1585,6 +1687,8 @@ def api_generate_coupon():
                 if line and selection.lower() in ("over", "under"):
                     display_selection = f"{display_selection} de {line} buts"
                 fair_odds = selected.get("fair_odds")
+                bookmaker_odds = _match_bookmaker_odds(
+                    match, selected.get("family"), selection, selected.get("line"))
                 logo_assets = _match_logo_assets(match)
                 picks.append({
                     "match_id": str(match.get("I")),
@@ -1612,6 +1716,7 @@ def api_generate_coupon():
                     "selection": display_selection,
                     "probability": round(float(selected.get("probability", 0)) * 100, 1),
                     "fair_odds": round(float(fair_odds), 2) if fair_odds else None,
+                    "book_odds": round(float(bookmaker_odds), 3) if bookmaker_odds else None,
                     "confidence": selected.get("confidence"),
                     "provider_count": int(selected.get("provider_count", 0)),
                     "provider_total": int(selected.get("provider_total", 0)),
@@ -1625,9 +1730,14 @@ def api_generate_coupon():
     picks = picks[:match_count]
     feed_metadata["analysis_calculated_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
     total_odds = 1.0
+    has_real_odds = bool(picks)
     for pick in picks:
-        if pick.get("fair_odds"):
-            total_odds *= pick["fair_odds"]
+        if pick.get("book_odds"):
+            total_odds *= pick["book_odds"]
+        else:
+            has_real_odds = False
+            if pick.get("fair_odds"):
+                total_odds *= pick["fair_odds"]
     providers = [{"name": name, **stats} for name, stats in provider_summary.items()]
     credits_to_use = 1 if access_state == "trial" else len(picks)
     if picks and access_state in ("trial", "credit") and credits_to_use > 0:
@@ -1651,6 +1761,7 @@ def api_generate_coupon():
         db.session.commit()
     return jsonify(success=True, picks=picks, providers=providers, feed=feed_metadata,
                    analyzed=analyzed_count, total_odds=round(total_odds, 2) if picks else None,
+                   total_odds_source="888Starz" if has_real_odds else "cote juste modèle (marché absent du flux)",
                    coupon_code=saved_coupon.code if saved_coupon else None,
                    confirmation_required=False,
                    message=("" if picks else
