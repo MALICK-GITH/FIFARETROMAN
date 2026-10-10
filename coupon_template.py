@@ -104,7 +104,7 @@ COUPON_TEMPLATE = r'''<!doctype html>
     const canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;
     const ctx=canvas.getContext('2d');
     const roundRect=(x,y,w,h,r,fill,stroke)=>{ctx.beginPath();ctx.roundRect(x,y,w,h,r);if(fill){ctx.fillStyle=fill;ctx.fill()}if(stroke){ctx.strokeStyle=stroke;ctx.lineWidth=2;ctx.stroke()}};
-    const [logos,signature]=await Promise.all([Promise.all(picks.flatMap(p=>[[p.home_logo,p.home_logo_fallback],[p.away_logo,p.away_logo_fallback],[p.league_logo,null]].map(([src,fallback])=>loadCouponLogo(src,fallback)))),loadCouponLogo('/static/assets/oracxpred-profile-logo.svg',null)]);
+    const logos=await Promise.all(picks.flatMap(p=>[[p.home_logo,p.home_logo_fallback],[p.away_logo,p.away_logo_fallback],[p.league_logo,null]].map(([src,fallback])=>loadCouponLogo(src,fallback))));
     ctx.fillStyle='#f3f4fb';ctx.fillRect(0,0,width,height);roundRect(28,26,width-56,height-52,28,'#fff','#e5e7f0');
     const gradient=ctx.createLinearGradient(32,28,width-32,236);gradient.addColorStop(0,'#667eea');gradient.addColorStop(1,'#764ba2');roundRect(32,30,width-64,210,24,gradient);
     ctx.fillStyle='rgba(255,255,255,.12)';ctx.beginPath();ctx.arc(946,110,126,0,Math.PI*2);ctx.fill();ctx.beginPath();ctx.arc(1020,48,75,0,Math.PI*2);ctx.fill();
@@ -116,7 +116,7 @@ COUPON_TEMPLATE = r'''<!doctype html>
       ctx.font='700 14px Arial';ctx.fillStyle='#596bd2';ctx.fillText((pick.market||'Marché')+'  ·  '+(pick.selection||'Sélection'),76,y+106,900);
       const odds=(pick.odds_1x2||[]).map(o=>o.label+' '+o.cote).join('   ·   ');ctx.font='700 13px Arial';ctx.fillStyle='#707b91';ctx.fillText('Cotes 1X2  '+(odds||'indisponibles'),76,y+132,650);
       ctx.textAlign='right';ctx.font='800 15px Arial';ctx.fillStyle='#5364c9';ctx.fillText((pick.probability??'—')+'%  ·  '+(pick.agreement||'—')+' moteurs',width-78,y+72,270);ctx.font='700 13px Arial';ctx.fillStyle='#707b91';ctx.fillText('Cote réelle '+(pick.book_odds||'—'),width-78,y+105,270);if(historical){const labels={won:'GAGNÉ',lost:'PERDU',void:'REMBOURSÉ / NUL',unknown:'À VÉRIFIER',pending:'EN ATTENTE'};ctx.textAlign='left';ctx.font='800 12px Arial';ctx.fillStyle=pick.status==='won'?'#237449':pick.status==='lost'?'#ae4247':'#91621c';ctx.fillText('RÉSULTAT · '+(labels[pick.status]||'EN ATTENTE')+'  ·  SCORE '+(pick.home_score===null||pick.away_score===null?'—':pick.home_score+' : '+pick.away_score),76,y+157,900)}ctx.textAlign='left';y+=rowHeight});
-    if(signature)ctx.drawImage(signature,64,height-94,30,30);ctx.textAlign='left';ctx.fillStyle='#6672c8';ctx.font='700 12px Arial';ctx.fillText('LUNA · ORACXPRED',104,height-73);ctx.fillStyle='#a0a6b6';ctx.font='500 12px Arial';ctx.fillText(historical?'Résultats relevés dans le flux · Historique du coupon':'Probabilités issues des moteurs de prédiction · Sans garantie de résultat',64,height-47);ctx.textAlign='right';ctx.fillText('Signature officielle',width-64,height-47);ctx.textAlign='left';
+    ctx.fillStyle='#a0a6b6';ctx.font='500 12px Arial';ctx.fillText(historical?'Résultats relevés dans le flux · Historique du coupon':'Probabilités issues des moteurs de prédiction · Sans garantie de résultat',64,height-66);ctx.textAlign='right';ctx.fillText('LUNA  ·  ORACXPRED',width-64,height-66);ctx.textAlign='left';
     return new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
   }
   function appendCouponDiagnostics(result,data){
@@ -161,4 +161,3 @@ COUPON_TEMPLATE = r'''<!doctype html>
 })();
 </script>
 </body></html>'''
-
