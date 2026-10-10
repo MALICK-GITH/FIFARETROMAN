@@ -1289,9 +1289,38 @@ def api_generate_coupon():
                     None  # odds_1x2 optionnel
                 )
                 # Adapter le format pour être compatible avec le code existant
+                consensus_list = result.get("consensus", [])
+                recommendations = []
+                for cons in consensus_list:
+                    # Convertir MarketConsensusResult dataclass en dict
+                    if hasattr(cons, '__dict__'):
+                        cons_dict = cons.__dict__
+                    else:
+                        cons_dict = cons
+                    
+                    # Créer le format attendu par le coupon
+                    recommendations.append({
+                        "family": cons_dict.get("family", "1X2"),
+                        "line": cons_dict.get("line"),
+                        "selection": cons_dict.get("top_selection", "home"),
+                        "probability": cons_dict.get("consensus_probability", 0.5),
+                        "fair_odds": cons_dict.get("fair_odds"),
+                        "provider_count": len(cons_dict.get("contributing_providers", [])),
+                        "provider_total": 7,  # 7 providers dans ORACXPRED
+                        "confidence": cons_dict.get("disagreement_std", 0)  # Utiliser disagreement comme proxy
+                    })
+                
                 return {
-                    "providers": [{"name": f"Provider {i+1}", "ok": True} for i in range(result.get("total_normalized_predictions", 0))],
-                    "recommendations": result.get("consensus", [])
+                    "providers": [
+                        {"name": "Patterno", "ok": True},
+                        {"name": "Score League IA", "ok": True},
+                        {"name": "AI FIFA Guru", "ok": True},
+                        {"name": "ParityAI", "ok": True},
+                        {"name": "FURY X1", "ok": True},
+                        {"name": "Score League Enhanced", "ok": True},
+                        {"name": "ORACXPRED/MASTER", "ok": True}
+                    ],
+                    "recommendations": recommendations
                 }
             elif engine == "master":
                 # Utiliser ORACXPRED/MASTER only (très rapide, 3s)
@@ -1306,10 +1335,24 @@ def api_generate_coupon():
                     odds_1x2=None,
                     use_local=False  # MASTER only
                 )
-                # Adapter le format
+                # Adapter le format - HybridPrediction a selected_market
+                recommendations = []
+                if result.selected_market:
+                    market = result.selected_market
+                    recommendations.append({
+                        "family": market.family,
+                        "line": market.line,
+                        "selection": market.selection,
+                        "probability": market.probability,
+                        "fair_odds": market.fair_odds,
+                        "provider_count": len(market.providers) if market.providers else 1,
+                        "provider_total": 5,  # MASTER a 5 providers internes
+                        "confidence": market.confidence
+                    })
+                
                 return {
                     "providers": [{"name": "ORACXPRED/MASTER", "ok": True}],
-                    "recommendations": result.markets if result.markets else []
+                    "recommendations": recommendations
                 }
             else:
                 # Utiliser l'ancien système (5 providers) - default
