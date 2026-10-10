@@ -498,7 +498,7 @@ main{max-width:920px;margin:auto}.topnav{display:flex;justify-content:space-betw
 </style></head><body><main>
 <nav class="topnav"><a href="{{ url_for('home') }}">← ORACXPRED</a><span>Mon espace personnel</span></nav>
 <section class="profile-card" aria-label="Profil utilisateur"><div class="cover"></div><div class="identity">
-<div class="avatar-wrap">{% if user.profile_photo_data or user.profile_photo %}<img class="avatar" src="{{ url_for('user.profile_avatar', user_id=user.id) }}" alt="Photo de profil de {{ user.username }}" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><div class="avatar-placeholder" aria-hidden="true" hidden>👤</div>{% else %}<div class="avatar-placeholder" aria-hidden="true">👤</div>{% endif %}</div>
+<div class="avatar-wrap">{% if user.profile_photo_data or user.profile_photo %}<img class="avatar" src="{{ url_for('user.profile_avatar', user_id=user.id) }}" alt="Photo de profil de {{ user.username }}" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><img class="avatar default-avatar-image" src="{{ url_for('static', filename='assets/oracxpred-profile-logo.svg') }}" alt="Logo ORACXPRED" hidden>{% else %}<img class="avatar default-avatar-image" src="{{ url_for('static', filename='assets/oracxpred-profile-logo.svg') }}" alt="Logo ORACXPRED">{% endif %}</div>
 <div class="identity-copy"><h1>{{ user.username }}{% if user.is_admin %}<span class="role">♛ Administrateur</span>{% endif %}</h1><div class="subline">{{ user.email or 'Adresse e-mail non renseignée' }}</div><div class="member">Membre depuis {{ user.created_at.strftime('%d/%m/%Y') if user.created_at else 'récemment' }}</div></div>
 <div class="actions"><a class="btn" href="/subscription">＋ Obtenir des prédictions</a><a class="btn secondary" href="{{ url_for('user.user_logout') }}">Se déconnecter</a></div>
 </div></section>
@@ -522,6 +522,4 @@ main{max-width:920px;margin:auto}.topnav{display:flex;justify-content:space-betw
 <div class="stat"><strong>{{ predictions_viewed_today }}</strong><span>Consultées aujourd’hui</span></div>
 <div class="stat"><strong>{{ 'Admin' if user.is_admin else 'Membre' }}</strong><span>Type de compte</span></div>
 </div></section></main></body></html>"""
-
-
 

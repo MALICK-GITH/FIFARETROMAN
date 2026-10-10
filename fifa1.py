@@ -3651,7 +3651,7 @@ def match_details(match_id):
             button.addEventListener('click',async()=>{
               button.disabled=true;button.textContent='Création de l’image…';
               try{
-                const [homeLogo,awayLogo,leagueLogo]=await Promise.all([loadImage(data.home_logo,data.home_logo_fallback),loadImage(data.away_logo,data.away_logo_fallback),loadImage(data.league_logo)]);
+                const [homeLogo,awayLogo,leagueLogo,brandLogo]=await Promise.all([loadImage(data.home_logo,data.home_logo_fallback),loadImage(data.away_logo,data.away_logo_fallback),loadImage(data.league_logo),loadImage('/static/assets/oracxpred-profile-logo.svg')]);
                 const pick=(data.predictions||[])[0],width=1080,height=800,canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;
                 const ctx=canvas.getContext('2d');
                 const box=(x,y,w,h,r,fill,stroke)=>{ctx.beginPath();ctx.roundRect(x,y,w,h,r);ctx.fillStyle=fill;ctx.fill();if(stroke){ctx.strokeStyle=stroke;ctx.lineWidth=2;ctx.stroke()}};
@@ -3686,7 +3686,7 @@ def match_details(match_id):
                 const odds=data.odds_1x2||[];odds.slice(0,3).forEach((odd,index)=>{const x=64+index*320;box(x,651,300,48,11,'#f1f2fa','#e2e5ef');text(odd.label,x+16,681,'700 13px Arial','#737e94');text(String(odd.cote??'—'),x+282,682,'900 18px Arial','#5364c9','right',120)});
                 const modelNames=(pick&&pick.providers&&pick.providers.length?pick.providers.join(' · '):((data.model_count||0)+' modèles actifs'));
                 text('Générée le '+new Date().toLocaleString('fr-FR',{dateStyle:'medium',timeStyle:'short'})+' · Modèles : '+modelNames,540,730,'600 11px Arial','#8c95a8','center',900);
-                text('ORACXPRED · Analyses des moteurs IA',540,765,'600 11px Arial','#8c95a8','center',800);
+                if(brandLogo){ctx.drawImage(brandLogo,62,744,34,34)}text('ORACXPRED · Analyses des moteurs IA',104,765,'600 11px Arial','#8c95a8','left',800);
                 const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));if(!blob)throw new Error('PNG indisponible');
                 const preview=document.getElementById('match-image-preview'),download=document.getElementById('download-match-image');if(preview.dataset.url)URL.revokeObjectURL(preview.dataset.url);const url=URL.createObjectURL(blob);preview.dataset.url=url;preview.src=url;preview.hidden=false;download.href=url;download.hidden=false;button.textContent='Image créée ✓';
               }catch(error){button.textContent='Réessayer';document.getElementById('match-image-error').textContent=error.message||'Impossible de créer l’image'}finally{button.disabled=false}
@@ -5389,7 +5389,7 @@ ADMIN_DASHBOARD_TEMPLATE = """<!DOCTYPE html>
                         {% if u.profile_photo_data or u.profile_photo %}
                             <img src="{{ url_for('user.profile_avatar', user_id=u.id) }}" alt="avatar" class="avatar">
                         {% else %}
-                            <div class="default-avatar" aria-label="Avatar par défaut">{{ u.username[0].upper() }}</div>
+                            <img src="{{ url_for('static', filename='assets/oracxpred-profile-logo.svg') }}" alt="Logo ORACXPRED" class="avatar default-avatar-image">
                         {% endif %}
                     </td>
                     <td><strong>{{ u.username }}</strong></td>
@@ -6411,9 +6411,11 @@ TEMPLATE = """<!DOCTYPE html>
             .fixture-score { min-width:66px; font-size:15px; }
         }
         /* Loader */
-        #loader { display: none; position: fixed; left: 0; top: 0; width: 100vw; height: 100vh; background: rgba(255,255,255,0.7); z-index: 9999; justify-content: center; align-items: center; }
-        #loader .spinner { border: 8px solid #f3f3f3; border-top: 8px solid #2980b9; border-radius: 50%; width: 60px; height: 60px; animation: spin 1s linear infinite; }
+        #loader { display: none; position: fixed; left: 0; top: 0; width: 100vw; height: 100vh; background: rgba(248,249,255,0.92); z-index: 9999; justify-content: center; align-items: center; }
+        #loader .loader-brand { width: 92px; height: 92px; border-radius: 26px; animation: loader-pulse 1.2s ease-in-out infinite; box-shadow: 0 12px 34px rgba(91,100,216,.28); }
+        #loader .spinner { position:absolute; border: 3px solid #e5e7f5; border-top: 3px solid #667eea; border-radius: 50%; width: 118px; height: 118px; animation: spin 1s linear infinite; }
         @keyframes spin { 100% { transform: rotate(360deg); } }
+        @keyframes loader-pulse { 50% { transform: scale(.94); opacity:.82; } }
         /* Focus visible for accessibility */
         a:focus, button:focus, select:focus { outline: 2px solid #27ae60; }
         .contact-box { background: #ff1744; border: 4px solid #ff1744; border-radius: 16px; margin: 40px auto 0 auto; padding: 28px; text-align: center; font-size: 22px; font-weight: bold; color: #fff; max-width: 650px; box-shadow: 0 0 24px 8px #ff1744, 0 0 60px 10px #fff3; text-shadow: 0 0 8px #fff, 0 0 16px #ff1744; letter-spacing: 1px; }
@@ -6722,7 +6724,7 @@ TEMPLATE = """<!DOCTYPE html>
         });
     </script>
 </head><body>
-    <div id="loader" role="status" aria-live="polite"><div class="spinner" aria-label="Chargement"></div></div>
+    <div id="loader" role="status" aria-live="polite"><img class="loader-brand" src="{{ url_for('static', filename='assets/oracxpred-profile-logo.svg') }}" alt="ORACXPRED"><div class="spinner" aria-label="Chargement"></div></div>
     
     <!-- Logo ORACXPRED + METAPHORE -->
     <div class="main-logo-container">
@@ -6751,9 +6753,9 @@ TEMPLATE = """<!DOCTYPE html>
             <div class="profile-avatar-wrap">
             {% if current_user.profile_photo_data or current_user.profile_photo %}
                 <img src="{{ url_for('user.profile_avatar', user_id=current_user.id) }}" alt="" class="user-avatar" onerror="this.hidden=true;this.nextElementSibling.hidden=false">
-                <div class="default-avatar" hidden aria-label="Avatar par défaut">{{ current_user.username[:1]|upper }}</div>
+                <img src="{{ url_for('static', filename='assets/oracxpred-profile-logo.svg') }}" alt="Logo ORACXPRED" class="user-avatar default-avatar-image" hidden>
             {% else %}
-                <div class="default-avatar" aria-label="Avatar par défaut">{{ current_user.username[:1]|upper }}</div>
+                <img src="{{ url_for('static', filename='assets/oracxpred-profile-logo.svg') }}" alt="Logo ORACXPRED" class="user-avatar default-avatar-image">
             {% endif %}
             </div>
             <div class="user-info">
@@ -9302,6 +9304,4 @@ if __name__ == "__main__":
         print(f"❌ Erreur de démarrage: {e}")
         import traceback
         traceback.print_exc()
-
-
 
