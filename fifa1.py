@@ -77,7 +77,10 @@ app = Flask(__name__)
 limiter = Limiter(
     app=app,
     key_func=get_remote_address,
-    default_limits=["200 per day", "50 per hour"]
+    # Les pages publiques et leurs rafraîchissements ne doivent pas être
+    # bloqués par une limite globale. Les endpoints sensibles gardent leurs
+    # décorateurs @limiter.limit(...) dédiés ci-dessous.
+    default_limits=[]
 )
 _TRACKING_SYNC_LOCK = threading.Lock()
 from admin_ui import install_admin_ui
