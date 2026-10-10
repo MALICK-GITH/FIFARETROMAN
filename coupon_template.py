@@ -2,7 +2,7 @@
 
 COUPON_TEMPLATE = r'''<!doctype html>
 <html lang="fr">
-<head><link rel="icon" href="/static/assets/oracxpred-profile-logo.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/static/assets/oracxpred-profile-logo.svg"><link rel="manifest" href="/static/manifest.webmanifest"><meta name="theme-color" content="#5b64d8">
+<head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#0b1020"><title>Luna — Générateur de coupons</title>
   <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -161,4 +161,3 @@ COUPON_TEMPLATE = r'''<!doctype html>
 })();
 </script>
 </body></html>'''
-
