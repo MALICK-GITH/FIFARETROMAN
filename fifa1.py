@@ -714,7 +714,7 @@ def render_health_check():
 def match_feed_unavailable_page(retry_url, page_name):
     """Return a human-readable temporary-unavailability page without leaking traces."""
     return render_template_string("""
-    <!doctype html><html lang="fr"><head><meta charset="utf-8">
+    <!doctype html><html lang="fr"><head><link rel="icon" href="/static/assets/oracxpred-profile-logo.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/static/assets/oracxpred-profile-logo.svg"><link rel="manifest" href="/static/manifest.webmanifest"><meta name="theme-color" content="#5b64d8"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{{ page_name }} temporairement indisponible</title>
     <style>
@@ -2316,7 +2316,7 @@ def user_logout():
     from user_routes import user_bp
     return user_bp.view_functions['user_logout']()
 
-PREDICTION_CREDITS_TEMPLATE = """<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Crédits de prédiction · ORACXPRED</title>
+PREDICTION_CREDITS_TEMPLATE = """<!doctype html><html lang="fr"><head><link rel="icon" href="/static/assets/oracxpred-profile-logo.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/static/assets/oracxpred-profile-logo.svg"><link rel="manifest" href="/static/manifest.webmanifest"><meta name="theme-color" content="#5b64d8"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Crédits de prédiction · ORACXPRED</title>
 <style>*{box-sizing:border-box}body{margin:0;min-height:100vh;padding:clamp(16px,4vw,38px);background:#f3f5fa;color:#20283a;font:16px system-ui,-apple-system,Segoe UI,sans-serif;display:grid;place-items:center}.card{width:min(760px,100%);background:#fff;border:1px solid #e5e8f1;border-radius:22px;padding:clamp(22px,5vw,46px);box-shadow:0 14px 44px #1f294112}a{color:#5b61bf}.eyebrow{color:#6654b3;font-weight:800;letter-spacing:.12em;text-transform:uppercase}h1{font-size:clamp(30px,6vw,46px);margin:12px 0}.muted{color:#748096;line-height:1.65}.balance{padding:15px 18px;margin:22px 0;background:#f4f3ff;border:1px solid #e8e4fb;border-radius:14px}.prices{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px;margin:24px 0}.price{padding:20px;border:1px solid #e5e8f1;border-radius:16px;background:#fafbfe}.price b{display:block;color:#6654b3;font-size:clamp(20px,4vw,25px);margin:8px 0}.button{display:inline-flex;justify-content:center;padding:14px 20px;background:linear-gradient(135deg,#667eea,#764ba2);color:#fff;border-radius:12px;text-decoration:none;font-weight:800;margin-top:8px}.button:hover{filter:brightness(1.06)}.foot{margin-top:24px;font-size:13px;color:#929bad}</style></head><body><main class="card"><div class="eyebrow">ORACXPRED · prédictions</div><h1>Des prédictions à la carte</h1>
 <p class="muted">Votre compte reçoit une prédiction d’essai. Ensuite, l’administrateur ajoute des prédictions à votre solde après votre demande WhatsApp.</p>
 {% if current_user %}<div class="balance">Solde actuel : <strong>{{ credits }} prédiction{{ 's' if credits != 1 else '' }}</strong> · Essai gratuit : {{ 'déjà utilisé' if trial_used else 'disponible' }}</div>{% else %}<div class="balance">Connectez-vous ou créez un compte pour recevoir votre prédiction d’essai.</div>{% endif %}
@@ -3696,7 +3696,7 @@ def match_details(match_id):
         # HTML avec tableau des paris alternatifs
         return f'''
         <!DOCTYPE html>
-        <html><head>
+        <html><head><link rel="icon" href="/static/assets/oracxpred-profile-logo.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/static/assets/oracxpred-profile-logo.svg"><link rel="manifest" href="/static/manifest.webmanifest"><meta name="theme-color" content="#5b64d8">
             <meta charset="utf-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
             <title>Détails du match - Système Pro</title>
@@ -5135,7 +5135,7 @@ def match_details(match_id):
 # ========== TEMPLATES ADMIN & UTILISATEURS ==========
 # La connexion administrateur utilise la page commune /login.
 ADMIN_DASHBOARD_TEMPLATE = """<!DOCTYPE html>
-<html><head>
+<html><head><link rel="icon" href="/static/assets/oracxpred-profile-logo.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/static/assets/oracxpred-profile-logo.svg"><link rel="manifest" href="/static/manifest.webmanifest"><meta name="theme-color" content="#5b64d8">
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Admin Dashboard - ORACXPRED</title>
@@ -5389,7 +5389,7 @@ ADMIN_DASHBOARD_TEMPLATE = """<!DOCTYPE html>
                         {% if u.profile_photo_data or u.profile_photo %}
                             <img src="{{ url_for('user.profile_avatar', user_id=u.id) }}" alt="avatar" class="avatar">
                         {% else %}
-                            <div class="default-avatar">{{ u.username[0].upper() }}</div>
+                            <img src="{{ url_for('static', filename='assets/oracxpred-profile-logo.svg') }}" alt="Logo ORACXPRED" class="avatar default-avatar-image">
                         {% endif %}
                     </td>
                     <td><strong>{{ u.username }}</strong></td>
@@ -5452,7 +5452,7 @@ ADMIN_DASHBOARD_TEMPLATE = """<!DOCTYPE html>
 </html>"""
 
 USER_REGISTER_TEMPLATE = """<!DOCTYPE html>
-<html><head>
+<html><head><link rel="icon" href="/static/assets/oracxpred-profile-logo.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/static/assets/oracxpred-profile-logo.svg"><link rel="manifest" href="/static/manifest.webmanifest"><meta name="theme-color" content="#5b64d8">
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Inscription - ORACXPRED</title>
@@ -5652,7 +5652,7 @@ USER_REGISTER_TEMPLATE = """<!DOCTYPE html>
 </html>"""
 
 USER_LOGIN_TEMPLATE = """<!DOCTYPE html>
-<html><head>
+<html><head><link rel="icon" href="/static/assets/oracxpred-profile-logo.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/static/assets/oracxpred-profile-logo.svg"><link rel="manifest" href="/static/manifest.webmanifest"><meta name="theme-color" content="#5b64d8">
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Connexion - ORACXPRED</title>
@@ -5835,7 +5835,7 @@ USER_LOGIN_TEMPLATE = """<!DOCTYPE html>
 </html>"""
 
 SUBSCRIPTION_PLANS_TEMPLATE = """<!DOCTYPE html>
-<html><head>
+<html><head><link rel="icon" href="/static/assets/oracxpred-profile-logo.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/static/assets/oracxpred-profile-logo.svg"><link rel="manifest" href="/static/manifest.webmanifest"><meta name="theme-color" content="#5b64d8">
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Plans d'Abonnement - ORACXPRED</title>
@@ -6068,7 +6068,7 @@ SUBSCRIPTION_PLANS_TEMPLATE = """<!DOCTYPE html>
 </html>"""
 
 ORACX_ADMIN_TEMPLATE = """<!DOCTYPE html>
-<html><head>
+<html><head><link rel="icon" href="/static/assets/oracxpred-profile-logo.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/static/assets/oracxpred-profile-logo.svg"><link rel="manifest" href="/static/manifest.webmanifest"><meta name="theme-color" content="#5b64d8">
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>ORACX-ADMIN - Interface d'Administration</title>
@@ -6218,11 +6218,11 @@ ORACX_ADMIN_TEMPLATE = """<!DOCTYPE html>
 </html>"""
 
 TEMPLATE = """<!DOCTYPE html>
-<html><head>
+<html><head><link rel="icon" href="/static/assets/oracxpred-profile-logo.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/static/assets/oracxpred-profile-logo.svg"><link rel="manifest" href="/static/manifest.webmanifest"><meta name="theme-color" content="#5b64d8">
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Live Football & Sports | Prédictions & Stats</title>
-    <link rel="icon" type="image/png" href="https://cdn-icons-png.flaticon.com/512/197/197604.png">
+    <link rel="icon" href="/static/assets/oracxpred-profile-logo.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/static/assets/oracxpred-profile-logo.svg"><link rel="manifest" href="/static/manifest.webmanifest"><meta name="theme-color" content="#5b64d8">
     <style>
         body { font-family: Arial, sans-serif; padding: 20px; background: #f4f4f4; }
         h2 { text-align: center; }
@@ -6621,6 +6621,7 @@ TEMPLATE = """<!DOCTYPE html>
             .profile-guest .user-actions { width:auto; }
         }
         .default-avatar[hidden] { display:none!important; }
+        .default-avatar-image { object-fit: cover; }
         .default-avatar {
             width: 92px;
             height: 92px;
@@ -6750,9 +6751,9 @@ TEMPLATE = """<!DOCTYPE html>
             <div class="profile-avatar-wrap">
             {% if current_user.profile_photo_data or current_user.profile_photo %}
                 <img src="{{ url_for('user.profile_avatar', user_id=current_user.id) }}" alt="" class="user-avatar" onerror="this.hidden=true;this.nextElementSibling.hidden=false">
-                <div class="default-avatar" hidden aria-label="Avatar par défaut">{{ current_user.username[:1]|upper }}</div>
+                <img src="{{ url_for('static', filename='assets/oracxpred-profile-logo.svg') }}" alt="Logo ORACXPRED" class="user-avatar default-avatar-image" hidden>
             {% else %}
-                <div class="default-avatar" aria-label="Avatar par défaut">{{ current_user.username[:1]|upper }}</div>
+                <img src="{{ url_for('static', filename='assets/oracxpred-profile-logo.svg') }}" alt="Logo ORACXPRED" class="user-avatar default-avatar-image">
             {% endif %}
             </div>
             <div class="user-info">
@@ -8986,7 +8987,7 @@ def matchs_collectes():
     template = '''
     <!DOCTYPE html>
     <html lang="fr">
-    <head>
+    <head><link rel="icon" href="/static/assets/oracxpred-profile-logo.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/static/assets/oracxpred-profile-logo.svg"><link rel="manifest" href="/static/manifest.webmanifest"><meta name="theme-color" content="#5b64d8">
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
         <title>Matchs Collectés - ORACXPRED</title>
@@ -9275,6 +9276,10 @@ def api_collecte_stats():
         }
 
 
+@app.route('/manifest.webmanifest')
+def pwa_manifest():
+    return app.send_static_file('manifest.webmanifest')
+
 if __name__ == "__main__":
     # Configuration pour Render
     port = int(os.environ.get("PORT", 10000))
@@ -9297,3 +9302,5 @@ if __name__ == "__main__":
         print(f"❌ Erreur de démarrage: {e}")
         import traceback
         traceback.print_exc()
+
+

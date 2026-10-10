@@ -1,0 +1,10 @@
+{
+  "name": "ORACXPRED · Luna",
+  "short_name": "ORACXPRED",
+  "description": "Prédictions football et suivi des matchs",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b1224",
+  "theme_color": "#5b64d8",
+  "icons": [{"src":"/static/assets/oracxpred-profile-logo.svg","sizes":"any","type":"image/svg+xml","purpose":"any maskable"}]
+}
