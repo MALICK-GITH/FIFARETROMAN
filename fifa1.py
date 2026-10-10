@@ -3651,7 +3651,7 @@ def match_details(match_id):
                   text(pick.selection||'—',92,487,'900 39px Arial','#303954','left',650);
                   text((pick.probability??'—')+'%',980,484,'900 54px Arial','#5364c9','right',250);
                   text('Accord '+(pick.agreement||'à confirmer'),92,532,'700 15px Arial','#626d83','left',520);
-                  text('Cote réelle '+(pick.book_odds??'—')+' · juste '+(pick.fair_odds??'—'),980,532,'800 15px Arial','#5364c9','right',360);
+                  text('Cote réelle '+(pick.book_odds??'—'),980,532,'800 15px Arial','#5364c9','right',300);
                   box(92,551,856,9,5,'#dfe2ee');box(92,551,856*Math.max(0,Math.min(100,Number(pick.probability)||0))/100,9,5,'#6978da');
                 }else{
                   box(62,385,956,205,18,'#f6f7fb','#e4e6f0');
