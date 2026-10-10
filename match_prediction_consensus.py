@@ -650,10 +650,6 @@ def analyze_match(match, include_patterno_context=False):
                 "provider_count": agreement,
                 "provider_total": len(provider_votes),
                 "providers": sorted(outcome_votes.keys()),
-                "reliability": (
-                    "Forte" if agreement / max(1, len(provider_votes)) >= 0.75 else
-                    "Moyenne" if agreement / max(1, len(provider_votes)) >= 0.5 else "Faible"
-                ),
                 "confidence": sum(confidences) / len(confidences) if confidences else None,
             }
             market_probabilities.append(pick)
