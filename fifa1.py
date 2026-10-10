@@ -3659,6 +3659,8 @@ def match_details(match_id):
                 }
                 text('COTES 1X2 DU MATCH',68,637,'800 12px Arial','#59647d');
                 const odds=data.odds_1x2||[];odds.slice(0,3).forEach((odd,index)=>{const x=64+index*320;box(x,651,300,48,11,'#f1f2fa','#e2e5ef');text(odd.label,x+16,681,'700 13px Arial','#737e94');text(String(odd.cote??'—'),x+282,682,'900 18px Arial','#5364c9','right',120)});
+                const modelNames=(pick&&pick.providers&&pick.providers.length?pick.providers.join(' · '):((data.model_count||0)+' modèles actifs'));
+                text('Générée le '+new Date().toLocaleString('fr-FR',{dateStyle:'medium',timeStyle:'short'})+' · Modèles : '+modelNames,540,730,'600 11px Arial','#8c95a8','center',900);
                 text('ORACXPRED · Analyses des moteurs IA',540,765,'600 11px Arial','#8c95a8','center',800);
                 const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));if(!blob)throw new Error('PNG indisponible');
                 const preview=document.getElementById('match-image-preview'),download=document.getElementById('download-match-image');if(preview.dataset.url)URL.revokeObjectURL(preview.dataset.url);const url=URL.createObjectURL(blob);preview.dataset.url=url;preview.src=url;preview.hidden=false;download.href=url;download.hidden=false;button.textContent='Image créée ✓';
