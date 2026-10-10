@@ -1288,6 +1288,11 @@ def api_generate_coupon():
                     match.get("O2") or "",
                     None  # odds_1x2 optionnel
                 )
+                # Vérifier que result n'est pas None
+                if not result or not isinstance(result, dict):
+                    app.logger.warning("ORACXPRED engine returned invalid result for match %s", match.get("I"))
+                    return {"providers": [], "recommendations": []}
+                
                 # Adapter le format pour être compatible avec le code existant
                 consensus_list = result.get("consensus", [])
                 recommendations = []
@@ -1335,6 +1340,11 @@ def api_generate_coupon():
                     odds_1x2=None,
                     use_local=False  # MASTER only
                 )
+                # Vérifier que result n'est pas None
+                if not result or not result.selected_market:
+                    app.logger.warning("MASTER engine returned invalid result for match %s", match.get("I"))
+                    return {"providers": [], "recommendations": []}
+                
                 # Adapter le format - HybridPrediction a selected_market
                 recommendations = []
                 if result.selected_market:
@@ -1359,6 +1369,8 @@ def api_generate_coupon():
                 return analyze_match(match)
         except Exception as exc:
             app.logger.warning("Échec d'analyse du match %s pour le coupon: %s", match.get("I"), exc)
+            import traceback
+            app.logger.warning(traceback.format_exc())
             return {"providers": [], "recommendations": []}
 
     with ThreadPoolExecutor(max_workers=3) as executor:
@@ -1373,8 +1385,10 @@ def api_generate_coupon():
                 for provider in analysis.get("providers", []):
                     summary = provider_summary.setdefault(provider["name"], {"ok": 0, "failed": 0})
                     summary["ok" if provider.get("ok") else "failed"] += 1
+                # Ajuster le seuil de provider_count selon le moteur
+                min_provider_count = 2 if prediction_engine == "old" else 1
                 eligible = [item for item in analysis.get("recommendations", [])
-                            if item.get("provider_count", 0) >= 2
+                            if item.get("provider_count", 0) >= min_provider_count
                             and item.get("probability", 0) >= minimum_probability
                             and coupon_market_matches(item, market, auto_type)]
                 if not eligible:
