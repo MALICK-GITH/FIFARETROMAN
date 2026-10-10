@@ -1336,11 +1336,16 @@ def api_generate_coupon():
                     family_raw = cons_dict.get("family", "1X2")
                     family_french = family_mapping.get(family_raw, family_raw)
                     
+                    # Créer le format attendu par le coupon
+                    prob = cons_dict.get("consensus_probability")
+                    if prob is None:
+                        prob = 0.5  # Valeur par défaut si None
+                    
                     recommendations.append({
                         "family": family_french,
                         "line": cons_dict.get("line"),
                         "selection": cons_dict.get("top_selection", "home"),
-                        "probability": cons_dict.get("consensus_probability", 0.5),
+                        "probability": prob,
                         "fair_odds": cons_dict.get("fair_odds"),
                         "provider_count": len(cons_dict.get("contributing_providers", [])),
                         "provider_total": 7,  # 7 providers dans ORACXPRED
@@ -1361,47 +1366,53 @@ def api_generate_coupon():
                 }
             elif engine == "master":
                 # Utiliser ORACXPRED/MASTER only (très rapide, 3s)
-                from hybrid_prediction_engine import HybridPredictionEngine
-                hybrid_engine = HybridPredictionEngine()
-                result = hybrid_engine.predict(
+                from hybrid_prediction_engine import OracxpredMasterClient
+                master_client = OracxpredMasterClient()
+                master_data = master_client.predict(
                     league=match.get("L") or match.get("LE") or "",
                     home=match.get("O1"),
                     away=match.get("O2"),
-                    home_slug=match.get("O1") or "",
-                    away_slug=match.get("O2") or "",
-                    odds_1x2=None,
-                    use_local=False  # MASTER only
+                    odds_1x2=None
                 )
-                # Vérifier que result n'est pas None
-                if not result or not result.selected_market:
+                
+                # Vérifier que master_data n'est pas None
+                if not master_data:
                     app.logger.warning("MASTER engine returned invalid result for match %s", match.get("I"))
                     return {"providers": [], "recommendations": []}
                 
-                # Adapter le format - HybridPrediction a selected_market
+                # Extraire TOUS les marchés de MASTER (pas seulement selected_market)
+                master_markets = master_data.get("markets", [])
+                
+                # Convertir les noms de famille anglais en français
+                family_mapping = {
+                    "1X2": "1X2",
+                    "DOUBLE_CHANCE": "double chance",
+                    "TOTAL": "total de buts",
+                    "BTTS": "les deux marquent",
+                    "PARITY": "pair / impair"
+                }
+                
                 recommendations = []
-                if result.selected_market:
-                    market = result.selected_market
+                for market in master_markets:
+                    if market.get("status") != "CONSENSUS":
+                        continue
                     
-                    # Convertir les noms de famille anglais en français
-                    family_mapping = {
-                        "1X2": "1X2",
-                        "DOUBLE_CHANCE": "double chance",
-                        "TOTAL": "total de buts",
-                        "BTTS": "les deux marquent",
-                        "PARITY": "pair / impair"
-                    }
-                    family_raw = market.family
+                    family_raw = market.get("family")
                     family_french = family_mapping.get(family_raw, family_raw)
+                    
+                    prob = market.get("probability")
+                    if prob is None:
+                        prob = 0.5
                     
                     recommendations.append({
                         "family": family_french,
-                        "line": market.line,
-                        "selection": market.selection,
-                        "probability": market.probability,
-                        "fair_odds": market.fair_odds,
-                        "provider_count": len(market.providers) if market.providers else 1,
+                        "line": market.get("line"),
+                        "selection": market.get("pick"),
+                        "probability": prob,
+                        "fair_odds": market.get("fairOdds"),
+                        "provider_count": len(market.get("providers", [])),
                         "provider_total": 5,  # MASTER a 5 providers internes
-                        "confidence": market.confidence
+                        "confidence": market.get("confidence")
                     })
                 
                 return {
@@ -1433,7 +1444,7 @@ def api_generate_coupon():
                 min_provider_count = 2 if prediction_engine == "old" else 1
                 eligible = [item for item in analysis.get("recommendations", [])
                             if item.get("provider_count", 0) >= min_provider_count
-                            and item.get("probability", 0) >= minimum_probability
+                            and (item.get("probability") or 0.5) >= minimum_probability
                             and coupon_market_matches(item, market, auto_type)]
                 if not eligible:
                     continue
