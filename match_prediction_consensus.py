@@ -649,6 +649,7 @@ def analyze_match(match, include_patterno_context=False):
                 "fair_odds": fair_odds,
                 "provider_count": agreement,
                 "provider_total": len(provider_votes),
+                "providers": sorted(outcome_votes.keys()),
                 "confidence": sum(confidences) / len(confidences) if confidences else None,
             }
             market_probabilities.append(pick)

@@ -1396,6 +1396,7 @@ def api_generate_coupon():
             if pick.get("fair_odds"):
                 total_odds *= pick["fair_odds"]
         return jsonify(success=True, picks=confirmed_picks, providers=pending.get("providers", []),
+                       market_diagnostics=pending.get("market_diagnostics", []),
                        feed=pending.get("feed", {}), analyzed=pending.get("analyzed", 0),
                        total_odds=round(total_odds, 2), confirmation_required=False,
                        coupon_code=saved_coupon.code if saved_coupon else None,
@@ -1463,6 +1464,7 @@ def api_generate_coupon():
     picks = []
     provider_summary = {}
     analyzed_count = 0
+    market_diagnostics = []
     def analyze_for_coupon(match, engine):
         try:
             # Le coupon et la page détail doivent partir du même jeu complet de
@@ -1667,6 +1669,29 @@ def api_generate_coupon():
                             if item.get("provider_count", 0) >= 2
                             and (item.get("probability") or 0) >= minimum_probability
                             and coupon_market_eligible(item, market, auto_type)]
+                diagnostic_candidates = [item for item in recommendations
+                                         if coupon_market_matches(item, market, auto_type)]
+                max_provider_count = max((int(item.get("provider_count", 0) or 0)
+                                          for item in diagnostic_candidates), default=0)
+                if not diagnostic_candidates:
+                    diagnostic_reason = "marché absent des réponses des modules"
+                elif max_provider_count < 2:
+                    diagnostic_reason = "consensus insuffisant : deux sources concordantes requises"
+                elif not eligible:
+                    diagnostic_reason = "sélections sous le seuil de risque ou sans cote réelle admissible"
+                else:
+                    diagnostic_reason = "marché disponible et consensus admissible"
+                market_diagnostics.append({
+                    "match_id": str(match.get("I")),
+                    "home": str(match.get("O1") or ""),
+                    "away": str(match.get("O2") or ""),
+                    "market": auto_type if market == "Auto" else market,
+                    "provider_count": max_provider_count,
+                    "provider_total": max((int(item.get("provider_total", 0) or 0)
+                                            for item in diagnostic_candidates), default=0),
+                    "status": "available" if eligible else "unavailable",
+                    "reason": diagnostic_reason,
+                })
                 if not eligible:
                     continue
                 selected = max(eligible, key=lambda item: (
@@ -1720,6 +1745,7 @@ def api_generate_coupon():
                     "confidence": selected.get("confidence"),
                     "provider_count": int(selected.get("provider_count", 0)),
                     "provider_total": int(selected.get("provider_total", 0)),
+                    "providers": selected.get("providers") or [],
                     "agreement": f"{selected.get('provider_count', 0)}/{selected.get('provider_total', 0)}",
                     "prediction_engine": analysis.get("engine") or prediction_engine,
                     "used_fallback": used_fallback,
@@ -1744,6 +1770,7 @@ def api_generate_coupon():
         confirmation_token = secrets.token_urlsafe(32)
         pending_payload = {
             "picks": picks, "providers": providers, "feed": feed_metadata,
+            "market_diagnostics": market_diagnostics,
             "analyzed": analyzed_count, "access_state": access_state,
             "market": market, "auto_type": auto_type,
             "market_label": auto_type if market == "Auto" else market,
@@ -1760,6 +1787,7 @@ def api_generate_coupon():
     if saved_coupon:
         db.session.commit()
     return jsonify(success=True, picks=picks, providers=providers, feed=feed_metadata,
+                   market_diagnostics=market_diagnostics,
                    analyzed=analyzed_count, total_odds=round(total_odds, 2) if picks else None,
                    total_odds_source="888Starz" if has_real_odds else "cote juste modèle (marché absent du flux)",
                    coupon_code=saved_coupon.code if saved_coupon else None,
@@ -3478,7 +3506,9 @@ def match_details(match_id):
                     coverage = agreement / max(1, int(pick.get("provider_total", 0) or 0))
                 except (TypeError, ValueError):
                     coverage = 0.0
-                return probability, agreement, coverage
+                # Keep the export identical to the visible "Choix du consensus":
+                # agreement first, then probability, then coverage.
+                return agreement, probability, coverage
             selected_image_pick = max(eligible_candidates, key=image_pick_rank) if eligible_candidates else None
             selection_labels = {
                 "home": str(team1), "1": str(team1), "away": str(team2), "2": str(team2),
@@ -3506,7 +3536,10 @@ def match_details(match_id):
                         "selection": selection,
                         "probability": probability,
                         "fair_odds": fair_odds,
+                        "book_odds": _match_bookmaker_odds(
+                            match, pick.get("family"), raw_selection, pick.get("line")),
                         "agreement": f"{pick.get('provider_count', 0)}/{pick.get('provider_total', 0)} modèles",
+                        "providers": pick.get("providers") or [],
                     })
                 except (TypeError, ValueError):
                     image_predictions = []
@@ -3618,7 +3651,7 @@ def match_details(match_id):
                   text(pick.selection||'—',92,487,'900 39px Arial','#303954','left',650);
                   text((pick.probability??'—')+'%',980,484,'900 54px Arial','#5364c9','right',250);
                   text('Accord '+(pick.agreement||'à confirmer'),92,532,'700 15px Arial','#626d83','left',520);
-                  text('Cote juste '+(pick.fair_odds??'—'),980,532,'800 15px Arial','#5364c9','right',300);
+                  text('Cote réelle '+(pick.book_odds??'—')+' · juste '+(pick.fair_odds??'—'),980,532,'800 15px Arial','#5364c9','right',360);
                   box(92,551,856,9,5,'#dfe2ee');box(92,551,856*Math.max(0,Math.min(100,Number(pick.probability)||0))/100,9,5,'#6978da');
                 }else{
                   box(62,385,956,205,18,'#f6f7fb','#e4e6f0');
