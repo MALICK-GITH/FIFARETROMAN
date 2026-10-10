@@ -208,6 +208,29 @@ body[data-ui-screen="admin"] .stats-grid{display:grid;grid-template-columns:repe
  #orx-notification-widget{top:72px}
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
+/* Finition visuelle commune : une seule grammaire pour mobile, tablette et PC. */
+::selection{background:#c9d0ff;color:#20283a}
+body{background-image:radial-gradient(circle at 12% -8%,rgba(111,126,234,.10),transparent 34%),radial-gradient(circle at 88% 0%,rgba(118,76,162,.08),transparent 30%)}
+.container,.page,.shell,.content,.main-content{width:min(100% - 32px,1180px);margin-inline:auto}
+.header,.topbar,.page-header,.hero,.user-profile-section{backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px)}
+.header,.page-header,.topbar{position:relative;overflow:hidden}
+.header::after,.page-header::after,.topbar::after{content:"";position:absolute;inset:auto -8% -70% 48%;height:150%;background:radial-gradient(circle,rgba(112,125,232,.12),transparent 67%);pointer-events:none}
+.nav-bar,.top-links,.nav,.tabs{scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.nav-bar::-webkit-scrollbar,.top-links::-webkit-scrollbar,.nav::-webkit-scrollbar,.tabs::-webkit-scrollbar{display:none}
+.nav-bar a,.top-links a,.nav a,.tabs a{transition:background .2s ease,border-color .2s ease,color .2s ease,transform .2s ease}
+.nav-bar a:hover,.top-links a:hover,.nav a:hover,.tabs a:hover{transform:translateY(-1px)}
+.card,.panel,.stat,.fixture-card,.match-card,.form-card,.profile-card,.user-profile-section,.table-container,.logs-section{isolation:isolate}
+.card:hover,.panel:hover,.stat:hover,.form-card:hover,.profile-card:hover{box-shadow:0 14px 36px rgba(35,43,75,.10)}
+button,.button,.btn,input[type=submit],input[type=button]{font-weight:750}
+button:active,.button:active,.btn:active,input[type=submit]:active{transform:translateY(1px)}
+input::placeholder,textarea::placeholder{color:#98a2b5;opacity:1}
+@media(max-width:760px){
+ .container,.page,.shell,.content,.main-content{width:calc(100% - 24px)}
+ .header,.page-header,.topbar,.hero{border-radius:18px!important}
+ .section-head,.card-header,.panel-header{gap:10px;align-items:flex-start}
+ .section-head>*:last-child,.card-header>*:last-child,.panel-header>*:last-child{max-width:58%;text-align:right}
+ .fixture-card,.match-card,.card,.panel,.stat,.form-card{box-shadow:0 7px 22px rgba(35,43,75,.07)}
+}
 """
 
 APP_PLAYER_MOBILE_NAV = '''<nav class="app-mobile-nav" aria-label="Navigation principale">
@@ -1746,6 +1769,7 @@ def api_generate_coupon():
                     "provider_count": int(selected.get("provider_count", 0)),
                     "provider_total": int(selected.get("provider_total", 0)),
                     "providers": selected.get("providers") or [],
+                    "reliability": selected.get("reliability") or "—",
                     "agreement": f"{selected.get('provider_count', 0)}/{selected.get('provider_total', 0)}",
                     "prediction_engine": analysis.get("engine") or prediction_engine,
                     "used_fallback": used_fallback,
@@ -3540,6 +3564,7 @@ def match_details(match_id):
                             match, pick.get("family"), raw_selection, pick.get("line")),
                         "agreement": f"{pick.get('provider_count', 0)}/{pick.get('provider_total', 0)} modèles",
                         "providers": pick.get("providers") or [],
+                        "reliability": pick.get("reliability") or "—",
                     })
                 except (TypeError, ValueError):
                     image_predictions = []
@@ -3650,7 +3675,7 @@ def match_details(match_id):
                   text(pick.market||'Marché retenu',92,426,'800 16px Arial','#707991','left',640);
                   text(pick.selection||'—',92,487,'900 39px Arial','#303954','left',650);
                   text((pick.probability??'—')+'%',980,484,'900 54px Arial','#5364c9','right',250);
-                  text('Accord '+(pick.agreement||'à confirmer'),92,532,'700 15px Arial','#626d83','left',520);
+                  text('Fiabilité '+(pick.reliability||'—')+' · Accord '+(pick.agreement||'à confirmer'),92,532,'700 15px Arial','#626d83','left',620);
                   text('Cote réelle '+(pick.book_odds??'—'),980,532,'800 15px Arial','#5364c9','right',300);
                   box(92,551,856,9,5,'#dfe2ee');box(92,551,856*Math.max(0,Math.min(100,Number(pick.probability)||0))/100,9,5,'#6978da');
                 }else{

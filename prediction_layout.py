@@ -368,7 +368,7 @@ def render_match_section(analysis, home, away, match_id=None):
             "<article class='pl-consensus'><small>CHOIX DU CONSENSUS</small>"
             f"<b>{safe(selection(top.get('selection')))}</b>"
             f"<span>{safe(family_title(top))} · Accord {top.get('provider_count', 0)}/{top.get('provider_total', 0)} moteurs</span>"
-            f"<em>{pct(top):.1f}% · Cote juste {safe(fair_label)}</em></article>"
+            f"<em>{pct(top):.1f}% · Fiabilité {safe(str(top.get('reliability') or '—'))} · Cote juste {safe(fair_label)}</em></article>"
         )
     else:
         consensus = "<article class='pl-consensus empty'><small>CHOIX DU CONSENSUS</small><b>Pas de choix commun</b><span>Accord entre deux moteurs minimum requis.</span></article>"
