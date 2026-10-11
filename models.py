@@ -89,9 +89,9 @@ class User(db.Model):
     def get_predictions_viewed_today(self):
         """Compte le nombre de prédictions consultées aujourd'hui"""
         today = datetime.utcnow().date()
-        return UserPredictionAccess.query.filter_by(
+        return PredictionConsultation.query.filter_by(
             user_id=self.id,
-            access_date=today
+            consulted_on=today
         ).count()
     
     def can_view_more_predictions_today(self):
@@ -443,6 +443,24 @@ class UserPredictionAccess(db.Model):
     
     def __repr__(self) -> str:
         return f"<UserPredictionAccess user:{self.user_id} prediction:{self.prediction_id}>"
+
+
+class PredictionConsultation(db.Model):
+    """Un match dont la prédiction a réellement été affichée à l'utilisateur ce jour."""
+    __tablename__ = "prediction_consultations"
+    __table_args__ = (db.UniqueConstraint(
+        "user_id", "match_id", "consulted_on",
+        name="uq_prediction_consultation_user_match_day",
+    ),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
+    match_id = db.Column(db.String(80), nullable=False, index=True)
+    consulted_on = db.Column(db.Date, nullable=False, default=lambda: datetime.utcnow().date(), index=True)
+    consulted_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+    def __repr__(self) -> str:
+        return f"<PredictionConsultation user:{self.user_id} match:{self.match_id} day:{self.consulted_on}>"
 
 
 class FreePredictionAccess(db.Model):

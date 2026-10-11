@@ -5,14 +5,16 @@ Gestion des utilisateurs : inscription, connexion, notifications, etc.
 """
 
 from flask import Blueprint, current_app, request, render_template_string, session, redirect, url_for, jsonify, send_from_directory, send_file
-from datetime import datetime
+from datetime import datetime, timedelta
 from sqlalchemy import or_
 from io import BytesIO
 import os
 
 from models import (
     db, User, Prediction, Notification, NotificationRead, UserPredictionAccess,
-    FreePredictionAccess, PredictionCreditBalance, CreditPredictionAccess
+    FreePredictionAccess, PredictionCreditBalance, CreditPredictionAccess,
+    PredictionConsultation, PredictionCreditTransaction, TrackedPrediction,
+    TrackingCoupon
 )
 from oracxpred_utils import (
     read_profile_photo, delete_profile_photo, create_persistent_session,
@@ -424,10 +426,42 @@ def user_profile():
     balance = PredictionCreditBalance.query.filter_by(user_id=user_id).first()
     prediction_credits = balance.credits if balance else 0
     predictions_used = CreditPredictionAccess.query.filter_by(user_id=user_id).count() + int(trial_used)
-    predictions_viewed_today = UserPredictionAccess.query.filter_by(
-        user_id=user_id,
-        access_date=datetime.utcnow().date()
-    ).count()
+    today = datetime.utcnow().date()
+    day_start = datetime.combine(today, datetime.min.time())
+    day_end = day_start + timedelta(days=1)
+    viewed_match_ids = {
+        row[0] for row in PredictionConsultation.query.with_entities(
+            PredictionConsultation.match_id
+        ).filter_by(user_id=user_id, consulted_on=today).all()
+    }
+    # Compatibilité pour les consultations/débits enregistrés aujourd'hui avant
+    # l'activation du journal dédié.
+    for access_model in (FreePredictionAccess, CreditPredictionAccess):
+        viewed_match_ids.update(
+            row[0] for row in access_model.query.with_entities(access_model.match_id)
+            .filter(access_model.user_id == user_id,
+                    access_model.accessed_at >= day_start,
+                    access_model.accessed_at < day_end).all()
+            if row[0]
+        )
+    viewed_match_ids.update(
+        row[0] for row in PredictionCreditTransaction.query.with_entities(
+            PredictionCreditTransaction.match_id
+        ).filter(PredictionCreditTransaction.user_id == user_id,
+                 PredictionCreditTransaction.amount < 0,
+                 PredictionCreditTransaction.created_at >= day_start,
+                 PredictionCreditTransaction.created_at < day_end).all()
+        if row[0]
+    )
+    viewed_match_ids.update(
+        row[0] for row in TrackedPrediction.query.with_entities(TrackedPrediction.match_id)
+        .join(TrackingCoupon, TrackedPrediction.coupon_id == TrackingCoupon.id)
+        .filter(TrackingCoupon.user_id == user_id,
+                TrackedPrediction.created_at >= day_start,
+                TrackedPrediction.created_at < day_end).all()
+        if row[0]
+    )
+    predictions_viewed_today = len(viewed_match_ids)
     
     return render_template_string(USER_PROFILE_TEMPLATE,
         user=user,

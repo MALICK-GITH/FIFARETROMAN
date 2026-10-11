@@ -57,7 +57,7 @@ NUMPY_DISPONIBLE = False
 
 from models import (
     db, User, SystemLog, Prediction, Alert, AccessLog,
-    UserPredictionAccess, FreePredictionAccess, MatchArchive,
+    UserPredictionAccess, PredictionConsultation, FreePredictionAccess, MatchArchive,
     PredictionCreditBalance, PredictionCreditTransaction, CreditPredictionAccess, PendingCoupon, Notification,
     PersistentSession, BackupLog, PredictionSchedule, CollectedMatch, MatchCollectionLog,
     TrackingMatchObservation, TrackingMatchResult, TrackingCoupon, TrackedPrediction, TrackingSyncState,
@@ -927,6 +927,30 @@ def prediction_credit_balance(user_id):
     return balance.credits if balance else 0
 
 
+def record_prediction_consultations(user_id, match_ids):
+    """Persist unique match predictions displayed to this user on the current UTC day."""
+    if not user_id:
+        return
+    today = datetime.datetime.utcnow().date()
+    match_ids = {str(match_id).strip() for match_id in match_ids if match_id is not None and str(match_id).strip()}
+    if not match_ids:
+        return
+    try:
+        for match_id in match_ids:
+            exists = PredictionConsultation.query.filter_by(
+                user_id=user_id, match_id=match_id, consulted_on=today
+            ).first()
+            if not exists:
+                db.session.add(PredictionConsultation(
+                    user_id=user_id, match_id=match_id, consulted_on=today,
+                    consulted_at=datetime.datetime.utcnow(),
+                ))
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        app.logger.exception("Impossible d'enregistrer les consultations de prédictions du jour")
+
+
 def consume_prediction_credit(user, match_id):
     """Débite atomiquement un crédit pour une nouvelle prédiction de match."""
     match_id = str(match_id)
@@ -1466,6 +1490,7 @@ def api_generate_coupon():
             app.logger.exception("Échec de validation de la confirmation du coupon")
             return jsonify(success=False,
                            error="La confirmation n’a pas pu être enregistrée. Réessayez."), 409
+        record_prediction_consultations(user.id, [pick.get("match_id") for pick in confirmed_picks])
         total_odds = (math.prod(_valid_decimal_odds(pick.get("book_odds")) for pick in confirmed_picks)
                       if all(_valid_decimal_odds(pick.get("book_odds")) for pick in confirmed_picks)
                       else None)
@@ -1784,6 +1809,7 @@ def api_generate_coupon():
     saved_coupon = save_tracked_coupon(user.id, picks, auto_type if market == "Auto" else market) if picks else None
     if saved_coupon:
         db.session.commit()
+        record_prediction_consultations(user.id, [pick.get("match_id") for pick in picks])
     return jsonify(success=True, picks=picks, providers=providers, feed=feed_metadata,
                    engine=engine_trace,
                    market_diagnostics=market_diagnostics,
@@ -2873,6 +2899,8 @@ def match_details(match_id):
                     charged = record_free_prediction(current_user, route_match_id)
                 elif consensus_available and prediction_access == "credit":
                     charged = consume_prediction_credit(current_user, route_match_id)
+                if consensus_available and charged:
+                    record_prediction_consultations(current_user.id, [route_match_id])
                 if not consensus_available:
                     prediction_section_html = (
                         '<section style="margin:20px 0;padding:18px;border-radius:12px;'
@@ -2907,6 +2935,8 @@ def match_details(match_id):
                 "updated_at": feed_updated_at.isoformat() if feed_updated_at else None,
             }
             prediction_section_html = render_match_section(prediction_analysis, team1, team2, route_match_id)
+            if prediction_analysis.get("has_consensus") and current_user:
+                record_prediction_consultations(current_user.id, [route_match_id])
         elif chargeable_access:
             confirmation_token = secrets.token_urlsafe(32)
             session['prediction_confirmation_token'] = confirmation_token
