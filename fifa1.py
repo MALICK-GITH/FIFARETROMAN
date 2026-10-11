@@ -1776,8 +1776,9 @@ def api_generate_coupon():
         db.session.commit()
         return jsonify(success=True, providers=providers, feed=feed_metadata,
                        engine=engine_trace,
-                       analyzed=analyzed_count, selections_count=len(picks), picks=picks,
+                       analyzed=analyzed_count, selections_count=len(picks),
                        confirmation_required=True, confirmation_token=confirmation_token,
+                       trial_prediction=access_state == "trial",
                        credits_to_use=credits_to_use,
                        credits_remaining=prediction_credit_balance(user.id))
     saved_coupon = save_tracked_coupon(user.id, picks, auto_type if market == "Auto" else market) if picks else None

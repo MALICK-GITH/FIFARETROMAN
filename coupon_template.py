@@ -126,22 +126,24 @@ COUPON_TEMPLATE = r'''<!doctype html>
   }
   function appendCouponTeam(parent,name,src,fallback){const team=makeNode('span','pick-team');if(src||fallback){const logo=makeNode('img','pick-team-logo');logo.alt='';logo.loading='lazy';logo.decoding='async';logo.dataset.fallback=fallback||'';logo.dataset.triedFallback='';logo.src=src||fallback;logo.onerror=()=>{if(logo.dataset.fallback&&!logo.dataset.triedFallback){logo.dataset.triedFallback='1';logo.src=logo.dataset.fallback}else logo.remove()};team.append(logo)}team.append(document.createTextNode(name||'Équipe'));parent.append(team)}
   function appendCouponLeague(parent,pick,label){const league=makeNode('div','pick-league');if(pick.league_logo){const logo=makeNode('img','pick-league-logo');logo.src=pick.league_logo;logo.alt='';logo.loading='lazy';logo.decoding='async';logo.onerror=()=>logo.remove();league.append(logo)}league.append(document.createTextNode(label));parent.append(league)}
-  function renderConfirmationPreview(result,picks){
-    (picks||[]).forEach((pick,index)=>{const logos=pick.logos_snapshot||{};const card=makeNode('article','coupon-pick');appendCouponLeague(card,pick,(index+1)+' · '+(pick.league||'Football virtuel')+' · '+(pick.kickoff||''));const teams=makeNode('div','pick-teams');appendCouponTeam(teams,pick.home,pick.home_logo||logos.home_logo,pick.home_logo_fallback);teams.append(makeNode('span','','vs'));appendCouponTeam(teams,pick.away,pick.away_logo||logos.away_logo,pick.away_logo_fallback);card.append(teams);card.append(makeNode('div','pick-selection',(pick.market||'Marché')+' — '+(pick.selection||'Sélection')));const quote=makeNode('div','pick-meta');quote.append(makeNode('span','',pick.bookmaker_market_indicator?'Relay · '+pick.bookmaker_market_indicator:'Cote Relay du marché'));quote.append(makeNode('b','',pick.book_odds?'Cote réelle '+Number(pick.book_odds).toFixed(3):(pick.fair_odds?'Cote juste modèle '+Number(pick.fair_odds).toFixed(2):'Cote Relay indisponible')));card.append(quote);card.append(makeNode('div','pick-league',pick.probability+'% · accord '+pick.agreement+' moteurs'));result.append(card)});
+  function renderCouponConfirmationGate(result,data){
+    const count=Number(data.selections_count||data.credits_to_use||1);
+    result.append(makeNode('div','generated-title','Coupon prêt · sélections masquées'));
+    result.append(makeNode('div','generated-body',count+' sélection(s) ont été préparées selon vos critères. Les matchs, choix, cotes détaillées et l’image du coupon seront révélés après validation.'));
+    if(data.trial_prediction){result.append(makeNode('div','generated-body','Votre prédiction d’essai sera utilisée à la validation. Aucun crédit payant ne sera débité.'))}
+    else{result.append(makeNode('div','generated-body','La validation débitera '+count+' prédiction(s). Solde actuel : '+data.credits_remaining+' prédiction(s). Aucun débit avant votre confirmation.'))}
   }
   function showCoupon(data){
     const result=$('#generated-result');result.replaceChildren();result.classList.add('show');
-    result.append(makeNode('div','generated-title',data.confirmation_required?'Vérifiez votre coupon avant débit':((data.picks||[]).length?'✦ Coupon généré avec les APIs de prédiction':'Aucun choix disponible')));
+    result.append(makeNode('div','generated-title',data.confirmation_required?'Vérifiez avant de révéler le coupon':((data.picks||[]).length?'✦ Coupon généré avec les APIs de prédiction':'Aucun choix disponible')));
     result.append(makeNode('div','generated-body',state.count+' matchs demandés · '+state.league+' · '+(state.market==='Auto'?state.autoType:state.market)+' · '+state.risk+' (≥'+state.threshold+'%)'));
     if(data.coupon_code){result.append(makeNode('div','generated-body','Coupon sauvegardé · '+data.coupon_code));loadCouponHistory(1)}
     if(data.confirmation_required){
       const amount=data.credits_to_use===1?'1 prédiction':data.credits_to_use+' prédictions';
-      const count=data.selections_count||data.credits_to_use||1;
-      result.append(makeNode('div','generated-body',count+' sélection(s) en aperçu. Vérifiez le coupon avant de confirmer : '+amount+' seront débitée(s). Solde actuel : '+data.credits_remaining+' prédiction(s). Aucun débit avant confirmation.'));
-      renderConfirmationPreview(result,data.picks||[]);
-      appendCouponDiagnostics(result,data);
+      renderCouponConfirmationGate(result,data);
+      appendCouponDiagnostics(result,{providers:data.providers,feed:data.feed});
       const actions=makeNode('div','image-tools');
-      const confirm=makeNode('button','','Confirmer et débiter · '+amount);confirm.type='button';
+      const confirm=makeNode('button','',data.trial_prediction?'Utiliser ma prédiction d’essai':'Débiter et afficher le coupon · '+amount);confirm.type='button';
       const cancel=makeNode('button','','Annuler · aucun débit');cancel.type='button';actions.append(confirm,cancel);result.append(actions);
       confirm.addEventListener('click',async()=>{confirm.disabled=true;cancel.disabled=true;confirm.textContent='Confirmation en cours…';try{const response=await fetch('/api/coupon/generate',{method:'POST',headers:{'Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify({confirm:true,confirmation_token:data.confirmation_token}),signal:AbortSignal.timeout(20000)});const confirmed=await response.json();if(!response.ok||!confirmed.success)throw new Error(confirmed.error||'La confirmation a échoué.');showCoupon(confirmed)}catch(error){result.append(makeNode('div','generated-error',error.message||'La confirmation a échoué.'));confirm.disabled=false;cancel.disabled=false;confirm.textContent='Réessayer la confirmation'}});
       cancel.addEventListener('click',async()=>{cancel.disabled=true;confirm.disabled=true;try{await fetch('/api/coupon/generate',{method:'POST',headers:{'Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify({cancel_confirmation:true,confirmation_token:data.confirmation_token}),signal:AbortSignal.timeout(10000)});result.replaceChildren(makeNode('div','generated-title','Coupon annulé · aucun crédit utilisé'));}catch(error){result.replaceChildren(makeNode('div','generated-error','Annulation non confirmée. Aucun débit ne se fait sans confirmation.'));}});
