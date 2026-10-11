@@ -27,12 +27,17 @@ from fifa1 import app, db
 from models import User
 
 def create_admin_simple():
-    """Crée l'administrateur par défaut MKINGS avec Flask/SQLAlchemy"""
+    """Crée un administrateur configuré via l'environnement, sans identifiants codés en dur."""
+    username = os.getenv('ADMIN_USERNAME', '').strip()
+    email = os.getenv('ADMIN_EMAIL', '').strip()
+    password = os.getenv('ADMIN_PASSWORD', '')
+    if not username or not email or len(password) < 12:
+        raise ValueError("Définissez ADMIN_USERNAME, ADMIN_EMAIL et un ADMIN_PASSWORD d'au moins 12 caractères.")
 
     with app.app_context():
         try:
             # Vérifier si l'admin existe déjà
-            existing_admin = User.query.filter_by(username='MKINGS').first()
+            existing_admin = User.query.filter_by(username=username).first()
 
             if existing_admin:
                 print("L'administrateur MKINGS existe deja.")
@@ -45,17 +50,14 @@ def create_admin_simple():
                 return True
 
             # Vérifier si l'email existe
-            existing_email = User.query.filter_by(email='admin@oracxpred.com').first()
+            existing_email = User.query.filter_by(email=email).first()
 
             if existing_email:
-                print("L'email admin@oracxpred.com existe deja. Utilisation d'un email alternatif.")
-                email = f'admin_{datetime.now().strftime("%Y%m%d_%H%M%S")}@oracxpred.com'
-            else:
-                email = 'admin@oracxpred.com'
+                raise ValueError("ADMIN_EMAIL est déjà utilisé par un autre compte.")
 
             # Créer le nouvel admin
             admin = User(
-                username='MKINGS',
+                username=username,
                 email=email,
                 is_admin=True,
                 is_approved=True,
@@ -64,16 +66,16 @@ def create_admin_simple():
                 subscription_status='active',
                 created_at=datetime.utcnow()
             )
-            admin.set_password('66240702')
+            admin.set_password(password)
 
             db.session.add(admin)
             db.session.commit()
 
             print("Administrateur par defaut cree avec succes!")
             print("Identifiants de connexion:")
-            print("   Login: MKINGS")
-            print("   Password: 66240702")
-            print(f"   Email: {email}")
+            print(f"   Login: {username}")
+            print("   Password: défini via ADMIN_PASSWORD")
+            print("   Email: défini via ADMIN_EMAIL")
             print("Le mot de passe a ete hashe de maniere securisee")
 
             return True
@@ -89,14 +91,18 @@ def verify_admin_simple():
 
     with app.app_context():
         try:
-            admin = User.query.filter_by(username='MKINGS').first()
+            username = os.getenv('ADMIN_USERNAME', '').strip()
+            password = os.getenv('ADMIN_PASSWORD', '')
+            if not username or not password:
+                raise ValueError("Définissez ADMIN_USERNAME et ADMIN_PASSWORD pour vérifier le compte.")
+            admin = User.query.filter_by(username=username).first()
 
             if not admin:
                 print("Administrateur MKINGS non trouve")
                 return False
 
             # Vérifier le mot de passe
-            if admin.check_password('66240702'):
+            if admin.check_password(password):
                 print("Mot de passe verifie avec succes")
             else:
                 print("Erreur de verification du mot de passe")
@@ -137,8 +143,8 @@ if __name__ == "__main__":
             print("\n" + "=" * 50)
             print("L'administrateur peut maintenant se connecter:")
             print("   URL: http://localhost:5000/login")
-            print("   Login: MKINGS")
-            print("   Password: 66240702")
+            print("   Login: ADMIN_USERNAME")
+            print("   Password: défini via ADMIN_PASSWORD")
             print("\nAcces au backoffice admin disponible!")
         else:
             print("\nErreur de verification de l'admin")

@@ -4,7 +4,7 @@
 
 ### 1. Révoquez la clé API Bynara IMMÉDIATEMENT
 
-**Clé exposée :** `sk-nry-meZnV6MP4nXR5viLGdpLZoSnyNxBuYy4qh5dg1h8nhc`
+**Clé exposée :** `[CLÉ RÉVOQUÉE À REMPLACER]`
 
 **Action :**
 1. Allez sur https://router.bynara.id/ ou votre dashboard Bynara
@@ -35,7 +35,7 @@
 
 **Identifiants par défaut :**
 - Username: `admin`
-- Password: `admin123`
+- Password: `ADMIN_PASSWORD (variable d’environnement)`
 
 **Action :**
 - Connectez-vous en admin
@@ -69,10 +69,10 @@ Au lieu de stocker les secrets dans des fichiers JSON :
 
 ```bash
 # .env (local)
-DATABASE_URL=postgresql://...
+DATABASE_URL=postgresql://user:password@host:5432/database
 BYNARA_API_KEY=votre_clé
 TRACKING_CRON_SECRET=votre_secret
-SECRET_KEY=votre_secret
+SECRET_KEY=replace-with-a-random-secret-in-environment
 ```
 
 ### 2. Utiliser des services de secrets

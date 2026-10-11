@@ -6,6 +6,8 @@
 **Auteur :** Original  
 **Type :** Algorithme de prédiction diversifié avec sélection aléatoire pondérée
 
+> **Écart avec le code courant (11/10/2026) :** cette fiche décrit l'ancien comportement pondéré. Le `SmartMarketSelector` choisit maintenant `best` par défaut, de façon déterministe. `weighted_random` et `pure_random` ne sont disponibles que sur demande explicite. Le score est une heuristique non calibrée et ne prouve pas la qualité prédictive.
+
 ---
 
 ## 🎯 Objectif

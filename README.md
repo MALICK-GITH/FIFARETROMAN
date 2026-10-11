@@ -2,6 +2,16 @@
 
 Une application web complète de paris sportifs avec intelligence artificielle, prédictions avancées et fonctionnalités modernes.
 
+## État technique vérifié (11/10/2026)
+
+- Les modes de coupon `old`, `oracxpred` et `master` passent désormais par un routeur explicite ; la réponse indique le moteur demandé, le moteur utilisé et tout secours appliqué.
+- Le sélecteur de marchés est déterministe par défaut (`best`). Le score de sélection reste une heuristique et ne constitue pas une mesure de précision.
+- Aucun rapport de précision reproductible sur un jeu chronologique commun n'est encore établi. Les probabilités affichées ne garantissent pas un résultat.
+- Les scripts de création d'administrateur n'ont plus de mot de passe intégré ; ils utilisent `ADMIN_USERNAME`, `ADMIN_EMAIL` et `ADMIN_PASSWORD`.
+- Les limites de débit sont ciblées sur les routes sensibles. Les pages publiques n'ont pas de limite globale afin d'éviter les faux `429` liés aux rafraîchissements.
+
+Les documents d'architecture plus anciens peuvent décrire l'ancien mode aléatoire ou des capacités non mesurées ; le comportement courant du code fait foi.
+
 ## 🚀 Fonctionnalités Principales
 
 ### 🔐 **Système d'Authentification Complet**
@@ -144,7 +154,7 @@ Une fois démarrée, l'application est accessible sur :
 ### Compte Admin Par Défaut
 ```
 👤 Nom d'utilisateur : admin
-🔑 Mot de passe : admin123
+🔑 Mot de passe : ADMIN_PASSWORD (variable d’environnement)
 ⚠️ CHANGEZ LE MOT DE PASSE IMMÉDIATEMENT !
 ```
 

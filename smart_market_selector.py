@@ -1,11 +1,12 @@
 """
 Smart Market Selector - Sélection Intelligente de Marchés
-Algorithme de prédiction diversifié avec sélection aléatoire pondérée (sans seuil)
+Sélection déterministe et explicable des marchés avec consensus admissible.
 """
 
 import random
 import json
 import logging
+import math
 from typing import Dict, List, Optional, Any
 from dataclasses import dataclass
 
@@ -27,19 +28,22 @@ class SmartMarketSelector:
     Les bons marchés ont plus de chances d'être sélectionnés.
     """
     
-    def __init__(self, selection_mode: str = "weighted_random"):
+    def __init__(self, selection_mode: str = "best"):
         """
         Args:
             selection_mode: Mode de sélection
-                - "weighted_random": Aléatoire pondéré par score (défaut)
+                - "best": Sélection déterministe du meilleur score (défaut)
+                - "weighted_random": Aléatoire pondéré par score (opt-in)
                 - "best": Toujours le meilleur marché
                 - "pure_random": Aléatoire pur (sans pondération)
         """
+        if selection_mode not in {"best", "weighted_random", "pure_random"}:
+            raise ValueError("Mode de sélection de marché inconnu")
         self.selection_mode = selection_mode
     
     def select_market(self, consensus_results: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         """
-        Sélectionne un marché aléatoirement pondéré par sa qualité.
+        Sélectionne le marché admissible selon le mode demandé.
         
         Args:
             consensus_results: Liste des résultats de consensus pour tous les marchés
@@ -63,8 +67,6 @@ class SmartMarketSelector:
             selected = self._select_best(scored_markets)
         elif self.selection_mode == "pure_random":
             selected = self._select_pure_random(scored_markets)
-        else:
-            selected = self._select_weighted_random(scored_markets)
         
         # Étape 3 : Métadonnées
         return {
@@ -85,13 +87,14 @@ class SmartMarketSelector:
         scored = []
         
         for market in consensus_results:
-            # Ignorer les marchés sans consensus
+            # Les lignes sans consensus ne sont jamais candidates.
             if market.get("status") != "CONSENSUS_REACHED":
-                scored.append(MarketScore(
-                    market=market,
-                    score=0,
-                    reason="Pas de consensus atteint"
-                ))
+                continue
+            try:
+                probability = float(market.get("consensus_probability"))
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(probability) or not 0 < probability <= 1:
                 continue
             
             score = 0
@@ -103,23 +106,28 @@ class SmartMarketSelector:
                 reasons.append("Value bet")
             
             # Critère 2 : Confiance élevée (+20 points)
-            if market.get("consensus_probability", 0) > 0.60:
+            if probability > 0.60:
                 score += 20
                 reasons.append("Confiance élevée")
-            elif market.get("consensus_probability", 0) > 0.50:
+            elif probability > 0.50:
                 score += 10
                 reasons.append("Confidence moyenne")
             
             # Critère 3 : Faible désaccord (+15 points)
-            if market.get("disagreement_std", 1.0) < 0.10:
+            try:
+                disagreement = float(market.get("disagreement_std", 1.0))
+            except (TypeError, ValueError):
+                disagreement = 1.0
+            if math.isfinite(disagreement) and disagreement < 0.10:
                 score += 15
                 reasons.append("Faible désaccord")
-            elif market.get("disagreement_std", 1.0) < 0.15:
+            elif math.isfinite(disagreement) and disagreement < 0.15:
                 score += 5
                 reasons.append("Désaccord modéré")
             
             # Critère 4 : Beaucoup de providers (+10 points)
             providers = market.get("contributing_providers", [])
+            providers = providers if isinstance(providers, list) else []
             if len(providers) >= 4:
                 score += 10
                 reasons.append(f"{len(providers)} providers")
@@ -128,17 +136,25 @@ class SmartMarketSelector:
                 reasons.append(f"{len(providers)} providers")
             
             # Critère 5 : Cote juste attractive (+5 points)
-            fair_odds = market.get("fair_odds", 0)
-            if fair_odds > 2.0:
+            try:
+                fair_odds = float(market.get("fair_odds", 0) or 0)
+            except (TypeError, ValueError):
+                fair_odds = 0
+            if math.isfinite(fair_odds) and fair_odds > 2.0:
                 score += 5
                 reasons.append("Cote juste > 2.0")
-            elif fair_odds > 1.5:
+            elif math.isfinite(fair_odds) and fair_odds > 1.5:
                 score += 2
                 reasons.append("Cote juste > 1.5")
             
             # Critère 6 : Intervalle de confiance étroit (+5 points)
             ci = market.get("confidence_interval", [0, 1])
-            ci_width = ci[1] - ci[0] if ci[1] else 1
+            try:
+                ci_width = float(ci[1]) - float(ci[0]) if len(ci) == 2 else 1
+                if not math.isfinite(ci_width) or ci_width < 0:
+                    ci_width = 1
+            except (TypeError, ValueError, IndexError):
+                ci_width = 1
             if ci_width < 0.30:
                 score += 5
                 reasons.append("IC étroit")
@@ -147,7 +163,12 @@ class SmartMarketSelector:
                 reasons.append("CI modéré")
             
             # Critère 7 : Taille effective de l'échantillon (+5 points)
-            m_eff = market.get("effective_sample_size", 0)
+            try:
+                m_eff = float(market.get("effective_sample_size", 0) or 0)
+            except (TypeError, ValueError):
+                m_eff = 0
+            if not math.isfinite(m_eff):
+                m_eff = 0
             if m_eff >= 2.0:
                 score += 5
                 reasons.append(f"M_eff={m_eff:.2f}")
@@ -247,7 +268,7 @@ class SmartMarketSelector:
 def analyze_match_with_smart_selector(home: str, away: str, league: str, 
                                      home_slug: str, away_slug: str,
                                      bookmaker_odds: Optional[Dict[str, float]] = None,
-                                     selection_mode: str = "weighted_random") -> Dict[str, Any]:
+                                     selection_mode: str = "best") -> Dict[str, Any]:
     """
     Fonction wrapper pour utiliser le Smart Market Selector avec ORACXPRED.
     

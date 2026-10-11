@@ -3,6 +3,8 @@
 **Date de création :** 2026-10-09
 **Version :** 1.0
 
+> **Comportement courant (11/10/2026) :** le sélecteur appelé par l'orchestration hybride est déterministe (`best`). Les descriptions ci-dessous de choix aléatoire sont historiques. Les pondérations sont des heuristiques non validées statistiquement.
+
 ---
 
 ## 🎯 Objectif

@@ -48,8 +48,8 @@ Le système utilise maintenant 3 APIs de prédiction externes avec un mécanisme
 
 ```bash
 # Configuration Supabase
-DATABASE_URL=postgresql://postgres.qdhwzoqddkbvqcxgwefq:MOONLUNA6624@aws-0-eu-west-1.pooler.supabase.com:5432/postgres
-SECRET_KEY=oracxpred-secret-key-change-in-production-2024
+DATABASE_URL=postgresql://user:password@host:5432/database
+SECRET_KEY=replace-with-a-random-secret-in-environment
 
 ```
 

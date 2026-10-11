@@ -83,7 +83,16 @@ class OracxpredMasterClient:
             response = requests.post(url, json=payload, timeout=timeout)
             if response.status_code == 200:
                 data = response.json()
-                logger.info(f"[MASTER] OK: {data.get('executionMs')}ms, {data.get('correlation', {}).get('activeProviders')} providers")
+                if not isinstance(data, dict):
+                    logger.warning("[MASTER] Invalid JSON shape")
+                    return None
+                correlation = data.get("correlation")
+                correlation = correlation if isinstance(correlation, dict) else {}
+                if not isinstance(data.get("markets", []), list):
+                    logger.warning("[MASTER] Invalid markets payload")
+                    return None
+                logger.info("[MASTER] OK: %sms, %s providers",
+                            data.get("executionMs"), correlation.get("activeProviders"))
                 return data
             else:
                 logger.warning(f"[MASTER] Failed: {response.status_code}")
@@ -196,7 +205,7 @@ class HybridSelector:
                 return None
 
             # Utiliser Smart Market Selector
-            selector = SmartMarketSelector(selection_mode="weighted_random")
+            selector = SmartMarketSelector(selection_mode="best")
             selected = selector.select_market(combined_markets)
 
             if selected and selected.get("selected_market"):

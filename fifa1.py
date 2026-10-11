@@ -29,6 +29,7 @@ from tracking_template import TRACKING_TEMPLATE
 from contest_template import CONTEST_TEMPLATE
 from engine_contest import EngineContestService
 from engine_reconciliation import EngineReconciliationService
+from coupon_engine_router import analyze_for_coupon as route_coupon_engine
 
 # Configurer l'encodage UTF-8 pour Windows
 if sys.platform == 'win32':
@@ -73,10 +74,20 @@ import uuid
 import html
 
 app = Flask(__name__)
+
+def rate_limit_identity():
+    """Use account quotas after login and a client-address quota before login."""
+    user_id = session.get("user_id")
+    if user_id and request.path not in ("/login", "/register", "/admin/login"):
+        return f"user:{user_id}"
+    return get_remote_address()
+
+
 # Rate limiting pour protéger les endpoints sensibles
 limiter = Limiter(
     app=app,
-    key_func=get_remote_address,
+    key_func=rate_limit_identity,
+    storage_uri=os.getenv("RATELIMIT_STORAGE_URI", "memory://").strip() or "memory://",
     # Les pages publiques et leurs rafraîchissements ne doivent pas être
     # bloqués par une limite globale. Les endpoints sensibles gardent leurs
     # décorateurs @limiter.limit(...) dédiés ci-dessous.
@@ -93,6 +104,14 @@ app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
 def get_stable_session_secret():
     """Use the configured secret, or create a stable local key for Flask sessions."""
     configured_secret = os.getenv("SECRET_KEY", "").strip()
+    production = any(os.getenv(name, "").strip().lower() in ("1", "true", "yes")
+                     for name in ("RENDER", "VERCEL", "IS_PRODUCTION")) or \
+        os.getenv("FLASK_ENV", "").strip().lower() == "production"
+    weak_secret = (len(configured_secret) < 32 or
+                   any(marker in configured_secret.lower() for marker in
+                       ("change-this", "change-in-production", "replace-me", "your-secret", "placeholder")))
+    if production and weak_secret:
+        raise RuntimeError("SECRET_KEY doit être configurée avec une valeur aléatoire forte en production.")
     if configured_secret:
         return configured_secret
 
@@ -121,7 +140,13 @@ app.config['PERMANENT_SESSION_LIFETIME'] = datetime.timedelta(days=30)
 app.config['SESSION_REFRESH_EACH_REQUEST'] = True
 app.config['SESSION_COOKIE_HTTPONLY'] = True
 app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
-app.config['SESSION_COOKIE_SECURE'] = os.getenv('SESSION_COOKIE_SECURE', '').lower() in ('1', 'true', 'yes')
+_secure_cookie_override = os.getenv('SESSION_COOKIE_SECURE', '').strip().lower()
+_is_production = (os.getenv('FLASK_ENV', '').strip().lower() == 'production' or
+                  any(os.getenv(name, '').strip().lower() in ('1', 'true', 'yes')
+                      for name in ('RENDER', 'VERCEL', 'IS_PRODUCTION')))
+app.config['SESSION_COOKIE_SECURE'] = (
+    True if _is_production else _secure_cookie_override in ('1', 'true', 'yes')
+)
 
 # Couche visuelle partagée : mêmes détails typographiques et interactions sur toutes les pages HTML.
 APPLE_INSPIRED_UI_CSS = """
@@ -774,6 +799,24 @@ try:
     app.register_blueprint(admin_bp)
     app.register_blueprint(user_bp)
     app.register_blueprint(assistant_bp)
+    # Limites ciblées : elles protègent l'authentification et les écritures
+    # administrateur sans bloquer les pages publiques ni leurs rafraîchissements.
+    for endpoint, rate in (("user.user_login", "5 per minute"),
+                           ("user.user_register", "5 per hour"),
+                           ("user_login", "5 per minute"),
+                           ("admin.login", "5 per minute")):
+        view = app.view_functions.get(endpoint)
+        if view:
+            app.view_functions[endpoint] = limiter.limit(rate)(view)
+    limited_admin_endpoints = set()
+    for rule in app.url_map.iter_rules():
+        endpoint = rule.endpoint
+        if (endpoint.startswith("admin.") and endpoint != "admin.login" and
+                "POST" in rule.methods and endpoint not in limited_admin_endpoints):
+            view = app.view_functions.get(endpoint)
+            if view:
+                app.view_functions[endpoint] = limiter.limit("30 per minute")(view)
+                limited_admin_endpoints.add(endpoint)
 except ImportError as e:
     print(f"⚠️ Impossible de charger les blueprints: {e}")
 
@@ -1400,6 +1443,7 @@ def api_generate_coupon():
                 total_odds *= pick["fair_odds"]
         return jsonify(success=True, picks=confirmed_picks, providers=pending.get("providers", []),
                        market_diagnostics=pending.get("market_diagnostics", []),
+                       engine=pending.get("engine_trace", {}),
                        feed=pending.get("feed", {}), analyzed=pending.get("analyzed", 0),
                        total_odds=round(total_odds, 2), confirmation_required=False,
                        coupon_code=saved_coupon.code if saved_coupon else None,
@@ -1462,6 +1506,7 @@ def api_generate_coupon():
     upcoming.sort(key=lambda match: float(match.get("S") or 0))
     if not upcoming:
         return jsonify(success=True, picks=[], providers=[], feed=feed_metadata, total_odds=None,
+                       requested_engine=prediction_engine,
                        message="Aucun match à venir ne correspond à cette famille de ligue.")
 
     picks = []
@@ -1469,165 +1514,26 @@ def api_generate_coupon():
     analyzed_count = 0
     market_diagnostics = []
     def analyze_for_coupon(match, engine):
+        enriched_match = dict(match)
+        enriched_match["_odds_1x2"] = _match_1x2_odds_map(match)
         try:
-            # Le coupon et la page détail doivent partir du même jeu complet de
-            # recommandations. Le mode choisi sert à identifier la stratégie
-            # d'affichage, mais ne doit jamais retirer un marché fourni par un
-            # autre module (score exact, pair/impair, handicap, etc.).
-            complete_analysis = analyze_match(match)
-            complete_analysis["engine"] = {
-                "old": "Analyse complète · Rapide",
-                "oracxpred": "Analyse complète · Précis",
-                "master": "Analyse complète · Ultra-rapide",
-            }.get(engine, "Analyse complète")
-            return complete_analysis
-
-            if engine == "oracxpred":
-                # Le moteur avancé n’expose que les marchés pour lesquels son quorum est atteint.
-                from oracxpred_engine import analyze_match_oracxpred
-                result = analyze_match_oracxpred(
-                    match.get("O1"),
-                    match.get("O2"),
-                    match.get("L") or match.get("LE") or "",
-                    match.get("O1") or "",
-                    match.get("O2") or "",
-                    _match_1x2_odds_map(match)
-                )
-                # Vérifier que result n'est pas None
-                if not result or not isinstance(result, dict):
-                    app.logger.warning("ORACXPRED engine returned invalid result for match %s", match.get("I"))
-                    return {"providers": [], "recommendations": []}
-                
-                consensus_list = result.get("consensus", [])
-                recommendations = []
-                for cons in consensus_list:
-                    if hasattr(cons, '__dict__'):
-                        cons_dict = cons.__dict__
-                    else:
-                        cons_dict = cons
-                    status = cons_dict.get("status")
-                    status = getattr(status, "value", status)
-                    if status != "CONSENSUS_REACHED":
-                        continue
-                    selection = cons_dict.get("top_selection")
-                    try:
-                        probability = float(cons_dict.get("consensus_probability"))
-                    except (TypeError, ValueError):
-                        continue
-                    if not selection or not 0 < probability <= 1:
-                        continue
-                    family_mapping = {
-                        "1X2": "1X2",
-                        "ONE_X_TWO": "1X2",
-                        "DOUBLE_CHANCE": "double chance",
-                        "TOTAL_GOALS": "total de buts",
-                        "BTTS": "les deux marquent",
-                        "EXACT_SCORE": "score exact",
-                        "HANDICAP": "handicap",
-                        "TEAM_TOTALS": "total individuel",
-                        "TEAM_TOTALS_HOME": "total équipe domicile",
-                        "TEAM_TOTALS_AWAY": "total équipe extérieur",
-                        "PARITY": "pair / impair",
-                    }
-                    family_raw = cons_dict.get("family", "1X2")
-                    family_french = family_mapping.get(family_raw, family_raw)
-                    providers = cons_dict.get("contributing_providers") or []
-                    fair_odds = cons_dict.get("fair_odds") or (1 / probability)
-                    provider_total = max(len(providers), int(result.get("providers_with_data") or 0))
-                    recommendations.append({
-                        "family": family_french,
-                        "line": cons_dict.get("line"),
-                        "selection": selection,
-                        "probability": probability,
-                        "fair_odds": fair_odds,
-                        "provider_count": len(providers),
-                        "provider_total": provider_total,
-                        "confidence": None,
-                    })
-                return {
-                    "providers": result.get("providers", []),
-                    "engine": "ORACXPRED",
-                    "recommendations": recommendations
-                }
-            elif engine == "master":
-                # Utiliser ORACXPRED/MASTER only (très rapide, 3s)
-                from hybrid_prediction_engine import OracxpredMasterClient
-                master_client = OracxpredMasterClient()
-                master_data = master_client.predict(
-                    league=match.get("L") or match.get("LE") or "",
-                    home=match.get("O1"),
-                    away=match.get("O2"),
-                    odds_1x2=_match_1x2_odds_map(match)
-                )
-                
-                if not master_data:
-                    app.logger.warning("MASTER engine returned invalid result for match %s", match.get("I"))
-                    return {"providers": [], "recommendations": []}
-                
-                master_markets = master_data.get("markets", [])
-                family_mapping = {
-                    "1X2": "1X2",
-                    "ONE_X_TWO": "1X2",
-                    "DOUBLE_CHANCE": "double chance",
-                    "TOTAL": "total de buts",
-                    "TOTAL_GOALS": "total de buts",
-                    "BTTS": "les deux marquent",
-                    "PARITY": "pair / impair",
-                    "EXACT_SCORE": "score exact",
-                    "HANDICAP": "handicap",
-                    "TEAM_TOTALS_HOME": "total équipe domicile",
-                    "TEAM_TOTALS_AWAY": "total équipe extérieur",
-                }
-                recommendations = []
-                for market in master_markets:
-                    if market.get("status") != "CONSENSUS":
-                        continue
-                    family_raw = market.get("family")
-                    family_french = family_mapping.get(family_raw, family_raw)
-                    try:
-                        probability = float(market.get("probability"))
-                    except (TypeError, ValueError):
-                        continue
-                    if probability > 1 and probability <= 100:
-                        probability /= 100
-                    if not 0 < probability <= 1 or not market.get("pick"):
-                        continue
-                    providers = market.get("providers") or []
-                    correlation = master_data.get("correlation") or {}
-                    provider_total = int(correlation.get("activeProviders") or len(providers))
-                    recommendations.append({
-                        "family": family_french,
-                        "line": market.get("line"),
-                        "selection": market.get("pick"),
-                        "probability": probability,
-                        "fair_odds": market.get("fairOdds") or (1 / probability),
-                        "provider_count": len(providers),
-                        "provider_total": provider_total,
-                        "confidence": market.get("confidence"),
-                        "providers": providers,
-                    })
-                provider_rows = master_data.get("providers") or []
-                provider_summary = [
-                    {"name": item.get("name") or item.get("id") or "ORACXPRED/MASTER", "ok": item.get("status") == "ONLINE"}
-                    for item in provider_rows if isinstance(item, dict)
-                ]
-                if not provider_summary:
-                    contributors = sorted({name for item in recommendations for name in (item.get("providers") or [])})
-                    provider_summary = [{"name": name, "ok": True} for name in contributors]
-                return {
-                    "providers": provider_summary,
-                    "engine": "ORACXPRED/MASTER",
-                    "recommendations": recommendations
-                }
-            else:
-                result = analyze_match(match)
-                result["engine"] = "Rapide · APIs"
-                return result
+            from oracxpred_engine import analyze_match_oracxpred
+            from hybrid_prediction_engine import OracxpredMasterClient
+            return route_coupon_engine(
+                enriched_match, engine,
+                old_analyzer=analyze_match,
+                oracxpred_analyzer=analyze_match_oracxpred,
+                master_predictor=OracxpredMasterClient.predict,
+            )
         except Exception as exc:
-            app.logger.warning("Échec d'analyse du match %s pour le coupon: %s", match.get("I"), exc)
-            import traceback
-            app.logger.warning(traceback.format_exc())
-            return {"providers": [], "recommendations": []}
+            app.logger.warning("Analyse coupon indisponible (moteur=%s, match=%s, type=%s)",
+                               engine, match.get("I"), type(exc).__name__)
+            return {
+                "providers": [], "recommendations": [], "engine": engine,
+                "requested_engine": engine, "actual_engine": None,
+                "fallback_used": False, "status": "error",
+                "error": "Le moteur demandé n’a pas fourni d’analyse exploitable.",
+            }
 
     with ThreadPoolExecutor(max_workers=3) as executor:
         offset = 0
@@ -1653,12 +1559,18 @@ def api_generate_coupon():
                 # Le quorum, le seuil de risque et le marché restent vérifiés ensuite.
                 used_fallback = False
                 if prediction_engine != "old" and not market_candidates_with_quorum:
-                    fallback_analysis = analyze_match(match)
+                    requested_status = analysis.get("status", "unavailable")
+                    fallback_analysis = analyze_for_coupon(match, "old")
                     fallback_candidates = [item for item in fallback_analysis.get("recommendations", [])
                                            if coupon_market_matches(item, market, auto_type)]
                     if fallback_candidates:
                         analysis = fallback_analysis
-                        analysis["engine"] = "Rapide · APIs (complément marché)"
+                        analysis["fallback_used"] = True
+                        analysis["engine"] = "Rapide · APIs (secours explicite)"
+                        analysis["requested_engine"] = prediction_engine
+                        analysis["actual_engine"] = analysis.get("actual_engine") or "old"
+                        analysis["primary_engine_status"] = requested_status
+                        analysis["fallback_reason"] = "aucune sélection admissible du moteur demandé"
                         recommendations = analysis.get("recommendations", [])
                         for item in recommendations:
                             item["book_odds"] = _match_bookmaker_odds(
@@ -1693,7 +1605,13 @@ def api_generate_coupon():
                     "provider_total": max((int(item.get("provider_total", 0) or 0)
                                             for item in diagnostic_candidates), default=0),
                     "status": "available" if eligible else "unavailable",
-                    "reason": diagnostic_reason,
+                    "reason": analysis.get("error") or diagnostic_reason,
+                    "requested_engine": analysis.get("requested_engine", prediction_engine),
+                    "actual_engine": analysis.get("actual_engine"),
+                    "fallback_used": bool(analysis.get("fallback_used")),
+                    "analysis_status": analysis.get("status", "unavailable"),
+                    "primary_engine_status": analysis.get("primary_engine_status"),
+                    "fallback_reason": analysis.get("fallback_reason"),
                 })
                 if not eligible:
                     continue
@@ -1751,12 +1669,30 @@ def api_generate_coupon():
                     "providers": selected.get("providers") or [],
                     "agreement": f"{selected.get('provider_count', 0)}/{selected.get('provider_total', 0)}",
                     "prediction_engine": analysis.get("engine") or prediction_engine,
+                    "requested_engine": analysis.get("requested_engine", prediction_engine),
+                    "actual_engine": analysis.get("actual_engine"),
+                    "fallback_used": bool(analysis.get("fallback_used") or used_fallback),
+                    "analysis_generated_at": analysis.get("generated_at"),
+                    "analysis_data_timestamp": analysis.get("data_timestamp"),
+                    "primary_engine_status": analysis.get("primary_engine_status"),
+                    "fallback_reason": analysis.get("fallback_reason"),
                     "used_fallback": used_fallback,
                     "odds_1x2": _match_1x2_odds(match),
                 })
             if len(picks) >= match_count:
                 break
     picks = picks[:match_count]
+    engine_trace = {
+        "requested_engine": prediction_engine,
+        "actual_engines": sorted({pick.get("actual_engine") for pick in picks
+                                   if pick.get("actual_engine")}),
+        "fallback_used": any(bool(row.get("fallback_used")) for row in market_diagnostics),
+        "analysis_statuses": {
+            status: sum(1 for row in market_diagnostics if row.get("analysis_status") == status)
+            for status in sorted({row.get("analysis_status") for row in market_diagnostics
+                                  if row.get("analysis_status")})
+        },
+    }
     feed_metadata["analysis_calculated_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
     total_odds = 1.0
     has_real_odds = bool(picks)
@@ -1774,6 +1710,7 @@ def api_generate_coupon():
         pending_payload = {
             "picks": picks, "providers": providers, "feed": feed_metadata,
             "market_diagnostics": market_diagnostics,
+            "engine_trace": engine_trace,
             "analyzed": analyzed_count, "access_state": access_state,
             "market": market, "auto_type": auto_type,
             "market_label": auto_type if market == "Auto" else market,
@@ -1782,6 +1719,7 @@ def api_generate_coupon():
                                      payload=json.dumps(pending_payload, ensure_ascii=False)))
         db.session.commit()
         return jsonify(success=True, providers=providers, feed=feed_metadata,
+                       engine=engine_trace,
                        analyzed=analyzed_count, selections_count=len(picks),
                        confirmation_required=True, confirmation_token=confirmation_token,
                        credits_to_use=credits_to_use,
@@ -1790,6 +1728,7 @@ def api_generate_coupon():
     if saved_coupon:
         db.session.commit()
     return jsonify(success=True, picks=picks, providers=providers, feed=feed_metadata,
+                   engine=engine_trace,
                    market_diagnostics=market_diagnostics,
                    analyzed=analyzed_count, total_odds=round(total_odds, 2) if picks else None,
                    total_odds_source="888Starz" if has_real_odds else "cote juste modèle (marché absent du flux)",
@@ -2611,6 +2550,7 @@ def api_patterno_match_explain(match_id):
 
 
 @app.route('/match/<int:match_id>', methods=['GET', 'POST'])
+@limiter.limit("30 per minute")
 def match_details(match_id):
     # Les détails du match sont consultables sans abonnement aux prédictions.
     route_match_id = str(match_id)

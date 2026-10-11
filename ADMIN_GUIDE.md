@@ -9,16 +9,15 @@ Guide complet pour les administrateurs de l'application Sports Betting.
 # Démarrer l'application
 python fifa1.py
 
-# Le super administrateur est créé automatiquement :
-# 👤 Nom d'utilisateur : admin
-# 🔑 Mot de passe : admin123
+# Aucun administrateur avec identifiants par défaut n'est créé.
+# Configurez ADMIN_USERNAME, ADMIN_EMAIL et ADMIN_PASSWORD (12 caractères minimum),
+# puis exécutez python create_admin.py.
 ```
 
 ### 2. Première Connexion Admin
 1. Allez sur http://localhost:5000
 2. Cliquez sur "🔑 Connexion"
-3. Connectez-vous avec `admin` / `admin123`
-4. **CHANGEZ IMMÉDIATEMENT LE MOT DE PASSE !**
+3. Connectez-vous avec le nom défini par `ADMIN_USERNAME` et son mot de passe configuré.
 5. Vous arrivez sur l'accueil commun; les options d'administration apparaissent uniquement pour le compte administrateur connecté.
 
 ## 👥 Gestion des Utilisateurs
@@ -177,10 +176,10 @@ python create_test_users.py
 ```
 
 Cela crée :
-- `user_test` / `test123` (Gratuit, non approuvé)
-- `premium_user` / `premium123` (Premium, approuvé)
-- `vip_user` / `vip123` (VIP, approuvé)
-- `admin_test` / `admin123` (Admin, approuvé)
+- `user_test` / mot de passe local `TEST_USER_PASSWORD` (Gratuit, non approuvé)
+- `premium_user` / mot de passe local `TEST_PREMIUM_PASSWORD` (Premium, approuvé)
+- `vip_user` / mot de passe local `TEST_VIP_PASSWORD` (VIP, approuvé)
+- `admin_test` / `ADMIN_PASSWORD (variable d’environnement)` (Admin, approuvé)
 
 ### Scénarios de Test
 1. **Test d'approbation** : Connectez-vous avec `user_test` (refusé)

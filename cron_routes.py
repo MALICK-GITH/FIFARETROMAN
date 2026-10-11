@@ -14,6 +14,7 @@ Services de cron compatibles :
 """
 
 import os
+import hmac
 import requests
 from datetime import datetime
 from flask import request, jsonify
@@ -38,13 +39,19 @@ def _matches_from_feed(payload):
 
 
 # Clé secrète pour sécuriser les endpoints cron
-CRON_SECRET_KEY = os.getenv("TRACKING_CRON_SECRET", os.getenv("CRON_SECRET_KEY", "your-secret-cron-key-change-this"))
+CRON_SECRET_KEY = os.getenv("TRACKING_CRON_SECRET", os.getenv("CRON_SECRET_KEY", "")).strip()
 
 
 def verify_cron_secret():
     """Vérifie que la requête vient d'un cron autorisé"""
     secret = request.headers.get("X-Cron-Secret") or request.args.get("secret")
-    return secret == CRON_SECRET_KEY
+    if len(CRON_SECRET_KEY) < 32 or any(
+        marker in CRON_SECRET_KEY.lower()
+        for marker in ("change-this", "replace-me", "your-secret", "placeholder")
+    ):
+        return False
+    return bool(secret and
+                hmac.compare_digest(str(secret), CRON_SECRET_KEY))
 
 
 def register_cron_routes(app):

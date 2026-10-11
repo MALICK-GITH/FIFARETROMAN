@@ -11,6 +11,11 @@ sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 def create_test_users():
     """Créer des utilisateurs de test"""
+    if (os.getenv("FLASK_ENV", "").strip().lower() == "production" or
+            os.getenv("RENDER", "").strip().lower() == "true"):
+        raise RuntimeError("La création des comptes de démonstration est interdite en production.")
+    if os.getenv("ALLOW_TEST_USERS", "").strip().lower() not in ("1", "true", "yes"):
+        raise RuntimeError("Définissez ALLOW_TEST_USERS=true uniquement sur une base locale de test.")
     try:
         # Importer l'application
         from fifa1 import app, db
@@ -24,7 +29,7 @@ def create_test_users():
                 {
                     'username': 'user_test',
                     'email': 'user@test.com',
-                    'password': 'test123',
+                    'password': os.getenv('TEST_USER_PASSWORD', ''),
                     'role': 'user',
                     'subscription': 'free',
                     'approved': False
@@ -32,7 +37,7 @@ def create_test_users():
                 {
                     'username': 'premium_user',
                     'email': 'premium@test.com',
-                    'password': 'premium123',
+                    'password': os.getenv('TEST_PREMIUM_PASSWORD', ''),
                     'role': 'user',
                     'subscription': 'premium',
                     'approved': True
@@ -40,7 +45,7 @@ def create_test_users():
                 {
                     'username': 'vip_user',
                     'email': 'vip@test.com',
-                    'password': 'vip123',
+                    'password': os.getenv('TEST_VIP_PASSWORD', ''),
                     'role': 'user',
                     'subscription': 'vip',
                     'approved': True
@@ -48,12 +53,14 @@ def create_test_users():
                 {
                     'username': 'admin_test',
                     'email': 'admin@test.com',
-                    'password': 'admin123',
+                    'password': os.getenv('TEST_ADMIN_PASSWORD', ''),
                     'role': 'admin',
                     'subscription': 'vip',
                     'approved': True
                 }
             ]
+            if any(len(user['password']) < 12 for user in test_users):
+                raise ValueError("Définissez TEST_USER_PASSWORD, TEST_PREMIUM_PASSWORD, TEST_VIP_PASSWORD et TEST_ADMIN_PASSWORD (12 caractères minimum).")
             
             created_count = 0
             
@@ -92,14 +99,14 @@ def create_test_users():
             
             for user_data in test_users:
                 status = "Approuvé" if user_data['approved'] else "En attente"
-                print(f"👤 {user_data['username']:<15} | 🔑 {user_data['password']:<10} | 🏷️ {user_data['role']:<10} | 💎 {user_data['subscription']:<8} | 📋 {status}")
+                print(f"👤 {user_data['username']:<15} | mot de passe de test masqué | 🏷️ {user_data['role']:<10} | 💎 {user_data['subscription']:<8} | 📋 {status}")
             
             print("\n🛡️ COMPTE ADMINISTRATEUR PRINCIPAL :")
-            print("👤 admin           | 🔑 admin123   | 🏷️ super_admin | 💎 vip      | 📋 Approuvé")
+            print("Compte admin de démonstration non exposé dans la sortie.")
             
             print("\n🌐 Pour tester l'administration :")
             print("1. Démarrez l'application : python fifa1.py")
-            print("2. Connectez-vous avec : admin / admin123")
+            print("2. Utilisez uniquement les identifiants de test sur une base locale.")
             print("3. Accédez à l'admin via le bouton 🛡️ Admin")
             print("4. Approuvez les utilisateurs en attente")
             print("5. Changez les niveaux d'abonnement")

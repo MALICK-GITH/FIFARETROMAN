@@ -1,28 +1,29 @@
 #!/usr/bin/env python3
-"""
-CRÉATION DE L'ADMINISTRATEUR PAR DÉFAUT - ORACXPRED
-==================================================
-Crée automatiquement l'administrateur MKINGS avec le mot de passe 66240702
-"""
+"""Create or verify an administrator using credentials supplied by environment."""
 
 import sys
 import os
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
-from werkzeug.security import generate_password_hash
 from models import db, User
 from prediction_manager import log_action
+from werkzeug.security import generate_password_hash
 
 def create_default_admin():
-    """Crée l'administrateur par défaut MKINGS"""
+    """Create the configured administrator; never use a built-in password."""
+    username = os.getenv('ADMIN_USERNAME', '').strip()
+    email = os.getenv('ADMIN_EMAIL', '').strip()
+    password = os.getenv('ADMIN_PASSWORD', '')
+    if not username or not email or len(password) < 12:
+        raise ValueError("Définissez ADMIN_USERNAME, ADMIN_EMAIL et un ADMIN_PASSWORD d'au moins 12 caractères.")
     
     # Créer le contexte d'application Flask
     from fifa1 import app
     with app.app_context():
         # Vérifier si l'admin existe déjà
-        existing_admin = User.query.filter_by(username='MKINGS').first()
+        existing_admin = User.query.filter_by(username=username).first()
         if existing_admin:
-            print("L'administrateur MKINGS existe deja.")
+            print("L'administrateur configuré existe déjà.")
             print(f"   ID: {existing_admin.id}")
             print(f"   Email: {existing_admin.email}")
             print(f"   Admin: {existing_admin.is_admin}")
@@ -33,17 +34,15 @@ def create_default_admin():
         # Créer le nouvel admin
         try:
             # Vérifier d'abord si l'email existe
-            existing_email = User.query.filter_by(email='admin@oracxpred.com').first()
+            existing_email = User.query.filter_by(email=email).first()
             if existing_email:
-                print("L'email admin@oracxpred.com existe deja. Utilisation d'un email alternatif.")
-                email = f'admin_{datetime.now().strftime("%Y%m%d_%H%M%S")}@oracxpred.com'
-            else:
-                email = 'admin@oracxpred.com'
+                print("ADMIN_EMAIL est déjà utilisé.")
+                raise ValueError("ADMIN_EMAIL est déjà utilisé par un autre compte.")
             
             admin = User(
-                username='MKINGS',
+                username=username,
                 email=email,
-                password=generate_password_hash('66240702'),  # Hashage sécurisé du mot de passe
+                password=generate_password_hash(password),
                 is_admin=True,
                 is_approved=True,
                 is_active=True,
@@ -55,16 +54,16 @@ def create_default_admin():
             db.session.commit()
             
             # Logger la création
-            log_action("admin_creation", "Administrateur par défaut MKINGS créé", {
-                "username": "MKINGS",
+            log_action("admin_creation", "Administrateur configuré créé", {
+                "username": username,
                 "created_by": "system"
             })
             
-            print("Administrateur par defaut cree avec succes!")
+            print("Administrateur créé avec succès.")
             print("Identifiants de connexion:")
-            print("   Login: MKINGS")
-            print("   Password: 66240702")
-            print(f"   Email: {email}")
+            print(f"   Login: {username}")
+            print("   Password: défini via ADMIN_PASSWORD")
+            print("   Email: configuré via ADMIN_EMAIL")
             print("Le mot de passe a ete hashe de maniere securisee")
             print(f"ID Utilisateur: {admin.id}")
             
@@ -81,14 +80,17 @@ def verify_admin_access():
     # Créer le contexte d'application Flask
     from fifa1 import app
     with app.app_context():
-        admin = User.query.filter_by(username='MKINGS').first()
+        username = os.getenv('ADMIN_USERNAME', '').strip()
+        password = os.getenv('ADMIN_PASSWORD', '')
+        if not username or not password:
+            raise ValueError("Définissez ADMIN_USERNAME et ADMIN_PASSWORD pour vérifier le compte.")
+        admin = User.query.filter_by(username=username).first()
         if not admin:
-            print("Administrateur MKINGS non trouve")
+            print("Administrateur configuré introuvable.")
             return False
         
         # Vérifier le mot de passe
-        from werkzeug.security import check_password_hash
-        if check_password_hash(admin.password, '66240702'):
+        if admin.check_password(password):
             print("Mot de passe verifie avec succes")
         else:
             print("Erreur de verification du mot de passe")
@@ -127,8 +129,8 @@ if __name__ == "__main__":
         print("\n" + "=" * 50)
         print("L'administrateur peut maintenant se connecter:")
         print("   URL: http://localhost:10000/login")
-        print("   Login: MKINGS")
-        print("   Password: 66240702")
+        print("   Login: ADMIN_USERNAME")
+        print("   Password: défini via ADMIN_PASSWORD")
         print("\nAcces au backoffice admin disponible!")
     else:
         print("\nEchec de la creation de l'administrateur")

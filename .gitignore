@@ -7,6 +7,13 @@
 instance/
 __pycache__/
 *.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+*.log
+logs/
 .venv/
 venv/
 production_config.json

@@ -25,7 +25,7 @@ python create_admin.py
 
 Cela crée un compte avec :
 - **Username** : `ADMIN`
-- **Password** : `ADMIN123`
+- **Password** : `ADMIN_PASSWORD (variable d’environnement)`
 - **Statut** : Administrateur
 
 ### Option 2 : Créer manuellement via Python
@@ -45,7 +45,7 @@ with app.app_context():
         admin = User(
             username='admin',
             email='admin@oracxpred.com',
-            password='admin123',
+            password='ADMIN_PASSWORD (variable d’environnement)',
             is_admin=True,
             is_approved=True,
             subscription_plan='vip',
@@ -53,7 +53,7 @@ with app.app_context():
         )
         db.session.add(admin)
         db.session.commit()
-        print("✅ Admin créé ! Username: admin, Password: admin123")
+        print("✅ Admin créé ! Username: admin, Password: ADMIN_PASSWORD (variable d’environnement)")
     else:
         print("✅ Admin existe déjà")
 ```
@@ -71,7 +71,7 @@ with app.app_context():
 
 3. **Connectez-vous** :
    - Username : `ADMIN` (ou `admin` selon ce que vous avez créé)
-   - Password : `ADMIN123` (ou `admin123`)
+   - Password : `ADMIN_PASSWORD (variable d’environnement)` (ou `ADMIN_PASSWORD (variable d’environnement)`)
 
 4. **Options administrateur** :
    - Après connexion, vous revenez à l'accueil commun et le panneau admin est visible pour ce compte.
