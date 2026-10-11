@@ -393,16 +393,17 @@ def save_coupon(user_id, picks, market="Automatique"):
     code = "SH-" + secrets.token_hex(4).upper()
     probabilities = []
     combined_odds = 1.0
-    has_odds = False
+    has_all_real_odds = True
     for pick in picks:
         probability = _as_float(pick.get("probability")) or 0
         probabilities.append(probability / 100 if probability > 1 else probability)
-        odds = _as_float(pick.get("book_odds")) or _as_float(pick.get("fair_odds"))
-        if odds:
+        odds = _as_float(pick.get("book_odds"))
+        if odds and odds > 1:
             combined_odds *= odds
-            has_odds = True
+        else:
+            has_all_real_odds = False
     coupon = TrackingCoupon(code=code, user_id=user_id, market=str(market or "Automatique"),
-                           match_count=len(picks), total_odds=combined_odds if has_odds else None,
+                           match_count=len(picks), total_odds=combined_odds if has_all_real_odds else None,
                            avg_probability=sum(probabilities) / len(probabilities), status="pending")
     db.session.add(coupon)
     db.session.flush()
@@ -414,6 +415,15 @@ def save_coupon(user_id, picks, market="Automatique"):
         prob = _as_float(pick.get("probability")) or 0
         if prob > 1:
             prob /= 100
+        quote_snapshot = {
+            "source": "Starz Relay Dash" if pick.get("book_odds") else None,
+            "indicator": pick.get("bookmaker_market_indicator"),
+            "status": pick.get("bookmaker_market_status") or (
+                "matched" if pick.get("book_odds") else "unavailable"),
+            "market": str(family), "selection": str(display_selection),
+            "line": pick.get("line"), "odds": _as_float(pick.get("book_odds")),
+            "captured_at": pick.get("analysis_generated_at"),
+        }
         db.session.add(TrackedPrediction(
             match_id=str(pick.get("match_id")), home=str(pick.get("home") or "–"),
             away=str(pick.get("away") or "–"), league=str(pick.get("league") or "Football virtuel"),
@@ -424,6 +434,7 @@ def save_coupon(user_id, picks, market="Automatique"):
             fair_odds=_as_float(pick.get("fair_odds")), book_odds=_as_float(pick.get("book_odds")),
             confidence=_as_float(pick.get("confidence")),
             odds_snapshot=json.dumps(pick.get("odds_1x2", []), ensure_ascii=False),
+            market_quote_snapshot=json.dumps(quote_snapshot, ensure_ascii=False),
             logos_snapshot=json.dumps({key: pick.get(key) for key in
                                        ("home_logo", "away_logo", "league_logo")}, ensure_ascii=False),
             provider_count=int(pick.get("provider_count") or 0),
@@ -466,6 +477,8 @@ def tracking_data(status="all", league="all", limit=500, user_id=None):
             "league": row.league, "kickoff": row.kickoff.isoformat() if row.kickoff else None,
             "market": row.market, "market_key": row.market_key, "selection": row.selection,
             "probability": row.probability, "fair_odds": row.fair_odds, "book_odds": row.book_odds,
+            "market_quote_snapshot": (json.loads(row.market_quote_snapshot)
+                                       if row.market_quote_snapshot else None),
             "prediction_created_at": row.created_at.isoformat() if row.created_at else None,
             "source": row.source, "engine": row.engine,
             "status": row.status, "home_score": row.home_score, "away_score": row.away_score,

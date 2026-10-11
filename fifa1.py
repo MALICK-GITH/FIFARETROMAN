@@ -7,6 +7,7 @@ import sys
 import datetime
 import csv
 import io
+import math
 import random
 import re
 import json
@@ -30,6 +31,7 @@ from contest_template import CONTEST_TEMPLATE
 from engine_contest import EngineContestService
 from engine_reconciliation import EngineReconciliationService
 from coupon_engine_router import analyze_for_coupon as route_coupon_engine
+from relay_odds import resolve_market_quote, resolve_handicap_quote
 
 # Configurer l'encodage UTF-8 pour Windows
 if sys.platform == 'win32':
@@ -496,10 +498,21 @@ def _match_1x2_odds_map(match):
     return {item["label"]: item["cote"] for item in _match_1x2_odds(match)}
 
 
+def _valid_decimal_odds(value):
+    try:
+        parsed = float(value)
+        return parsed if math.isfinite(parsed) and parsed > 1 else None
+    except (TypeError, ValueError):
+        return None
+
+
 def _match_bookmaker_odds(match, family, selection, line=None):
     """Resolve the selected market's offered 888Starz price, never a model price."""
     family_key = str(family or "").strip().lower().replace("_", " ")
     selection_key = str(selection or "").strip().lower()
+    if "handicap" in family_key:
+        quote = resolve_handicap_quote(match, selection, line)
+        return quote.get("odds")
     try:
         requested_line = float(line) if line is not None else None
     except (TypeError, ValueError):
@@ -526,7 +539,9 @@ def _match_bookmaker_odds(match, family, selection, line=None):
 
     def same_line(odd):
         if requested_line is None:
-            return True
+            # Never attach a price from an arbitrary threshold to a prediction
+            # that did not specify its own total line.
+            return False
         for key in ("P", "L", "line", "V"):
             value = odd.get(key)
             try:
@@ -563,11 +578,6 @@ def _match_bookmaker_odds(match, family, selection, line=None):
                 return value
         if family_key == "double chance" and group_id in (3, 8):
             if (selection_key == "1x" and odd_type == 4) or (selection_key == "12" and odd_type == 5) or (selection_key == "x2" and odd_type == 6):
-                return value
-        if family_key == "handicap" and group_id in (2, 15) and same_line(odd):
-            if selection_key in ("home", "1") and odd_type in (1, 4):
-                return value
-            if selection_key in ("away", "2") and odd_type in (2, 3, 5):
                 return value
         if family_key in ("score exact", "exact score") and group_id in (76, 77):
             normalized = selection_key.replace(":", "-").replace(" ", "")
@@ -771,6 +781,8 @@ with app.app_context():
             with db.engine.begin() as connection:
                 if 'odds_snapshot' not in existing_columns:
                     connection.exec_driver_sql('ALTER TABLE tracked_predictions ADD COLUMN odds_snapshot TEXT')
+                if 'market_quote_snapshot' not in existing_columns:
+                    connection.exec_driver_sql('ALTER TABLE tracked_predictions ADD COLUMN market_quote_snapshot TEXT')
                 if 'provider_count' not in existing_columns:
                     connection.exec_driver_sql('ALTER TABLE tracked_predictions ADD COLUMN provider_count INTEGER')
                 if 'provider_total' not in existing_columns:
@@ -1159,6 +1171,12 @@ def api_coupon_history():
     result = []
     for coupon in coupons:
         picks = coupon.picks.order_by(TrackedPrediction.id.asc()).all()
+        real_pick_odds = [_valid_decimal_odds(pick.book_odds) for pick in picks]
+        fair_pick_odds = [_valid_decimal_odds(pick.fair_odds) for pick in picks]
+        real_total_odds = (math.prod(real_pick_odds)
+                           if real_pick_odds and all(real_pick_odds) else None)
+        fair_total_odds = (math.prod(fair_pick_odds)
+                           if fair_pick_odds and all(fair_pick_odds) else None)
         statuses = [pick.status for pick in picks]
         summary = {key: statuses.count(key) for key in ("won", "lost", "pending", "void", "unknown")}
         match_ids = {pick.match_id for pick in picks}
@@ -1176,7 +1194,8 @@ def api_coupon_history():
                 })
         result.append({
             "id": coupon.id, "code": coupon.code, "market": coupon.market,
-            "match_count": coupon.match_count, "total_odds": coupon.total_odds,
+            "match_count": coupon.match_count, "total_odds": real_total_odds,
+            "fair_total_odds": fair_total_odds,
             "avg_probability": coupon.avg_probability, "status": coupon.status,
             "created_at": coupon.created_at.isoformat(),
             "result_summary": summary,
@@ -1187,6 +1206,8 @@ def api_coupon_history():
                        "odds": pick.book_odds or pick.fair_odds,
                        "fair_odds": pick.fair_odds, "book_odds": pick.book_odds,
                        "odds_snapshot": json.loads(pick.odds_snapshot) if pick.odds_snapshot else [],
+                       "market_quote_snapshot": (json.loads(pick.market_quote_snapshot)
+                                                  if pick.market_quote_snapshot else None),
                        "logos_snapshot": json.loads(pick.logos_snapshot) if pick.logos_snapshot else {},
                        "provider_count": pick.provider_count, "provider_total": pick.provider_total,
                        "agreement": (f"{pick.provider_count}/{pick.provider_total}"
@@ -1239,7 +1260,8 @@ def api_coupon_history_export():
     writer.writerow([])
     writer.writerow(["Code coupon", "Créé le UTC", "Marché coupon", "Équipe domicile", "Équipe extérieure",
                      "Ligue", "Coup d’envoi UTC", "Marché", "Sélection initiale", "Probabilité initiale",
-                     "Cote juste initiale", "Cotes 1X2 au coupon", "Score final", "Résultat"])
+                     "Cote réelle Relay à la création", "Indicateur Relay", "Cote juste initiale",
+                     "Cotes 1X2 au coupon", "Score final", "Résultat"])
     def csv_safe(value):
         if isinstance(value, str) and value[:1] in ("=", "+", "-", "@", "\t", "\r"):
             return "'" + value
@@ -1247,6 +1269,7 @@ def api_coupon_history_export():
     for coupon in coupons:
         for pick in coupon.picks.order_by(TrackedPrediction.id.asc()).all():
             odds = json.loads(pick.odds_snapshot) if pick.odds_snapshot else []
+            market_quote = json.loads(pick.market_quote_snapshot) if pick.market_quote_snapshot else {}
             odds_text = " | ".join(f"{odd.get('label')} {odd.get('cote')}" for odd in odds if isinstance(odd, dict))
             score = (f"{pick.home_score} : {pick.away_score}"
                      if pick.home_score is not None and pick.away_score is not None else "")
@@ -1254,6 +1277,7 @@ def api_coupon_history_export():
                              csv_safe(pick.home), csv_safe(pick.away), csv_safe(pick.league),
                              pick.kickoff.isoformat() if pick.kickoff else "", csv_safe(pick.market),
                              csv_safe(pick.selection), f"{pick.probability * 100:.1f}%",
+                             pick.book_odds or "", csv_safe(market_quote.get("indicator") or ""),
                              pick.fair_odds or "", csv_safe(odds_text), score, csv_safe(pick.status)])
     response = Response("\ufeff" + output.getvalue(), mimetype="text/csv; charset=utf-8")
     response.headers["Content-Disposition"] = "attachment; filename=oracxpred-bilan-coupons.csv"
@@ -1336,6 +1360,11 @@ def coupon_market_eligible(recommendation, market, auto_type):
     """Apply both the selected market family and the minimum playable fair odds."""
     if not coupon_market_matches(recommendation, market, auto_type):
         return False
+    if str(recommendation.get("family") or "").strip().lower() == "handicap":
+        # A team-only handicap is not an exact bet until its signed Relay line
+        # and matching bookmaker quote are known.
+        if recommendation.get("line") is None or recommendation.get("book_odds") is None:
+            return False
     target = str(auto_type if market == "Auto" else market or "").strip().lower()
     if target in ("jouables ≥1.50", "jouables >=1.50"):
         try:
@@ -1437,15 +1466,20 @@ def api_generate_coupon():
             app.logger.exception("Échec de validation de la confirmation du coupon")
             return jsonify(success=False,
                            error="La confirmation n’a pas pu être enregistrée. Réessayez."), 409
-        total_odds = 1.0
-        for pick in confirmed_picks:
-            if pick.get("fair_odds"):
-                total_odds *= pick["fair_odds"]
+        total_odds = (math.prod(_valid_decimal_odds(pick.get("book_odds")) for pick in confirmed_picks)
+                      if all(_valid_decimal_odds(pick.get("book_odds")) for pick in confirmed_picks)
+                      else None)
+        fair_total_odds = (math.prod(_valid_decimal_odds(pick.get("fair_odds")) for pick in confirmed_picks)
+                           if all(_valid_decimal_odds(pick.get("fair_odds")) for pick in confirmed_picks)
+                           else None)
         return jsonify(success=True, picks=confirmed_picks, providers=pending.get("providers", []),
                        market_diagnostics=pending.get("market_diagnostics", []),
                        engine=pending.get("engine_trace", {}),
                        feed=pending.get("feed", {}), analyzed=pending.get("analyzed", 0),
-                       total_odds=round(total_odds, 2), confirmation_required=False,
+                       total_odds=round(total_odds, 2) if total_odds else None,
+                       fair_total_odds=round(fair_total_odds, 2) if fair_total_odds else None,
+                       total_odds_source="Starz Relay Dash" if total_odds else None,
+                       confirmation_required=False,
                        coupon_code=saved_coupon.code if saved_coupon else None,
                        credits_remaining=prediction_credit_balance(user.id))
 
@@ -1593,7 +1627,14 @@ def api_generate_coupon():
                 elif max_provider_count < 2:
                     diagnostic_reason = "consensus insuffisant : deux sources concordantes requises"
                 elif not eligible:
-                    diagnostic_reason = "sélections sous le seuil de risque ou sans cote réelle admissible"
+                    unresolved_handicap = [item for item in diagnostic_candidates
+                                           if "handicap" in str(item.get("family") or "").lower()]
+                    if unresolved_handicap and any(item.get("line") is None for item in unresolved_handicap):
+                        diagnostic_reason = "ligne handicap absente : préciser P avec G=2 et T=7 (domicile) ou T=8 (extérieur)"
+                    elif unresolved_handicap and any(not item.get("book_odds") for item in unresolved_handicap):
+                        diagnostic_reason = "cote Relay introuvable pour l’indicateur handicap G=2/T=7 ou T=8 et la ligne P demandée"
+                    else:
+                        diagnostic_reason = "sélections sous le seuil de risque ou sans cote réelle admissible"
                 else:
                     diagnostic_reason = "marché disponible et consensus admissible"
                 market_diagnostics.append({
@@ -1630,11 +1671,21 @@ def api_generate_coupon():
                 }
                 display_selection = selection_labels.get(selection.lower(), selection)
                 line = selected.get("line")
-                if line and selection.lower() in ("over", "under"):
+                if line is not None and selection.lower() in ("over", "under"):
                     display_selection = f"{display_selection} de {line} buts"
+                market_quote = resolve_market_quote(
+                    match, selected.get("family"), selection, line)
+                is_handicap = "handicap" in str(selected.get("family") or "").lower()
+                if is_handicap and line is not None:
+                    try:
+                        display_selection = f"{display_selection} ({float(line):+g})"
+                    except (TypeError, ValueError):
+                        display_selection = f"{display_selection} ({line})"
                 fair_odds = selected.get("fair_odds")
                 bookmaker_odds = _match_bookmaker_odds(
                     match, selected.get("family"), selection, selected.get("line"))
+                if market_quote.get("status") == "matched":
+                    bookmaker_odds = market_quote.get("odds")
                 logo_assets = _match_logo_assets(match)
                 picks.append({
                     "match_id": str(match.get("I")),
@@ -1663,6 +1714,14 @@ def api_generate_coupon():
                     "probability": round(float(selected.get("probability", 0)) * 100, 1),
                     "fair_odds": round(float(fair_odds), 2) if fair_odds else None,
                     "book_odds": round(float(bookmaker_odds), 3) if bookmaker_odds else None,
+                    "bookmaker_market_indicator": (
+                        market_quote.get("indicator") if market_quote.get("status") == "matched" else None),
+                    "bookmaker_market_status": market_quote.get("status"),
+                    "bookmaker_odds_candidates": ([
+                        {"source": item.get("source"), "indicator": item.get("indicator"),
+                         "side": item.get("side"), "line": item.get("line"), "odds": item.get("odds")}
+                        for item in market_quote.get("candidates", [])
+                    ]),
                     "confidence": selected.get("confidence"),
                     "provider_count": int(selected.get("provider_count", 0)),
                     "provider_total": int(selected.get("provider_total", 0)),
@@ -1694,15 +1753,12 @@ def api_generate_coupon():
         },
     }
     feed_metadata["analysis_calculated_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    total_odds = 1.0
-    has_real_odds = bool(picks)
-    for pick in picks:
-        if pick.get("book_odds"):
-            total_odds *= pick["book_odds"]
-        else:
-            has_real_odds = False
-            if pick.get("fair_odds"):
-                total_odds *= pick["fair_odds"]
+    total_odds = (math.prod(_valid_decimal_odds(pick.get("book_odds")) for pick in picks)
+                  if picks and all(_valid_decimal_odds(pick.get("book_odds")) for pick in picks)
+                  else None)
+    fair_total_odds = (math.prod(_valid_decimal_odds(pick.get("fair_odds")) for pick in picks)
+                       if picks and all(_valid_decimal_odds(pick.get("fair_odds")) for pick in picks)
+                       else None)
     providers = [{"name": name, **stats} for name, stats in provider_summary.items()]
     credits_to_use = 1 if access_state == "trial" else len(picks)
     if picks and access_state in ("trial", "credit") and credits_to_use > 0:
@@ -1720,7 +1776,7 @@ def api_generate_coupon():
         db.session.commit()
         return jsonify(success=True, providers=providers, feed=feed_metadata,
                        engine=engine_trace,
-                       analyzed=analyzed_count, selections_count=len(picks),
+                       analyzed=analyzed_count, selections_count=len(picks), picks=picks,
                        confirmation_required=True, confirmation_token=confirmation_token,
                        credits_to_use=credits_to_use,
                        credits_remaining=prediction_credit_balance(user.id))
@@ -1730,8 +1786,9 @@ def api_generate_coupon():
     return jsonify(success=True, picks=picks, providers=providers, feed=feed_metadata,
                    engine=engine_trace,
                    market_diagnostics=market_diagnostics,
-                   analyzed=analyzed_count, total_odds=round(total_odds, 2) if picks else None,
-                   total_odds_source="888Starz" if has_real_odds else "cote juste modèle (marché absent du flux)",
+                   analyzed=analyzed_count, total_odds=round(total_odds, 2) if total_odds else None,
+                   fair_total_odds=round(fair_total_odds, 2) if fair_total_odds else None,
+                   total_odds_source="Starz Relay Dash" if total_odds else None,
                    coupon_code=saved_coupon.code if saved_coupon else None,
                    confirmation_required=False,
                    message=("" if picks else

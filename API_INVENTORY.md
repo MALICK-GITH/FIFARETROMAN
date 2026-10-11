@@ -19,6 +19,18 @@ Document répertoriant toutes les API externes utilisées dans le projet.
   - Cache-Control: public, max-age=5
   - Referer: https://888starz.bet/
 
+#### Indicateurs handicap vérifiés dans le flux Relay
+
+- `G=2` désigne le marché handicap asiatique.
+- `T=7` sélectionne l'équipe domicile (`O1`) ; `T=8` sélectionne l'équipe extérieure (`O2`).
+- `P` est la ligne signée du handicap et `C` la cote décimale réellement proposée.
+- Il faut faire correspondre ensemble `G`, `T` et `P` pour retrouver une cote ; ne jamais déduire une cote d'un simple nom d'équipe.
+- Si le moteur ne fournit pas la ligne `P`, le coupon doit signaler que le handicap n'est pas assez précis et ne pas afficher une cote réelle inventée.
+- Pour « les deux équipes marquent », `G=19` avec `T=180` signifie Oui et `T=181` signifie Non ; `C` est la cote Relay à afficher avec l'indicateur `G/T`.
+- Les totaux du match (`G=17/18`) doivent correspondre exactement à la ligne `P` et au côté `T` sélectionnés.
+- Ne pas assimiler `G=62` à un total de buts individuel sans identifiant d'équipe : les entrées observées `T=13/14` ne distinguent pas `O1` et `O2`.
+- Les cotes combinées historiques ne sont enregistrées comme réelles que si chaque sélection possède une cote Relay ; les cotes justes du modèle restent séparées.
+
 ---
 
 ## 🤖 API de Prédictions IA (7 fournisseurs)

@@ -582,6 +582,7 @@ class TrackedPrediction(db.Model):
     book_odds = db.Column(db.Float, nullable=True)
     confidence = db.Column(db.Float, nullable=True)
     odds_snapshot = db.Column(db.Text, nullable=True)
+    market_quote_snapshot = db.Column(db.Text, nullable=True)
     logos_snapshot = db.Column(db.Text, nullable=True)
     provider_count = db.Column(db.Integer, nullable=True)
     provider_total = db.Column(db.Integer, nullable=True)
