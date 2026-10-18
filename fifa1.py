@@ -2095,8 +2095,18 @@ def admin_dashboard():
         return redirect(url_for('user_login'))
 
     users = User.query.order_by(User.created_at.desc()).all()
-    credit_balances = {b.user_id: b.credits for b in PredictionCreditBalance.query.all()}
-    return render_template_string(ADMIN_DASHBOARD_TEMPLATE, users=users, credit_balances=credit_balances)
+    credit_balances = {b.user_id: max(0, int(b.credits or 0)) for b in PredictionCreditBalance.query.all()}
+    today = datetime.utcnow().date()
+    return render_template_string(
+        ADMIN_DASHBOARD_TEMPLATE,
+        users=users,
+        credit_balances=credit_balances,
+        active_users=sum(1 for user in users if user.is_active),
+        inactive_users=sum(1 for user in users if not user.is_active),
+        total_credits=sum(credit_balances.values()),
+        new_users_today=sum(1 for user in users if user.created_at and user.created_at.date() == today),
+        unread_notifications=Notification.query.filter_by(is_read=False).count(),
+    )
 
 
 @app.route('/admin/user/<int:user_id>/delete', methods=['POST'])
@@ -5358,16 +5368,24 @@ ADMIN_DASHBOARD_TEMPLATE = """<!DOCTYPE html>
     
     <div class="stats-bar">
         <div class="stat-card">
-            <div class="stat-number">{{ users|length }}</div>
-            <div class="stat-label">Total Utilisateurs</div>
+            <div class="stat-number">{{ active_users }}</div>
+            <div class="stat-label">Utilisateurs actifs</div>
         </div>
         <div class="stat-card">
-            <div class="stat-number">{{ users|selectattr('is_admin')|list|length }}</div>
-            <div class="stat-label">Administrateurs</div>
+            <div class="stat-number">{{ total_credits }}</div>
+            <div class="stat-label">Crédits en circulation</div>
         </div>
         <div class="stat-card">
-            <div class="stat-number">{{ users|rejectattr('is_admin')|list|length }}</div>
-            <div class="stat-label">Utilisateurs</div>
+            <div class="stat-number">{{ new_users_today }}</div>
+            <div class="stat-label">Nouveaux comptes aujourd’hui</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-number">{{ inactive_users }}</div>
+            <div class="stat-label">Comptes désactivés</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-number">{{ unread_notifications }}</div>
+            <div class="stat-label">Notifications à traiter</div>
         </div>
     </div>
     
@@ -5430,6 +5448,11 @@ ADMIN_DASHBOARD_TEMPLATE = """<!DOCTYPE html>
                         <input type="hidden" name="return_to" value="/admin/dashboard">
                         <input type="number" name="custom_credits" min="1" max="1000" placeholder="Crédits personnalisés" required>
                         <button class="btn btn-toggle admin-action--custom" type="submit">Ajouter après accord</button>
+                    </form>{% endif %}
+                    {% if not u.is_admin %}<form method="post" action="/admin/user/{{ u.id }}/remove-prediction-credits" style="display:inline;">
+                        <input type="hidden" name="return_to" value="/admin/dashboard">
+                        <input type="number" name="credits" min="1" max="1000" placeholder="Crédits à retirer" required>
+                        <button class="btn btn-danger" type="submit" onclick="return confirm('Retirer ces crédits ?')">Retirer</button>
                     </form>{% endif %}
                     {% if not u.is_admin %}
                     <form method="post" action="/admin/user/{{ u.id }}/delete" style="display:inline;">
@@ -6418,10 +6441,8 @@ TEMPLATE = """<!DOCTYPE html>
         }
         /* Loader */
         #loader { display: none; position: fixed; left: 0; top: 0; width: 100vw; height: 100vh; background: rgba(255,255,255,0.7); z-index: 9999; justify-content: center; align-items: center; }
-        #loader .spinner { border: 8px solid #f3f3f3; border-top: 8px solid #2980b9; border-radius: 50%; width: 60px; height: 60px; animation: spin 1s linear infinite; }
         #loader .loader-brand { width:92px; height:92px; border-radius:26px; animation:loader-pulse 1.2s ease-in-out infinite; box-shadow:0 12px 34px rgba(91,100,216,.28); }
         @keyframes loader-pulse { 50% { transform:scale(.94); opacity:.82; } }
-        @keyframes spin { 100% { transform: rotate(360deg); } }
         /* Focus visible for accessibility */
         a:focus, button:focus, select:focus { outline: 2px solid #27ae60; }
         .contact-box { background: #ff1744; border: 4px solid #ff1744; border-radius: 16px; margin: 40px auto 0 auto; padding: 28px; text-align: center; font-size: 22px; font-weight: bold; color: #fff; max-width: 650px; box-shadow: 0 0 24px 8px #ff1744, 0 0 60px 10px #fff3; text-shadow: 0 0 8px #fff, 0 0 16px #ff1744; letter-spacing: 1px; }
@@ -6729,7 +6750,7 @@ TEMPLATE = """<!DOCTYPE html>
         });
     </script>
 </head><body>
-    <div id="loader" role="status" aria-live="polite"><img class="loader-brand" src="{{ url_for('static', filename='assets/oracxpred-profile-logo.svg') }}" alt="ORACXPRED"><div class="spinner" aria-label="Chargement"></div></div>
+    <div id="loader" role="status" aria-live="polite"><img class="loader-brand" src="{{ url_for('static', filename='assets/oracxpred-profile-logo.svg') }}" alt="ORACXPRED"></div>
     
     <!-- Logo ORACXPRED + METAPHORE -->
     <div class="main-logo-container">

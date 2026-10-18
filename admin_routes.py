@@ -145,9 +145,18 @@ def admin_dashboard():
     """Tableau de bord admin principal"""
     admin_user = User.query.get(session.get('user_id'))
     
-    # Statistiques
-    total_users = User.query.count()
-    active_subscriptions = sum(balance.credits for balance in PredictionCreditBalance.query.all())
+    # Indicateurs de décision : comptes, crédits réellement disponibles et activité du jour.
+    users = User.query.order_by(User.created_at.desc()).all()
+    credit_balances = {balance.user_id: max(0, int(balance.credits or 0))
+                       for balance in PredictionCreditBalance.query.all()}
+    total_users = len(users)
+    active_users = sum(1 for user in users if user.is_active)
+    inactive_users = total_users - active_users
+    total_credits = sum(credit_balances.values())
+    today = datetime.utcnow().date()
+    new_users_today = sum(1 for user in users
+                          if user.created_at and user.created_at.date() == today)
+    active_subscriptions = total_credits
     pending_approvals = 0  # L'approbation des nouveaux comptes a été supprimée.
     total_predictions = Prediction.query.count()
     active_predictions = Prediction.query.filter_by(is_valid=True, is_locked=False).count()
@@ -164,9 +173,13 @@ def admin_dashboard():
         template = get_admin_template('dashboard')
         return render_template_string(template,
             admin_user=admin_user,
-            users=User.query.order_by(User.created_at.desc()).all(),
-            credit_balances={b.user_id: b.credits for b in PredictionCreditBalance.query.all()},
+            users=users,
+            credit_balances=credit_balances,
             total_users=total_users,
+            active_users=active_users,
+            inactive_users=inactive_users,
+            total_credits=total_credits,
+            new_users_today=new_users_today,
             active_subscriptions=active_subscriptions,
             pending_approvals=pending_approvals,
             total_predictions=total_predictions,
@@ -205,6 +218,7 @@ ADMIN_USERS_TEMPLATE = """<!doctype html><html lang="fr"><head><meta charset="ut
 {% if not user.is_admin %}<form method="post" action="/admin/user/{{ user.id }}/toggle_active"><input type="hidden" name="return_to" value="/admin/users"><button class="admin-action--toggle">{{ 'Réactiver' if not user.is_active else 'Désactiver' }}</button></form>
 <form method="post" action="/admin/user/{{ user.id }}/add-prediction-credits"><input type="hidden" name="return_to" value="/admin/users"><button class="admin-action--credit" name="credits" value="10">+10 · 750 FCFA</button><button class="admin-action--credit" name="credits" value="20">+20 · 1500 FCFA</button></form>
 <form method="post" action="/admin/user/{{ user.id }}/add-prediction-credits"><input type="hidden" name="return_to" value="/admin/users"><input type="number" name="custom_credits" min="1" max="1000" placeholder="Crédits personnalisés" required><button class="admin-action--custom">Ajouter après accord</button></form>
+<form method="post" action="/admin/user/{{ user.id }}/remove-prediction-credits"><input type="hidden" name="return_to" value="/admin/users"><input type="number" name="credits" min="1" max="1000" placeholder="Crédits à retirer" required><button class="danger" onclick="return confirm('Retirer ces crédits ?')">Retirer</button></form>
 <form method="post" action="/admin/user/{{ user.id }}/reset-free-prediction"><button class="admin-action--trial">Réinitialiser l’essai</button></form>
 <form method="post" action="/admin/user/{{ user.id }}/toggle_admin"><button class="admin-action--role">Promouvoir admin</button></form>{% endif %}</td></tr>{% endfor %}
 </tbody></table></div></main></body></html>"""
@@ -260,6 +274,46 @@ def admin_add_prediction_credits(user_id):
                            'credit_delta': amount, 'balance_before': balance_before,
                            'balance_after': balance_after,
                            'reason': 'custom_offer' if custom_offer else 'package_grant'})
+    return_to = request.form.get('return_to')
+    destination = return_to if return_to in ('/admin/dashboard', '/admin/users') else '/admin/dashboard'
+    return redirect(destination)
+
+
+@admin_bp.route('/user/<int:user_id>/remove-prediction-credits', methods=['POST'])
+@require_admin
+def admin_remove_prediction_credits(user_id):
+    """Retire des crédits sans jamais permettre un solde négatif."""
+    user = User.query.get_or_404(user_id)
+    try:
+        amount = int(request.form.get('credits', '0'))
+    except (TypeError, ValueError):
+        amount = 0
+
+    if user.is_admin or not 1 <= amount <= 1000:
+        return jsonify({'success': False, 'error': 'Choisissez un compte utilisateur et un nombre de crédits valide.'}), 400
+
+    balance = PredictionCreditBalance.query.filter_by(user_id=user.id).first()
+    balance_before = max(0, int(balance.credits or 0)) if balance else 0
+    if balance_before < amount:
+        return jsonify({'success': False, 'error': f'Solde insuffisant : {user.username} possède {balance_before} crédit(s).'}), 409
+
+    balance.credits = balance_before - amount
+    balance_after = balance.credits
+    admin_id = session.get('user_id')
+    db.session.add(PredictionCreditTransaction(user_id=user.id, amount=-amount,
+                                                reason='admin_revoke', admin_id=admin_id))
+    db.session.add(Notification(
+        user_id=user.id, is_global=False, title='Crédits de prédiction retirés',
+        message=f'{amount} prédiction(s) retirée(s) de votre compte. Nouveau solde : {balance_after}.',
+        notification_type='credits', priority='normal', display_duration=7000,
+        is_read=False, created_by=admin_id,
+    ))
+    db.session.commit()
+    log_action('admin_action', f"{amount} prédictions retirées du compte {user.username}",
+               user_id=user.id, admin_id=admin_id, severity='warning',
+               extra_data={'target_user_id': user.id, 'target_username': user.username,
+                           'credit_delta': -amount, 'balance_before': balance_before,
+                           'balance_after': balance_after, 'reason': 'admin_revoke'})
     return_to = request.form.get('return_to')
     destination = return_to if return_to in ('/admin/dashboard', '/admin/users') else '/admin/dashboard'
     return redirect(destination)
