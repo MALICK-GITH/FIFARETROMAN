@@ -503,6 +503,31 @@ def api_register_device():
     return jsonify(success=True, device_id=device.id)
 
 
+@api_bp.route('/api/devices/test', methods=['POST'])
+@_api_login_required
+def api_test_device():
+    """Teste le parcours Android sans prétendre envoyer un push FCM non configuré."""
+    user = _current_user()
+    payload = request.get_json(silent=True) or {}
+    token = str(payload.get('token') or '').strip()
+    query = PushDevice.query.filter_by(user_id=user.id)
+    if token:
+        query = query.filter_by(token=token)
+    devices = query.all()
+    if not devices:
+        return jsonify(success=False, error='Aucun appareil enregistré pour ce compte.'), 404
+    notification = Notification(
+        user_id=user.id, is_global=False, title='Test de notification Android',
+        message='Votre appareil est bien enregistré dans ORACXPRED.',
+        notification_type='device_test', priority='normal', created_by=user.id,
+    )
+    db.session.add(notification)
+    db.session.commit()
+    return jsonify(success=True, notification_id=notification.id,
+                   registered_devices=len(devices),
+                   message='Test enregistré. La notification apparaît dans le centre de notifications.')
+
+
 @api_bp.route('/api/devices/<string:token>', methods=['DELETE'])
 @_api_login_required
 def api_unregister_device(token):

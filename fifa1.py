@@ -872,6 +872,10 @@ def require_login(f):
     def decorated_function(*args, **kwargs):
         user = get_current_user()
         if not user or not user.is_active:
+            # Les clients Android ne doivent jamais recevoir la page HTML de
+            # connexion à la place d'une réponse API exploitable.
+            if request.path.startswith('/api/'):
+                return jsonify(success=False, error='Authentification requise.'), 401
             return redirect(url_for('user_login'))
         return f(*args, **kwargs)
     return decorated_function
