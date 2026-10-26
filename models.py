@@ -670,6 +670,20 @@ class NotificationRead(db.Model):
     read_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
 
 
+class PushDevice(db.Model):
+    """Appareils mobiles enregistrés pour les futures notifications push."""
+    __tablename__ = "push_devices"
+    __table_args__ = (db.UniqueConstraint('token', name='uq_push_device_token'),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
+    token = db.Column(db.String(512), nullable=False)
+    platform = db.Column(db.String(20), nullable=False, default='android')
+    device_name = db.Column(db.String(120), nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
 class PersistentSession(db.Model):
     """Sessions persistantes pour reconnexion automatique après redémarrage serveur"""
     __tablename__ = "persistent_sessions"

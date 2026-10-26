@@ -1,0 +1,524 @@
+"""API JSON stable pour l'application mobile ORACXPRED."""
+from datetime import datetime, timedelta
+import json
+
+from flask import Blueprint, jsonify, request, session, url_for
+from functools import wraps
+from sqlalchemy import or_
+
+from models import (
+    db, User, Prediction, SystemLog, Notification, NotificationRead,
+    PredictionCreditBalance, PredictionCreditTransaction, FreePredictionAccess,
+    CreditPredictionAccess, PredictionConsultation, TrackingCoupon,
+    TrackedPrediction, UserMatchFollow, BackupLog, CollectedMatch, PushDevice,
+)
+from oracxpred_utils import read_profile_photo, delete_profile_photo
+from prediction_manager import log_action
+
+api_bp = Blueprint('mobile_api', __name__)
+
+
+def _current_user():
+    user_id = session.get('user_id')
+    return User.query.get(user_id) if user_id else None
+
+
+def _api_login_required(view):
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        user = _current_user()
+        if not user or not user.is_active:
+            return jsonify(success=False, error='Authentification requise.'), 401
+        return view(*args, **kwargs)
+    return wrapped
+
+
+def _api_admin_required(view):
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        user = _current_user()
+        if not user or not user.is_active:
+            return jsonify(success=False, error='Authentification requise.'), 401
+        if not user.is_admin:
+            return jsonify(success=False, error='Accès administrateur requis.'), 403
+        return view(*args, **kwargs)
+    return wrapped
+
+
+def _iso(value):
+    return value.isoformat() if value else None
+
+
+def _balance(user_id):
+    row = PredictionCreditBalance.query.filter_by(user_id=user_id).first()
+    return max(0, int(row.credits or 0)) if row else 0
+
+
+def _user_payload(user, include_email=True):
+    data = {
+        'id': user.id, 'username': user.username, 'is_admin': bool(user.is_admin),
+        'is_active': bool(user.is_active), 'created_at': _iso(user.created_at),
+        'last_login_at': _iso(user.last_login_at), 'credits': _balance(user.id),
+        'has_profile_photo': bool(user.profile_photo_data or user.profile_photo),
+        'avatar_url': url_for('user.profile_avatar', user_id=user.id, _external=False)
+                      if user.profile_photo_data or user.profile_photo else None,
+    }
+    if include_email:
+        data['email'] = user.email
+    return data
+
+
+def _notification_payload(notification, user, read_global_ids=None):
+    is_read = notification.is_read
+    if notification.is_global:
+        is_read = notification.id in (read_global_ids or set())
+    return {
+        'id': notification.id, 'title': notification.title, 'message': notification.message,
+        'type': notification.notification_type, 'priority': notification.priority,
+        'is_global': bool(notification.is_global), 'is_read': bool(is_read),
+        'created_at': _iso(notification.created_at), 'expires_at': _iso(notification.expires_at),
+        'display_duration': notification.display_duration,
+    }
+
+
+def _pagination(query, default_limit=50, max_limit=100):
+    try:
+        page = max(1, int(request.args.get('page', 1)))
+        limit = max(1, min(max_limit, int(request.args.get('limit', default_limit))))
+    except (TypeError, ValueError):
+        return None, None, None, jsonify(success=False, error='Pagination invalide.'), 400
+    total = query.count()
+    rows = query.offset((page - 1) * limit).limit(limit).all()
+    return rows, {'page': page, 'limit': limit, 'total': total,
+                  'pages': max(1, (total + limit - 1) // limit)}, None, None, None
+
+
+@api_bp.route('/api/account/summary')
+@_api_login_required
+def account_summary():
+    user = _current_user()
+    today = datetime.utcnow().date()
+    trial = FreePredictionAccess.query.filter_by(user_id=user.id).first()
+    viewed = PredictionConsultation.query.filter_by(user_id=user.id, consulted_on=today).count()
+    return jsonify(success=True, account=_user_payload(user), credits={
+        'available': _balance(user.id), 'trial_available': not bool(trial),
+        'trial_match_id': trial.match_id if trial else None,
+        'consulted_today': viewed,
+    })
+
+
+@api_bp.route('/api/account/credits')
+@_api_login_required
+def account_credits():
+    user = _current_user()
+    query = PredictionCreditTransaction.query.filter_by(user_id=user.id).order_by(
+        PredictionCreditTransaction.created_at.desc())
+    rows, pagination, _, error, status = _pagination(query, default_limit=30)
+    if error:
+        return error, status
+    return jsonify(success=True, available=_balance(user.id), transactions=[{
+        'id': row.id, 'amount': row.amount, 'reason': row.reason, 'match_id': row.match_id,
+        'created_at': _iso(row.created_at),
+    } for row in rows], pagination=pagination)
+
+
+@api_bp.route('/api/profile', methods=['GET', 'PATCH'])
+@_api_login_required
+def api_profile():
+    user = _current_user()
+    if request.method == 'GET':
+        return jsonify(success=True, profile=_user_payload(user))
+    payload = request.get_json(silent=True) or {}
+    username = str(payload.get('username', user.username)).strip()
+    email = str(payload.get('email', user.email or '')).strip().lower()
+    if not username:
+        return jsonify(success=False, error="Le nom d'utilisateur est obligatoire."), 400
+    if User.query.filter(User.username == username, User.id != user.id).first():
+        return jsonify(success=False, error="Ce nom d'utilisateur est déjà utilisé."), 409
+    if email and User.query.filter(User.email == email, User.id != user.id).first():
+        return jsonify(success=False, error='Cette adresse e-mail est déjà utilisée.'), 409
+    new_password = str(payload.get('new_password') or '')
+    if new_password:
+        if not user.check_password(str(payload.get('current_password') or '')):
+            return jsonify(success=False, error='Mot de passe actuel incorrect.'), 403
+        if len(new_password) < 8:
+            return jsonify(success=False, error='Le nouveau mot de passe doit contenir au moins 8 caractères.'), 400
+        user.set_password(new_password)
+    user.username, user.email = username, email or None
+    session['username'] = username
+    db.session.commit()
+    return jsonify(success=True, profile=_user_payload(user))
+
+
+@api_bp.route('/api/profile/photo', methods=['POST', 'DELETE'])
+@_api_login_required
+def api_profile_photo():
+    user = _current_user()
+    if request.method == 'DELETE':
+        old_path = user.profile_photo
+        user.profile_photo_data = user.profile_photo_mimetype = user.profile_photo = None
+        db.session.commit()
+        if old_path:
+            delete_profile_photo(old_path)
+        return jsonify(success=True, has_profile_photo=False)
+    photo = request.files.get('photo') or request.files.get('profile_photo')
+    if not photo or not photo.filename:
+        return jsonify(success=False, error='Fichier photo requis.'), 400
+    payload = read_profile_photo(photo)
+    if not payload:
+        return jsonify(success=False, error='Photo invalide. PNG, JPG, GIF ou WebP, 5 Mo maximum.'), 400
+    old_path = user.profile_photo
+    user.profile_photo_data, user.profile_photo_mimetype = payload
+    user.profile_photo = None
+    db.session.commit()
+    if old_path:
+        delete_profile_photo(old_path)
+    return jsonify(success=True, avatar_url=url_for('user.profile_avatar', user_id=user.id, _external=False))
+
+
+@api_bp.route('/api/admin/overview')
+@_api_admin_required
+def admin_overview():
+    users = User.query.all()
+    today = datetime.utcnow().date()
+    return jsonify(success=True, overview={
+        'users_total': len(users), 'users_active': sum(bool(u.is_active) for u in users),
+        'credits_in_circulation': sum(_balance(u.id) for u in users),
+        'new_users_today': sum(bool(u.created_at and u.created_at.date() == today) for u in users),
+        'notifications_unread': Notification.query.filter_by(is_read=False).count(),
+        'predictions_active': Prediction.query.filter_by(is_valid=True, is_locked=False).count(),
+    })
+
+
+@api_bp.route('/api/admin/users')
+@_api_admin_required
+def admin_users_api():
+    query = User.query.order_by(User.created_at.desc())
+    rows, pagination, _, error, status = _pagination(query)
+    if error:
+        return error, status
+    return jsonify(success=True, users=[_user_payload(user) for user in rows], pagination=pagination)
+
+
+@api_bp.route('/api/admin/users/<int:user_id>')
+@_api_admin_required
+def admin_user_api(user_id):
+    user = User.query.get_or_404(user_id)
+    data = _user_payload(user)
+    data['trial'] = {'used': bool(FreePredictionAccess.query.filter_by(user_id=user.id).first())}
+    data['credits_used'] = CreditPredictionAccess.query.filter_by(user_id=user.id).count()
+    return jsonify(success=True, user=data)
+
+
+@api_bp.route('/api/admin/users/<int:user_id>/credits', methods=['POST'])
+@_api_admin_required
+def admin_user_credits_api(user_id):
+    user, admin = User.query.get_or_404(user_id), _current_user()
+    if user.is_admin:
+        return jsonify(success=False, error='Les crédits d’un administrateur ne sont pas modifiables.'), 403
+    payload = request.get_json(silent=True) or {}
+    try:
+        delta = int(payload.get('delta', payload.get('credits', 0)))
+    except (TypeError, ValueError):
+        delta = 0
+    if not delta or abs(delta) > 1000:
+        return jsonify(success=False, error='Le montant doit être compris entre 1 et 1000 crédits.'), 400
+    balance = PredictionCreditBalance.query.filter_by(user_id=user.id).first()
+    before = _balance(user.id)
+    if delta < 0:
+        if not balance or before < abs(delta):
+            return jsonify(success=False, error='Solde insuffisant.'), 409
+        changed = (PredictionCreditBalance.query.filter_by(user_id=user.id)
+                   .filter(PredictionCreditBalance.credits >= abs(delta))
+                   .update({PredictionCreditBalance.credits: PredictionCreditBalance.credits + delta}, synchronize_session=False))
+        if changed != 1:
+            db.session.rollback()
+            return jsonify(success=False, error='Le solde a changé, réessayez.'), 409
+        reason = 'admin_revoke'
+    else:
+        if not balance:
+            balance = PredictionCreditBalance(user_id=user.id, credits=0)
+            db.session.add(balance)
+        balance.credits = before + delta
+        reason = 'admin_grant'
+    db.session.add(PredictionCreditTransaction(user_id=user.id, amount=delta, reason=reason, admin_id=admin.id))
+    db.session.add(Notification(user_id=user.id, is_global=False,
+        title='Crédits mis à jour', message=f'Votre solde a été modifié de {delta:+d} crédit(s).',
+        notification_type='credits', priority='normal', created_by=admin.id))
+    db.session.commit()
+    log_action('admin_action', f'Crédits modifiés pour {user.username}: {delta:+d}',
+               user_id=user.id, admin_id=admin.id, severity='warning' if delta < 0 else 'info')
+    return jsonify(success=True, user_id=user.id, credits=_balance(user.id), delta=delta)
+
+
+@api_bp.route('/api/admin/users/<int:user_id>/toggle-active', methods=['POST'])
+@_api_admin_required
+def admin_toggle_active_api(user_id):
+    user = User.query.get_or_404(user_id)
+    if user.is_admin:
+        return jsonify(success=False, error='Un compte administrateur ne peut pas être désactivé.'), 403
+    user.is_active = not user.is_active
+    db.session.commit()
+    return jsonify(success=True, is_active=bool(user.is_active))
+
+
+@api_bp.route('/api/admin/users/<int:user_id>/toggle-admin', methods=['POST'])
+@_api_admin_required
+def admin_toggle_admin_api(user_id):
+    user, admin = User.query.get_or_404(user_id), _current_user()
+    if user.id == admin.id:
+        return jsonify(success=False, error='Vous ne pouvez pas modifier votre propre rôle.'), 403
+    user.is_admin = not user.is_admin
+    db.session.commit()
+    return jsonify(success=True, is_admin=bool(user.is_admin))
+
+
+@api_bp.route('/api/admin/users/<int:user_id>/reset-trial', methods=['POST'])
+@_api_admin_required
+def admin_reset_trial_api(user_id):
+    user = User.query.get_or_404(user_id)
+    if user.is_admin:
+        return jsonify(success=False, error='Action indisponible pour un administrateur.'), 403
+    FreePredictionAccess.query.filter_by(user_id=user.id).delete()
+    db.session.commit()
+    return jsonify(success=True, trial_available=True)
+
+
+@api_bp.route('/api/admin/users/<int:user_id>', methods=['DELETE'])
+@_api_admin_required
+def admin_delete_user_api(user_id):
+    user, admin = User.query.get_or_404(user_id), _current_user()
+    if user.is_admin or user.id == admin.id:
+        return jsonify(success=False, error='Ce compte ne peut pas être supprimé.'), 403
+    username = user.username
+    db.session.delete(user)
+    db.session.commit()
+    log_action('admin_action', f'Compte supprimé: {username}', user_id=user_id, admin_id=admin.id, severity='warning')
+    return jsonify(success=True)
+
+
+@api_bp.route('/api/admin/activity')
+@_api_admin_required
+def admin_activity_api():
+    query = SystemLog.query.order_by(SystemLog.created_at.desc())
+    rows, pagination, _, error, status = _pagination(query)
+    if error:
+        return error, status
+    return jsonify(success=True, activity=[{
+        'id': row.id, 'action': row.action_type, 'message': row.message, 'severity': row.severity,
+        'user_id': row.user_id, 'admin_id': row.admin_id, 'created_at': _iso(row.created_at),
+    } for row in rows], pagination=pagination)
+
+
+@api_bp.route('/api/admin/notifications')
+@_api_admin_required
+def admin_notifications_api():
+    query = Notification.query.order_by(Notification.created_at.desc())
+    rows, pagination, _, error, status = _pagination(query)
+    if error:
+        return error, status
+    return jsonify(success=True, notifications=[_notification_payload(row, _current_user()) for row in rows], pagination=pagination)
+
+
+def _prediction_from_payload(prediction, payload):
+    required = ('match_id', 'team1', 'team2', 'league', 'consensus_type', 'consensus_result')
+    for key in required:
+        if key in payload:
+            setattr(prediction, key, int(payload[key]) if key == 'match_id' else str(payload[key])[:200])
+    missing = [key for key in required if not getattr(prediction, key, None)]
+    if missing:
+        return f'Champs requis: {", ".join(missing)}.'
+    for key in ('consensus_probability', 'confidence', 'recommended_odd'):
+        if key in payload and payload[key] is not None:
+            try:
+                setattr(prediction, key, float(payload[key]))
+            except (TypeError, ValueError):
+                return f'Valeur invalide pour {key}.'
+    if 'recommended_action' in payload:
+        prediction.recommended_action = str(payload['recommended_action'])[:100]
+    if not prediction.recommended_action:
+        prediction.recommended_action = 'MISE'
+    for key in ('is_valid', 'is_locked'):
+        if key in payload:
+            setattr(prediction, key, bool(payload[key]))
+    if 'extra_data' in payload:
+        prediction.extra_data = json.dumps(payload['extra_data'], ensure_ascii=False) if isinstance(payload['extra_data'], (dict, list)) else str(payload['extra_data'])
+    return None
+
+
+@api_bp.route('/api/admin/predictions', methods=['GET', 'POST'])
+@_api_admin_required
+def admin_predictions_api():
+    if request.method == 'POST':
+        prediction = Prediction(consensus_probability=0, confidence=0, recommended_action='MISE')
+        error = _prediction_from_payload(prediction, request.get_json(silent=True) or {})
+        if error:
+            return jsonify(success=False, error=error), 400
+        db.session.add(prediction)
+        db.session.commit()
+        return jsonify(success=True, prediction=prediction.to_dict()), 201
+    query = Prediction.query.order_by(Prediction.created_at.desc())
+    rows, pagination, _, error, status = _pagination(query)
+    if error:
+        return error, status
+    return jsonify(success=True, predictions=[row.to_dict() for row in rows], pagination=pagination)
+
+
+@api_bp.route('/api/admin/predictions/<int:prediction_id>', methods=['PATCH', 'DELETE'])
+@_api_admin_required
+def admin_prediction_api(prediction_id):
+    prediction = Prediction.query.get_or_404(prediction_id)
+    if request.method == 'DELETE':
+        db.session.delete(prediction)
+        db.session.commit()
+        return jsonify(success=True)
+    error = _prediction_from_payload(prediction, request.get_json(silent=True) or {})
+    if error:
+        return jsonify(success=False, error=error), 400
+    db.session.commit()
+    return jsonify(success=True, prediction=prediction.to_dict())
+
+
+@api_bp.route('/api/admin/backups')
+@_api_admin_required
+def admin_backups_api():
+    rows, pagination, _, error, status = _pagination(BackupLog.query.order_by(BackupLog.created_at.desc()))
+    if error:
+        return error, status
+    return jsonify(success=True, backups=[{
+        'id': row.id, 'type': row.backup_type, 'status': row.status, 'file_size': row.file_size,
+        'created_at': _iso(row.created_at),
+    } for row in rows], pagination=pagination)
+
+
+@api_bp.route('/api/admin/collected-matches')
+@_api_admin_required
+def admin_collected_matches_api():
+    rows, pagination, _, error, status = _pagination(CollectedMatch.query.order_by(CollectedMatch.created_at.desc()))
+    if error:
+        return error, status
+    return jsonify(success=True, matches=[row.to_dict() for row in rows], pagination=pagination)
+
+
+@api_bp.route('/api/admin/collected-matches/<int:match_id>', methods=['DELETE'])
+@_api_admin_required
+def admin_collected_match_api(match_id):
+    row = CollectedMatch.query.get_or_404(match_id)
+    db.session.delete(row)
+    db.session.commit()
+    return jsonify(success=True)
+
+
+@api_bp.route('/api/matches/<int:match_id>')
+@_api_login_required
+def api_match(match_id):
+    from fifa1 import fetch_live_matches
+    matches, stale, updated_at, source = fetch_live_matches(with_metadata=True)
+    match = next((item for item in matches if str(item.get('I')) == str(match_id)), None)
+    if not match:
+        return jsonify(success=False, error='Match introuvable.'), 404
+    return jsonify(success=True, match=match, feed={'source': source, 'stale': bool(stale), 'updated_at': _iso(updated_at)})
+
+
+@api_bp.route('/api/matches/<int:match_id>/analysis')
+@_api_login_required
+def api_match_analysis(match_id):
+    from fifa1 import prediction_access_for
+    user = _current_user()
+    access = prediction_access_for(user, str(match_id))
+    if access not in ('unlimited', 'same_trial', 'same_credit'):
+        return jsonify(success=False, error='Confirmation de consultation requise avant d’afficher l’analyse.', access=access), 402
+    prediction = Prediction.query.filter_by(match_id=match_id, is_valid=True).order_by(Prediction.created_at.desc()).first()
+    if not prediction:
+        return jsonify(success=False, error='Analyse indisponible pour ce match.'), 404
+    return jsonify(success=True, access=access, analysis=prediction.to_dict())
+
+
+@api_bp.route('/api/matches/<int:match_id>/analytics')
+@_api_login_required
+def api_match_analytics(match_id):
+    picks = TrackedPrediction.query.filter_by(match_id=str(match_id)).order_by(TrackedPrediction.created_at.desc()).limit(50).all()
+    return jsonify(success=True, match_id=match_id, analytics={
+        'tracked_predictions': len(picks),
+        'won': sum(p.status == 'won' for p in picks), 'lost': sum(p.status == 'lost' for p in picks),
+        'pending': sum(p.status == 'pending' for p in picks),
+        'average_probability': round(sum(p.probability or 0 for p in picks) / len(picks), 3) if picks else None,
+    })
+
+
+@api_bp.route('/api/coupons/<string:code>')
+@_api_login_required
+def api_coupon(code):
+    coupon = TrackingCoupon.query.filter_by(code=code).first_or_404()
+    user = _current_user()
+    if coupon.user_id and coupon.user_id != user.id and not user.is_admin:
+        return jsonify(success=False, error='Accès refusé.'), 403
+    return jsonify(success=True, coupon={
+        'id': coupon.id, 'code': coupon.code, 'market': coupon.market, 'status': coupon.status,
+        'match_count': coupon.match_count, 'total_odds': coupon.total_odds,
+        'created_at': _iso(coupon.created_at),
+        'picks': [{'match_id': p.match_id, 'home': p.home, 'away': p.away, 'market': p.market,
+                   'selection': p.selection, 'odds': p.book_odds, 'status': p.status}
+                  for p in coupon.picks.order_by(TrackedPrediction.id.asc()).all()],
+    })
+
+
+@api_bp.route('/api/notifications/events')
+@_api_login_required
+def api_notification_events():
+    user = _current_user()
+    since = request.args.get('since')
+    query = Notification.query.filter(or_(Notification.user_id == user.id, Notification.is_global == True)).filter(
+        or_(Notification.expires_at.is_(None), Notification.expires_at > datetime.utcnow()))
+    if since:
+        try:
+            query = query.filter(Notification.created_at > datetime.fromisoformat(since.replace('Z', '+00:00')).replace(tzinfo=None))
+        except ValueError:
+            return jsonify(success=False, error='Paramètre since invalide.'), 400
+    rows = query.order_by(Notification.created_at.asc()).limit(100).all()
+    global_ids = [row.id for row in rows if row.is_global]
+    read_global_ids = {row[0] for row in db.session.query(NotificationRead.notification_id).filter(
+        NotificationRead.user_id == user.id, NotificationRead.notification_id.in_(global_ids or [-1])).all()}
+    return jsonify(success=True, events=[_notification_payload(row, user, read_global_ids) for row in rows],
+                   server_time=datetime.utcnow().isoformat() + 'Z')
+
+
+@api_bp.route('/api/devices/register', methods=['POST'])
+@_api_login_required
+def api_register_device():
+    payload = request.get_json(silent=True) or {}
+    token = str(payload.get('token') or '').strip()
+    if not token or len(token) > 512:
+        return jsonify(success=False, error='Token appareil invalide.'), 400
+    user = _current_user()
+    device = PushDevice.query.filter_by(token=token).first()
+    if not device:
+        device = PushDevice(token=token, user_id=user.id)
+        db.session.add(device)
+    else:
+        device.user_id = user.id
+    device.platform = str(payload.get('platform') or 'android')[:20]
+    device.device_name = str(payload.get('device_name') or '')[:120] or None
+    db.session.commit()
+    return jsonify(success=True, device_id=device.id)
+
+
+@api_bp.route('/api/devices/<string:token>', methods=['DELETE'])
+@_api_login_required
+def api_unregister_device(token):
+    device = PushDevice.query.filter_by(token=token, user_id=_current_user().id).first()
+    if device:
+        db.session.delete(device)
+        db.session.commit()
+    return jsonify(success=True)
+
+
+@api_bp.route('/api/app/config')
+def api_app_config():
+    return jsonify(success=True, config={
+        'name': 'ORACXPRED', 'version': '1', 'theme_color': '#5b64d8',
+        'supported_platforms': ['android'], 'features': {
+            'notifications': True, 'match_following': True, 'coupon_history': True,
+            'profile_photo': True, 'admin': True,
+        },
+    })

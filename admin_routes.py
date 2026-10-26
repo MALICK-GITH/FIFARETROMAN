@@ -294,11 +294,22 @@ def admin_remove_prediction_credits(user_id):
 
     balance = PredictionCreditBalance.query.filter_by(user_id=user.id).first()
     balance_before = max(0, int(balance.credits or 0)) if balance else 0
-    if balance_before < amount:
+    if not balance or balance_before < amount:
         return jsonify({'success': False, 'error': f'Solde insuffisant : {user.username} possède {balance_before} crédit(s).'}), 409
 
-    balance.credits = balance_before - amount
-    balance_after = balance.credits
+    # Le filtre du solde est évalué dans la base : deux retraits concurrents
+    # ne peuvent donc jamais faire passer le compte en négatif.
+    changed = (PredictionCreditBalance.query.filter_by(user_id=user.id)
+               .filter(PredictionCreditBalance.credits >= amount)
+               .update({PredictionCreditBalance.credits:
+                        PredictionCreditBalance.credits - amount}, synchronize_session=False))
+    if changed != 1:
+        db.session.rollback()
+        return jsonify({'success': False, 'error': 'Le solde a changé. Actualisez la page avant de réessayer.'}), 409
+    db.session.flush()
+    balance_after = PredictionCreditBalance.query.with_entities(
+        PredictionCreditBalance.credits).filter_by(user_id=user.id).scalar()
+    balance_before = int(balance_after) + amount
     admin_id = session.get('user_id')
     db.session.add(PredictionCreditTransaction(user_id=user.id, amount=-amount,
                                                 reason='admin_revoke', admin_id=admin_id))
@@ -343,7 +354,8 @@ def admin_activity():
     transactions = credits_query.order_by(PredictionCreditTransaction.created_at.desc()).limit(200).all()
     events = []
     for item in logs:
-        actor, target = User.query.get(item.admin_id), User.query.get(item.user_id) if item.user_id else None
+        actor = User.query.get(item.admin_id) if item.admin_id else None
+        target = User.query.get(item.user_id) if item.user_id else None
         events.append({'at': item.created_at, 'kind': 'Action admin', 'actor': actor.username if actor else 'Admin supprimé',
                        'target': f"{target.username} · #{target.id}" if target else '—',
                        'message': item.message, 'severity': item.severity or 'info',
@@ -381,8 +393,8 @@ def admin_toggle_user_active(user_id):
     admin_id = session.get('user_id')
     user = User.query.get_or_404(user_id)
     
-    if user.is_admin and user.id != admin_id:
-        return jsonify({'error': 'Impossible de désactiver un autre admin'}), 403
+    if user.is_admin:
+        return jsonify({'error': 'Un compte administrateur ne peut pas être désactivé depuis cette action.'}), 403
     
     user.is_active = not user.is_active
     db.session.commit()

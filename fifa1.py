@@ -808,9 +808,15 @@ try:
     from admin_routes import admin_bp
     from user_routes import user_bp
     from assistant_routes import assistant_bp
+    from api_routes import api_bp
     app.register_blueprint(admin_bp)
     app.register_blueprint(user_bp)
     app.register_blueprint(assistant_bp)
+    app.register_blueprint(api_bp)
+    # api_routes ajoute la table des appareils Android après l'initialisation
+    # historique des modèles : cette seconde passe crée uniquement les tables absentes.
+    with app.app_context():
+        db.create_all()
     # Limites ciblées : elles protègent l'authentification et les écritures
     # administrateur sans bloquer les pages publiques ni leurs rafraîchissements.
     for endpoint, rate in (("user.user_login", "5 per minute"),
@@ -2115,7 +2121,7 @@ def admin_delete_user(user_id):
         return redirect(url_for('user_login'))
 
     user = User.query.get_or_404(user_id)
-    admin_user = User.query.get(session.get('admin_id'))
+    admin_user = User.query.get(session.get('user_id'))
     if user.is_admin:
         return redirect(url_for('admin_dashboard'))
 
@@ -2133,7 +2139,9 @@ def admin_toggle_admin(user_id):
         return redirect(url_for('user_login'))
 
     user = User.query.get_or_404(user_id)
-    admin_user = User.query.get(session.get('admin_id'))
+    admin_user = User.query.get(session.get('user_id'))
+    if user.id == admin_user.id:
+        return redirect(url_for('admin.admin_users'))
     old_status = user.is_admin
     user.is_admin = not user.is_admin
     db.session.commit()
@@ -2149,7 +2157,7 @@ def admin_approve_user(user_id):
         return redirect(url_for('user_login'))
     
     user = User.query.get_or_404(user_id)
-    admin_user = User.query.get(session.get('admin_id'))
+    admin_user = User.query.get(session.get('user_id'))
     user.is_approved = True
     db.session.commit()
     log_action('admin_action', f"Utilisateur approuvé: {user.username}", 
