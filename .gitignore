@@ -19,3 +19,5 @@ venv/
 production_config.json
 *config.json
 *_secrets.json
+firebase-service-account.json
+serviceAccountKey*.json

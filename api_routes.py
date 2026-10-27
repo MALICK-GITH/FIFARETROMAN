@@ -242,10 +242,15 @@ def admin_user_credits_api(user_id):
         balance.credits = before + delta
         reason = 'admin_grant'
     db.session.add(PredictionCreditTransaction(user_id=user.id, amount=delta, reason=reason, admin_id=admin.id))
+    credit_title = 'Crédits mis à jour'
+    credit_message = f'Votre solde a été modifié de {delta:+d} crédit(s).'
     db.session.add(Notification(user_id=user.id, is_global=False,
-        title='Crédits mis à jour', message=f'Votre solde a été modifié de {delta:+d} crédit(s).',
+        title=credit_title, message=credit_message,
         notification_type='credits', priority='normal', created_by=admin.id))
     db.session.commit()
+    from push_notifications import send_push_to_user
+    send_push_to_user(user.id, credit_title, credit_message,
+                      route='subscription', channel='credits')
     log_action('admin_action', f'Crédits modifiés pour {user.username}: {delta:+d}',
                user_id=user.id, admin_id=admin.id, severity='warning' if delta < 0 else 'info')
     return jsonify(success=True, user_id=user.id, credits=_balance(user.id), delta=delta)
@@ -483,6 +488,51 @@ def api_notification_events():
                    server_time=datetime.utcnow().isoformat() + 'Z')
 
 
+@api_bp.route('/api/notifications/<int:notification_id>/read', methods=['POST'])
+@_api_login_required
+def api_notification_read(notification_id):
+    """Marque une notification comme lue depuis le client mobile."""
+    user = _current_user()
+    notification = Notification.query.get_or_404(notification_id)
+    if notification.user_id != user.id and not notification.is_global:
+        return jsonify(success=False, error='Accès refusé.'), 403
+    now = datetime.utcnow()
+    if notification.is_global:
+        existing = NotificationRead.query.filter_by(
+            notification_id=notification.id, user_id=user.id).first()
+        if not existing:
+            db.session.add(NotificationRead(
+                notification_id=notification.id, user_id=user.id, read_at=now))
+    else:
+        notification.is_read = True
+        notification.read_at = now
+    db.session.commit()
+    return jsonify(success=True, notification_id=notification.id)
+
+
+@api_bp.route('/api/notifications/read-all', methods=['POST'])
+@_api_login_required
+def api_notifications_read_all():
+    """Marque toutes les notifications visibles du compte comme lues."""
+    user = _current_user()
+    now = datetime.utcnow()
+    unread_global_query = Notification.query.filter(
+        Notification.is_global == True,
+        or_(Notification.expires_at.is_(None), Notification.expires_at > now),
+        ~db.session.query(NotificationRead.id).filter(
+            NotificationRead.notification_id == Notification.id,
+            NotificationRead.user_id == user.id).exists())
+    for item in unread_global_query.all():
+        db.session.add(NotificationRead(
+            notification_id=item.id, user_id=user.id, read_at=now))
+    Notification.query.filter(
+        Notification.user_id == user.id, Notification.is_read == False,
+        or_(Notification.expires_at.is_(None), Notification.expires_at > now)).update(
+            {'is_read': True, 'read_at': now}, synchronize_session=False)
+    db.session.commit()
+    return jsonify(success=True)
+
+
 @api_bp.route('/api/devices/register', methods=['POST'])
 @_api_login_required
 def api_register_device():
@@ -506,7 +556,9 @@ def api_register_device():
 @api_bp.route('/api/devices/test', methods=['POST'])
 @_api_login_required
 def api_test_device():
-    """Teste le parcours Android sans prétendre envoyer un push FCM non configuré."""
+    """Enregistre un test dans le centre de notifications et envoie un vrai push FCM."""
+    from push_notifications import send_push
+
     user = _current_user()
     payload = request.get_json(silent=True) or {}
     token = str(payload.get('token') or '').strip()
@@ -516,16 +568,35 @@ def api_test_device():
     devices = query.all()
     if not devices:
         return jsonify(success=False, error='Aucun appareil enregistré pour ce compte.'), 404
+
+    title = 'Test de notification Android'
+    message = 'Votre appareil est bien enregistré dans ORACXPRED.'
     notification = Notification(
-        user_id=user.id, is_global=False, title='Test de notification Android',
-        message='Votre appareil est bien enregistré dans ORACXPRED.',
+        user_id=user.id, is_global=False, title=title, message=message,
         notification_type='device_test', priority='normal', created_by=user.id,
     )
     db.session.add(notification)
     db.session.commit()
+
+    # Les anciens jetons UUID (repli sans FCM) ne peuvent pas recevoir de push.
+    push_tokens = [device.token for device in devices if len(device.token) > 80]
+    push = send_push(
+        push_tokens, title=title, body=message,
+        route='notifications', channel='general',
+        message_id=f'device-test-{notification.id}')
+    if not push['configured']:
+        response_message = ('Test enregistré, mais le push FCM n’est pas configuré sur le serveur : '
+                            + (push.get('reason') or 'compte de service manquant.'))
+    elif push['sent']:
+        response_message = f'Push envoyé à {push["sent"]} appareil(s).'
+    elif not push_tokens:
+        response_message = 'Test enregistré. Aucun jeton FCM actif : rouvrez l’app pour l’enregistrer.'
+    else:
+        response_message = 'Test enregistré, mais l’envoi push a échoué. Vérifiez le jeton FCM.'
     return jsonify(success=True, notification_id=notification.id,
                    registered_devices=len(devices),
-                   message='Test enregistré. La notification apparaît dans le centre de notifications.')
+                   push=push, push_configured=push['configured'],
+                   message=response_message)
 
 
 @api_bp.route('/api/devices/<string:token>', methods=['DELETE'])

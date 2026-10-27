@@ -16,3 +16,5 @@ services:
         value: https://router.bynara.id/v1
       - key: BYNARA_MODEL
         value: laguna-s-2.1
+      - key: FIREBASE_SERVICE_ACCOUNT_JSON
+        sync: false

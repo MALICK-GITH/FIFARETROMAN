@@ -1,0 +1,206 @@
+"""Envoi des notifications push Android via Firebase Cloud Messaging (HTTP v1).
+
+Le compte de service est lu depuis FIREBASE_SERVICE_ACCOUNT_JSON (contenu JSON
+ou chemin d'un fichier), sinon depuis firebase-service-account.json placé à
+côté de ce module. Ce fichier est ignoré par Git et ne doit jamais être exposé.
+"""
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import os
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import requests
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding
+
+log = logging.getLogger(__name__)
+
+_ENV_VAR = "FIREBASE_SERVICE_ACCOUNT_JSON"
+_FILE_NAME = "firebase-service-account.json"
+_SCOPE = "https://www.googleapis.com/auth/firebase.messaging"
+_TOKEN_URI = "https://oauth2.googleapis.com/token"
+_FCM_URL = "https://fcm.googleapis.com/v1/projects/{project_id}/messages:send"
+_MAX_WORKERS = 8
+
+_state = {"loaded": False, "account": None, "key": None, "error": None}
+_token_lock = threading.Lock()
+_token_cache = {"value": None, "expires_at": 0.0}
+
+
+def _read_service_account():
+    raw = (os.environ.get(_ENV_VAR) or "").strip()
+    if raw:
+        if raw.startswith("{"):
+            return json.loads(raw)
+        path = Path(raw).expanduser()
+        return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+    path = Path(__file__).with_name(_FILE_NAME)
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+
+
+def _account():
+    if _state["loaded"]:
+        return _state["account"], _state["key"]
+    _state["loaded"] = True
+    try:
+        account = _read_service_account()
+        if not account:
+            _state["error"] = f"{_ENV_VAR} n'est pas configuré."
+            return None, None
+        missing = [key for key in ("project_id", "client_email", "private_key")
+                   if not account.get(key)]
+        if missing:
+            raise ValueError(f"champs manquants : {', '.join(missing)}")
+        key = serialization.load_pem_private_key(
+            account["private_key"].encode("utf-8"), password=None)
+        _state["account"] = account
+        _state["key"] = key
+        _state["error"] = None
+    except Exception as exc:
+        _state["error"] = f"Compte de service Firebase invalide ({exc.__class__.__name__})."
+        log.warning("Push FCM désactivé : %s", _state["error"])
+    return _state["account"], _state["key"]
+
+
+def status():
+    account, _ = _account()
+    return {"configured": account is not None,
+            "reason": None if account else _state["error"]}
+
+
+def _b64(value):
+    return base64.urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
+
+
+def _access_token(account, key):
+    with _token_lock:
+        if _token_cache["value"] and _token_cache["expires_at"] > time.time():
+            return _token_cache["value"]
+        now = int(time.time())
+        header = {"alg": "RS256", "typ": "JWT"}
+        claims = {
+            "iss": account["client_email"],
+            "scope": _SCOPE,
+            "aud": account.get("token_uri") or _TOKEN_URI,
+            "iat": now,
+            "exp": now + 3600,
+        }
+        unsigned = (f"{_b64(json.dumps(header, separators=(',', ':')).encode())}."
+                    f"{_b64(json.dumps(claims, separators=(',', ':')).encode())}")
+        signature = key.sign(unsigned.encode("ascii"), padding.PKCS1v15(), hashes.SHA256())
+        assertion = f"{unsigned}.{_b64(signature)}"
+        response = requests.post(claims["aud"], data={
+            "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+            "assertion": assertion,
+        }, timeout=20)
+        if response.status_code != 200:
+            raise RuntimeError(f"OAuth HTTP {response.status_code}")
+        data = response.json()
+        token = data.get("access_token")
+        if not token:
+            raise RuntimeError("OAuth sans access_token")
+        _token_cache["value"] = token
+        _token_cache["expires_at"] = time.time() + max(60, int(data.get("expires_in", 3600)) - 60)
+        return token
+
+
+def _active_tokens(user_id=None):
+    from models import PushDevice
+
+    query = PushDevice.query
+    if user_id is not None:
+        query = query.filter_by(user_id=user_id)
+    # Les anciens jetons UUID (repli sans FCM) ne peuvent pas recevoir de push.
+    return [device.token for device in query.all() if len(device.token or "") > 80]
+
+
+def send_push_to_user(user_id, title, body, **kwargs):
+    return send_push(_active_tokens(user_id), title, body, **kwargs)
+
+
+def send_push_to_all(title, body, **kwargs):
+    return send_push(_active_tokens(), title, body, **kwargs)
+
+
+def _send_one(access_token, project_id, token, payload):
+    response = requests.post(
+        _FCM_URL.format(project_id=project_id),
+        headers={"Authorization": f"Bearer {access_token}"},
+        json={"message": {
+            "token": token,
+            "data": payload,
+            "android": {"priority": "high", "ttl": "3600s"},
+        }},
+        timeout=20)
+    if response.status_code == 200:
+        return True, None
+    try:
+        error = response.json().get("error") or {}
+    except ValueError:
+        error = {}
+    return False, str(error.get("status") or f"HTTP {response.status_code}")
+
+
+def send_push(tokens, title, body, route="notifications", channel="general", message_id="", data=None):
+    """Envoie un message data-only afin que l'app contrôle l'affichage et le clic."""
+    account, key = _account()
+    unique_tokens = []
+    seen = set()
+    for token in tokens or []:
+        value = str(token or "").strip()
+        if value and value not in seen:
+            seen.add(value)
+            unique_tokens.append(value)
+    result = {
+        "configured": account is not None,
+        "attempted": len(unique_tokens),
+        "sent": 0,
+        "failed": 0,
+        "errors": [],
+        "reason": None if account else _state["error"],
+    }
+    if not account or not unique_tokens:
+        return result
+
+    try:
+        access_token = _access_token(account, key)
+    except Exception as exc:
+        result.update(failed=len(unique_tokens), errors=[exc.__class__.__name__],
+                      reason="Authentification Firebase impossible.")
+        log.warning("Push FCM : authentification impossible (%s)", exc.__class__.__name__)
+        return result
+
+    payload = {
+        "title": str(title or "ORACXPRED")[:200],
+        "body": str(body or "")[:1000],
+        "route": str(route or "notifications")[:80],
+        "channel": str(channel or "general")[:40],
+    }
+    if message_id:
+        payload["id"] = str(message_id)[:120]
+    for key_name, value in (data or {}).items():
+        payload[str(key_name)[:80]] = str(value)[:1000]
+
+    errors = set()
+    with ThreadPoolExecutor(max_workers=min(_MAX_WORKERS, len(unique_tokens))) as pool:
+        results = pool.map(
+            lambda token: _send_one(access_token, account["project_id"], token, payload),
+            unique_tokens)
+        for success, error in results:
+            if success:
+                result["sent"] += 1
+            else:
+                result["failed"] += 1
+                if error:
+                    errors.add(error)
+    result["errors"] = sorted(errors)[:5]
+    if result["failed"]:
+        log.warning("Push FCM : %s envoyé(s), %s échec(s) %s",
+                    result["sent"], result["failed"], result["errors"])
+    return result
