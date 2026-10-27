@@ -611,10 +611,13 @@ def api_unregister_device(token):
 
 @api_bp.route('/api/app/config')
 def api_app_config():
+    from push_notifications import status as push_status
+
     return jsonify(success=True, config={
         'name': 'ORACXPRED', 'version': '1', 'theme_color': '#5b64d8',
-        'supported_platforms': ['android'], 'features': {
+        'supported_platforms': ['android'], 'push_configured': push_status()['configured'],
+        'features': {
             'notifications': True, 'match_following': True, 'coupon_history': True,
-            'profile_photo': True, 'admin': True,
+            'profile_photo': True, 'admin': True, 'push_notifications': True,
         },
     })
