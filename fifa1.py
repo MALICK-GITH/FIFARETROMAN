@@ -1,4 +1,4 @@
-from flask import Flask, request, render_template_string, session, redirect, url_for, jsonify, Response
+from flask import Flask, request, render_template_string, session, redirect, url_for, jsonify, Response, send_from_directory
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 import requests
@@ -23,6 +23,7 @@ from oracxpred_engine import analyze_match_oracxpred, OracxpredSystem
 from smart_market_selector import analyze_match_with_smart_selector, SmartMarketSelector
 from hybrid_prediction_engine import analyze_match_hybrid, HybridPredictionEngine
 from coupon_template import COUPON_TEMPLATE
+from download_template import DOWNLOAD_TEMPLATE
 from tracking_service import (market_key_for, refresh_saved_results,
                               save_coupon as save_tracked_coupon, side_for, sync_tracking, tracking_data,
                               followed_matches_data)
@@ -865,6 +866,21 @@ def restore_persistent_login():
         session.permanent = True
     return None
 
+
+@app.errorhandler(404)
+def api_not_found(error):
+    """Les clients mobiles doivent recevoir du JSON, jamais une page HTML."""
+    if request.path.startswith('/api/'):
+        return jsonify(success=False, error='Ressource introuvable.'), 404
+    return error
+
+
+@app.errorhandler(405)
+def api_method_not_allowed(error):
+    if request.path.startswith('/api/'):
+        return jsonify(success=False, error='Méthode non autorisée.'), 405
+    return error
+
 def require_login(f):
     """Décorateur pour exiger une connexion"""
     from functools import wraps
@@ -1021,6 +1037,50 @@ def coupon_generator():
 def tracking_page():
     """Responsive player dashboard for automatic and coupon predictions."""
     return render_template_string(TRACKING_TEMPLATE)
+
+
+ANDROID_APP_VERSION = '1.3.0'
+ANDROID_APP_PACKAGE = 'com.oracxpred.android'
+ANDROID_APP_UPDATED = '27/10/2026'
+ANDROID_APK_DIR = os.path.join(app.static_folder, 'downloads')
+ANDROID_APK_FILE = 'oracxpred-android.apk'
+
+
+def _android_apk_path():
+    return os.path.join(ANDROID_APK_DIR, ANDROID_APK_FILE)
+
+
+@app.route('/telecharger')
+def android_download_page():
+    """Public install page for the ORACXPRED Android application."""
+    size_mb = None
+    try:
+        size_mb = f"{os.path.getsize(_android_apk_path()) / (1024 * 1024):.1f}".replace('.', ',')
+    except OSError:
+        pass
+    return render_template_string(
+        DOWNLOAD_TEMPLATE,
+        app_version=ANDROID_APP_VERSION,
+        app_package=ANDROID_APP_PACKAGE,
+        app_updated=ANDROID_APP_UPDATED,
+        app_size_mb=size_mb,
+        apk_available=os.path.isfile(_android_apk_path()),
+    )
+
+
+@app.route('/telecharger/oracxpred.apk')
+def android_apk_download():
+    if not os.path.isfile(_android_apk_path()):
+        return redirect(url_for('android_download_page'))
+    return send_from_directory(
+        ANDROID_APK_DIR,
+        ANDROID_APK_FILE,
+        mimetype='application/vnd.android.package-archive',
+        as_attachment=True,
+        download_name=f'ORACXPRED-{ANDROID_APP_VERSION}.apk',
+        max_age=0,
+        conditional=True,
+    )
 
 
 @app.route('/contest')
@@ -6770,6 +6830,7 @@ TEMPLATE = """<!DOCTYPE html>
         <div class="main-logo-sub">METAPHORE</div>
     <a href="/coupon" style="display:inline-flex;align-items:center;margin:8px 0 0;padding:9px 14px;border-radius:10px;background:linear-gradient(135deg,#667eea,#764ba2);color:#fff;font-size:12px;font-weight:800;text-decoration:none;box-shadow:0 4px 14px #667eea55;">✦ Générateur de coupons Luna</a>
     <a href="/suivi" style="display:inline-flex;align-items:center;margin:8px 0 0 6px;padding:9px 14px;border-radius:10px;background:#eef0ff;color:#515db3;font-size:12px;font-weight:800;text-decoration:none;">Suivi des prédictions</a>
+    <a href="/telecharger" style="display:inline-flex;align-items:center;gap:6px;margin:8px 0 0 6px;padding:9px 14px;border-radius:10px;background:#ffffff;color:#4a55c4;font-size:12px;font-weight:800;text-decoration:none;box-shadow:0 4px 14px #29366f33;">⬇ Application Android</a>
     </div>
     {% if feed_unavailable %}
     <div role="status" style="max-width:1100px;margin:0 auto 18px;padding:12px 15px;border-radius:10px;background:#fff4dd;color:#76510d;font-size:13px;">
