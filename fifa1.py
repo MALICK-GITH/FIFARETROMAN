@@ -1238,19 +1238,43 @@ def api_sync_tracking():
         _TRACKING_SYNC_LOCK.release()
 
 
+_COUPON_REFRESH_LOCK = threading.Lock()
+_COUPON_REFRESH_LAST_AT = None
+
+
+def _refresh_coupon_history_async():
+    """Actualise les résultats archivés hors de la requête pour un historique rapide."""
+    global _COUPON_REFRESH_LAST_AT
+    now = datetime.datetime.now(datetime.timezone.utc)
+    if _COUPON_REFRESH_LAST_AT and (now - _COUPON_REFRESH_LAST_AT).total_seconds() < 120:
+        return
+    if not _COUPON_REFRESH_LOCK.acquire(blocking=False):
+        return
+    _COUPON_REFRESH_LAST_AT = now
+
+    def worker():
+        try:
+            with app.app_context():
+                try:
+                    matches, stale, observed_at, _source = fetch_live_matches(with_metadata=True)
+                    refresh_saved_results(matches, stale=stale, observed_at=observed_at)
+                except requests.RequestException:
+                    refresh_saved_results([])
+                except Exception:
+                    db.session.rollback()
+                    app.logger.exception("Impossible d'actualiser les résultats de l'historique des coupons")
+                finally:
+                    db.session.remove()
+        finally:
+            _COUPON_REFRESH_LOCK.release()
+
+    threading.Thread(target=worker, daemon=True, name="coupon-history-refresh").start()
+
+
 @app.route('/api/coupon/history')
 @require_login
 def api_coupon_history():
-    # À l'ouverture de l'historique, règle les matchs déjà archivés avec le
-    # dernier flux disponible. Cela n'analyse ni ne crée de nouvelles sélections.
-    try:
-        matches, feed_is_stale, feed_updated_at, _feed_source = fetch_live_matches(with_metadata=True)
-        refresh_saved_results(matches, stale=feed_is_stale, observed_at=feed_updated_at)
-    except requests.RequestException:
-        refresh_saved_results([])
-    except Exception:
-        db.session.rollback()
-        app.logger.exception("Impossible d'actualiser les résultats de l'historique des coupons")
+    _refresh_coupon_history_async()
     try:
         page = max(1, int(request.args.get("page", 1)))
         per_page = max(1, min(20, int(request.args.get("per_page", 10))))
