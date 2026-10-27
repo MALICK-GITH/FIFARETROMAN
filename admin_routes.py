@@ -86,6 +86,7 @@ def get_simple_admin_template(name, **kwargs):
 <body>
     <h1>Gestion des Notifications</h1>
     <p>Page en cours de développement...</p>
+    <p><a href="/admin/push">Observabilité des envois push</a></p>
 </body></html>"""
     elif name == 'backups':
         return """<!DOCTYPE html>
@@ -271,7 +272,8 @@ def admin_add_prediction_credits(user_id):
     db.session.commit()
     from push_notifications import send_push_to_user
     send_push_to_user(user.id, credit_title, credit_message,
-                      route='subscription', channel='credits')
+                      route='subscription', channel='credits',
+                      dedupe_key=f'credits-{int(datetime.utcnow().timestamp() * 1000)}')
     log_action('admin_action', f"{amount} prédictions {('personnalisées ' if custom_offer else '')}ajoutées au compte {user.username}",
                user_id=user.id, admin_id=session.get('user_id'), severity='info',
                extra_data={'target_user_id': user.id, 'target_username': user.username,
@@ -327,7 +329,8 @@ def admin_remove_prediction_credits(user_id):
     db.session.commit()
     from push_notifications import send_push_to_user
     send_push_to_user(user.id, credit_title, credit_message,
-                      route='subscription', channel='credits')
+                      route='subscription', channel='credits',
+                      dedupe_key=f'credits-{int(datetime.utcnow().timestamp() * 1000)}')
     log_action('admin_action', f"{amount} prédictions retirées du compte {user.username}",
                user_id=user.id, admin_id=admin_id, severity='warning',
                extra_data={'target_user_id': user.id, 'target_username': user.username,
@@ -548,6 +551,53 @@ def admin_invalidate_prediction(prediction_id):
 
 # ========== GESTION DES NOTIFICATIONS ==========
 
+ADMIN_PUSH_TEMPLATE = """<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8">
+<title>Observabilité push - Admin</title>
+<style>
+body{font-family:system-ui,Segoe UI,Arial,sans-serif;background:#f4f5fa;color:#273149;margin:0;padding:24px}
+h1{margin:0 0 4px;font-size:24px}h2{font-size:16px;margin:26px 0 10px}
+.cards{display:flex;flex-wrap:wrap;gap:12px;margin-top:18px}
+.card{background:#fff;border:1px solid #e5e8f1;border-radius:12px;padding:14px 18px;min-width:150px}
+.card b{display:block;font-size:22px;color:#5b64d8}.muted{color:#5c667a;font-size:12px}
+table{width:100%;border-collapse:collapse;background:#fff;border:1px solid #e5e8f1;border-radius:12px;overflow:hidden;font-size:13px}
+th,td{padding:8px 10px;text-align:left;border-bottom:1px solid #eef0f7;vertical-align:top}
+th{background:#f9fafc;color:#5c667a;font-weight:600}
+.ok{color:#15805c;font-weight:600}.bad{color:#b83e49;font-weight:600}
+</style></head><body>
+<h1>Observabilité des notifications push</h1>
+<p class="muted">Service FCM :
+{% if configured %}<span class="ok">configuré</span>{% else %}<span class="bad">non configuré</span>{% if reason %} — {{ reason }}{% endif %}{% endif %}
+</p>
+<div class="cards">
+  <div class="card"><b>{{ devices }}</b><span class="muted">appareils enregistrés</span></div>
+  <div class="card"><b>{{ active_devices }}</b><span class="muted">actifs (30 jours)</span></div>
+  <div class="card"><b>{{ device_users }}</b><span class="muted">utilisateurs avec appareil</span></div>
+  <div class="card"><b>{{ preference_users }}</b><span class="muted">préférences personnalisées</span></div>
+</div>
+<h2>Alertes désactivées par catégorie</h2>
+<p class="muted">Coupons : {{ disabled.coupon_results }} · Crédits : {{ disabled.credits }} · Analyses : {{ disabled.analyses }} · Coups d’envoi : {{ disabled.kickoffs }} · Annonces : {{ disabled.announcements }}</p>
+<h2>Dernier envoi</h2>
+{% if last_send %}
+<table><tr><th>Date</th><th>Type</th><th>Titre</th><th>Canal</th><th>Envoyés</th><th>Échecs</th></tr>
+<tr><td>{{ last_send.created_at }}</td><td>{{ last_send.kind }}</td><td>{{ last_send.title }}</td><td>{{ last_send.channel }}</td><td class="ok">{{ last_send.sent }}/{{ last_send.attempted }}</td><td class="{% if last_send.failed %}bad{% endif %}">{{ last_send.failed }}</td></tr></table>
+{% else %}<p class="muted">Aucun envoi journalisé.</p>{% endif %}
+<h2>Dernières erreurs FCM</h2>
+{% if failures %}
+<table><tr><th>Date</th><th>Titre</th><th>Échecs</th><th>Erreurs</th><th>Jetons supprimés</th></tr>
+{% for row in failures %}<tr><td>{{ row.created_at }}</td><td>{{ row.title }}</td><td class="bad">{{ row.failed }}/{{ row.attempted }}</td><td>{{ row.errors or '—' }}{% if row.reason %}<br><small>{{ row.reason }}</small>{% endif %}</td><td>{{ row.removed_tokens }}</td></tr>{% endfor %}
+</table>
+{% else %}<p class="muted">Aucune erreur enregistrée.</p>{% endif %}
+<h2>20 derniers envois</h2>
+{% if recent %}
+<table><tr><th>Date</th><th>Type</th><th>Compte</th><th>Titre</th><th>Canal</th><th>Envoyés</th><th>Échecs</th><th>Jetons supprimés</th></tr>
+{% for row in recent %}<tr><td>{{ row.created_at }}</td><td>{{ row.kind }}</td><td>{{ row.user_id or '—' }}</td><td>{{ row.title }}</td><td>{{ row.channel }}</td><td>{{ row.sent }}/{{ row.attempted }}</td><td class="{% if row.failed %}bad{% endif %}">{{ row.failed }}</td><td>{{ row.removed_tokens }}</td></tr>{% endfor %}
+</table>
+{% else %}<p class="muted">Aucun envoi enregistré.</p>{% endif %}
+<p class="muted" style="margin-top:22px"><a href="/admin/notifications">Retour aux notifications</a></p>
+</body></html>"""
+
+
 @admin_bp.route('/notifications')
 @require_admin
 def admin_notifications():
@@ -555,6 +605,23 @@ def admin_notifications():
     notifications = Notification.query.order_by(Notification.created_at.desc()).limit(100).all()
     template = get_admin_template('notifications')
     return render_template_string(template, notifications=notifications)
+
+
+@admin_bp.route('/push')
+@require_admin
+def admin_push_stats():
+    """Observabilité des envois FCM, des appareils et des erreurs récentes."""
+    from push_notifications import stats as push_stats
+
+    return render_template_string(ADMIN_PUSH_TEMPLATE, **push_stats(limit=20))
+
+
+@admin_bp.route('/push/stats')
+@require_admin
+def admin_push_stats_json():
+    from push_notifications import stats as push_stats
+
+    return jsonify({'success': True, 'stats': push_stats(limit=20)})
 
 
 @admin_bp.route('/notification/create', methods=['POST'])
@@ -606,7 +673,7 @@ def admin_create_notification():
     
     db.session.commit()
 
-    from push_notifications import send_push_to_all, send_push_to_user
+    from push_notifications import send_push_to_all_async, send_push_to_user
     route, channel = 'notifications', 'general'
     if notification_type == 'credits':
         route, channel = 'subscription', 'credits'
@@ -615,16 +682,20 @@ def admin_create_notification():
     elif notification_type == 'analysis':
         route, channel = 'tracking', 'analysis'
     if is_global:
-        send_push_to_all(title, message, route=route, channel=channel,
-                         message_id=f'admin-{title[:40]}')
+        # L'annonce globale ne doit pas bloquer la réponse admin : elle part
+        # dans un thread avec son propre contexte applicatif.
+        dedupe_key = f'admin-global-{int(datetime.utcnow().timestamp() * 1000)}'
+        send_push_to_all_async(title, message, route=route, channel=channel,
+                               message_id=dedupe_key, dedupe_key=dedupe_key)
     else:
         try:
             push_user_id = int(user_id)
         except (TypeError, ValueError):
             push_user_id = None
         if push_user_id is not None:
+            dedupe_key = f'admin-{notification.id}'
             send_push_to_user(push_user_id, title, message, route=route, channel=channel,
-                              message_id=f'admin-{title[:40]}')
+                              message_id=dedupe_key, dedupe_key=dedupe_key)
 
     log_action('admin_action', f"Notification créée: {title}", admin_id=admin_id, severity='info')
 

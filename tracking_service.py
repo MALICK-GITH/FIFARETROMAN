@@ -147,7 +147,7 @@ def settle_pick(market_key, side, line, home_score, away_score):
     return "void"
 
 
-def _settle_saved_rows():
+def _settle_saved_rows(pending_pushes=None):
     now = _utcnow()
     # Les résultats décidés sont immuables : une omission temporaire du flux
     # ne doit jamais effacer un gain ou une perte déjà enregistrés.
@@ -225,7 +225,30 @@ def _settle_saved_rows():
                     notification_type="coupon_result", priority="normal", display_duration=8000,
                     is_read=False, created_by=coupon.user_id,
                 ))
+                if pending_pushes is not None:
+                    pending_pushes.append({
+                        "user_id": coupon.user_id, "code": coupon.code,
+                        "status": coupon.status, "title": title, "message": message,
+                    })
     return settled
+
+
+def notify_settled_coupons(items):
+    """Envoie les push de coupons réglés une fois la transaction validée."""
+    if not items:
+        return
+    from push_notifications import send_push_to_user
+
+    for item in items:
+        try:
+            send_push_to_user(
+                item["user_id"], item["title"], item["message"],
+                route="history", channel="coupon",
+                message_id=f"coupon-{item['code']}-{item['status']}",
+                dedupe_key=f"coupon:{item['code']}:{item['status']}")
+        except Exception:
+            # Un échec push ne doit jamais annuler le règlement des coupons.
+            continue
 
 
 def _record_match_results(fixtures, observed_at=None, source="888Starz"):
@@ -328,8 +351,10 @@ def refresh_saved_results(matches, stale=False, observed_at=None):
     fixtures = [m for m in (matches or []) if isinstance(m, dict) and m.get("I") and m.get("O1") and m.get("O2")]
     _record_match_results(fixtures, observed_at=observed_at if stale else None)
     reconciled = _reconcile_archived_results(str(match.get("I")) for match in fixtures)
-    settled = _settle_saved_rows()
+    pending_pushes = []
+    settled = _settle_saved_rows(pending_pushes)
     db.session.commit()
+    notify_settled_coupons(pending_pushes)
     return {"matches": len(fixtures), "settled": settled, "reconciled": reconciled}
 
 
@@ -381,8 +406,10 @@ def sync_tracking(matches, analyzer, analyze_limit=3, stale=False, observed_at=N
             cursor = TrackingSyncState(key="auto_track_cursor", value="0")
             db.session.add(cursor)
         cursor.value = str((offset + max(1, analyzed)) % len(todo))
-    settled = _settle_saved_rows()
+    pending_pushes = []
+    settled = _settle_saved_rows(pending_pushes)
     db.session.commit()
+    notify_settled_coupons(pending_pushes)
     return {"matches": len(fixtures), "analyzed": analyzed, "saved": saved,
             "settled": settled, "reconciled": reconciled}
 

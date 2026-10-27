@@ -13,6 +13,7 @@ import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import requests
@@ -27,6 +28,15 @@ _SCOPE = "https://www.googleapis.com/auth/firebase.messaging"
 _TOKEN_URI = "https://oauth2.googleapis.com/token"
 _FCM_URL = "https://fcm.googleapis.com/v1/projects/{project_id}/messages:send"
 _MAX_WORKERS = 8
+_DEAD_TOKEN_ERRORS = {"UNREGISTERED", "NOT_FOUND"}
+
+# Canal FCM -> préférence utilisateur honorée côté serveur.
+_CHANNEL_PREFERENCES = {
+    "coupon": "coupon_results",
+    "credits": "credits",
+    "analysis": "analyses",
+    "kickoff": "kickoffs",
+}
 
 _state = {"loaded": False, "account": None, "key": None, "error": None}
 _token_lock = threading.Lock()
@@ -110,34 +120,111 @@ def _access_token(account, key):
         return token
 
 
-def _active_tokens(user_id=None):
+def _has_app_context():
+    try:
+        from flask import has_app_context
+        return has_app_context()
+    except Exception:
+        return False
+
+
+def _active_devices(user_id=None):
     from models import PushDevice
 
     query = PushDevice.query
     if user_id is not None:
         query = query.filter_by(user_id=user_id)
     # Les anciens jetons UUID (repli sans FCM) ne peuvent pas recevoir de push.
-    return [device.token for device in query.all() if len(device.token or "") > 80]
+    return [device for device in query.all() if len(device.token or "") > 80]
+
+
+def _preference_key(channel):
+    return _CHANNEL_PREFERENCES.get(str(channel or "").strip().lower(), "announcements")
+
+
+def _disabled_user_ids(user_ids, channel):
+    from models import PushPreference
+
+    preference = _preference_key(channel)
+    if not user_ids:
+        return set()
+    rows = PushPreference.query.filter(PushPreference.user_id.in_(set(user_ids))).all()
+    return {row.user_id for row in rows if not getattr(row, preference, True)}
+
+
+def _preferred_devices(user_id=None, channel="general"):
+    devices = _active_devices(user_id)
+    disabled = _disabled_user_ids({device.user_id for device in devices}, channel)
+    return [device for device in devices if device.user_id not in disabled], bool(disabled)
+
+
+def _base_result(tokens=0, reason=None):
+    account, _ = _account()
+    return {
+        "configured": account is not None,
+        "attempted": tokens,
+        "sent": 0,
+        "failed": 0,
+        "removed": 0,
+        "errors": [],
+        "reason": reason if account else _state["error"],
+    }
 
 
 def send_push_to_user(user_id, title, body, **kwargs):
-    return send_push(_active_tokens(user_id), title, body, **kwargs)
+    devices, disabled = _preferred_devices(user_id, kwargs.get("channel", "general"))
+    if not devices:
+        result = _base_result(reason="Alerte désactivée pour cette catégorie." if disabled else None)
+        result["suppressed"] = disabled
+        return result
+    return send_push([device.token for device in devices], title, body,
+                     kind="user", user_id=user_id, **kwargs)
 
 
 def send_push_to_all(title, body, **kwargs):
-    return send_push(_active_tokens(), title, body, **kwargs)
+    devices, _ = _preferred_devices(None, kwargs.get("channel", "general"))
+    return send_push([device.token for device in devices], title, body,
+                     kind="global", **kwargs)
+
+
+def send_push_to_all_async(title, body, **kwargs):
+    """Répond immédiatement : l'annonce globale part dans un thread applicatif."""
+    try:
+        from flask import current_app
+        app = current_app._get_current_object()
+    except Exception:
+        return send_push_to_all(title, body, **kwargs)
+
+    def run():
+        with app.app_context():
+            try:
+                send_push_to_all(title, body, **kwargs)
+            except Exception:
+                log.exception("Envoi push global asynchrone échoué")
+            finally:
+                try:
+                    from models import db
+                    db.session.remove()
+                except Exception:
+                    pass
+
+    threading.Thread(target=run, daemon=True, name="fcm-broadcast").start()
+    return {"queued": True, "configured": status()["configured"]}
 
 
 def _send_one(access_token, project_id, token, payload):
-    response = requests.post(
-        _FCM_URL.format(project_id=project_id),
-        headers={"Authorization": f"Bearer {access_token}"},
-        json={"message": {
-            "token": token,
-            "data": payload,
-            "android": {"priority": "high", "ttl": "3600s"},
-        }},
-        timeout=20)
+    try:
+        response = requests.post(
+            _FCM_URL.format(project_id=project_id),
+            headers={"Authorization": f"Bearer {access_token}"},
+            json={"message": {
+                "token": token,
+                "data": payload,
+                "android": {"priority": "high", "ttl": "3600s"},
+            }},
+            timeout=20)
+    except requests.RequestException:
+        return False, "NETWORK"
     if response.status_code == 200:
         return True, None
     try:
@@ -147,7 +234,58 @@ def _send_one(access_token, project_id, token, payload):
     return False, str(error.get("status") or f"HTTP {response.status_code}")
 
 
-def send_push(tokens, title, body, route="notifications", channel="general", message_id="", data=None):
+def _remove_dead_tokens(tokens):
+    if not tokens or not _has_app_context():
+        return 0
+    try:
+        from models import PushDevice, db
+
+        removed = PushDevice.query.filter(PushDevice.token.in_(list(tokens))).delete(
+            synchronize_session=False)
+        db.session.commit()
+        return removed or 0
+    except Exception:
+        try:
+            from models import db
+            db.session.rollback()
+        except Exception:
+            pass
+        log.warning("Nettoyage des jetons FCM impossible.", exc_info=False)
+        return 0
+
+
+def _record_delivery(kind, user_id, title, route, channel, dedupe_key, result, removed):
+    if not _has_app_context():
+        return
+    try:
+        from models import PushDeliveryLog, db
+
+        db.session.add(PushDeliveryLog(
+            kind=kind or "push",
+            user_id=user_id,
+            title=str(title or "")[:200],
+            route=str(route or "")[:80],
+            channel=str(channel or "")[:40],
+            dedupe_key=str(dedupe_key or "")[:160] or None,
+            attempted=result["attempted"],
+            sent=result["sent"],
+            failed=result["failed"],
+            removed_tokens=removed,
+            errors=(", ".join(result["errors"]) or None) if result["errors"] else None,
+            reason=(result.get("reason") or None),
+        ))
+        db.session.commit()
+    except Exception:
+        try:
+            from models import db
+            db.session.rollback()
+        except Exception:
+            pass
+        log.warning("Journal des envois push indisponible.", exc_info=False)
+
+
+def send_push(tokens, title, body, route="notifications", channel="general",
+              message_id="", dedupe_key="", data=None, kind="push", user_id=None):
     """Envoie un message data-only afin que l'app contrôle l'affichage et le clic."""
     account, key = _account()
     unique_tokens = []
@@ -157,14 +295,8 @@ def send_push(tokens, title, body, route="notifications", channel="general", mes
         if value and value not in seen:
             seen.add(value)
             unique_tokens.append(value)
-    result = {
-        "configured": account is not None,
-        "attempted": len(unique_tokens),
-        "sent": 0,
-        "failed": 0,
-        "errors": [],
-        "reason": None if account else _state["error"],
-    }
+    result = _base_result(len(unique_tokens))
+    result["dedupe_key"] = str(dedupe_key or "")
     if not account or not unique_tokens:
         return result
 
@@ -174,6 +306,7 @@ def send_push(tokens, title, body, route="notifications", channel="general", mes
         result.update(failed=len(unique_tokens), errors=[exc.__class__.__name__],
                       reason="Authentification Firebase impossible.")
         log.warning("Push FCM : authentification impossible (%s)", exc.__class__.__name__)
+        _record_delivery(kind, user_id, title, route, channel, dedupe_key, result, 0)
         return result
 
     payload = {
@@ -184,23 +317,89 @@ def send_push(tokens, title, body, route="notifications", channel="general", mes
     }
     if message_id:
         payload["id"] = str(message_id)[:120]
+    if dedupe_key:
+        payload["dedupe_key"] = str(dedupe_key)[:160]
     for key_name, value in (data or {}).items():
         payload[str(key_name)[:80]] = str(value)[:1000]
 
     errors = set()
+    dead_tokens = set()
     with ThreadPoolExecutor(max_workers=min(_MAX_WORKERS, len(unique_tokens))) as pool:
         results = pool.map(
-            lambda token: _send_one(access_token, account["project_id"], token, payload),
+            lambda token: (token, _send_one(
+                access_token, account["project_id"], token, payload)),
             unique_tokens)
-        for success, error in results:
+        for token, (success, error) in results:
             if success:
                 result["sent"] += 1
             else:
                 result["failed"] += 1
                 if error:
                     errors.add(error)
+                if error in _DEAD_TOKEN_ERRORS:
+                    dead_tokens.add(token)
     result["errors"] = sorted(errors)[:5]
+    removed = _remove_dead_tokens(dead_tokens)
+    result["removed"] = removed
     if result["failed"]:
         log.warning("Push FCM : %s envoyé(s), %s échec(s) %s",
                     result["sent"], result["failed"], result["errors"])
+    _record_delivery(kind, user_id, title, route, channel, dedupe_key, result, removed)
     return result
+
+
+def preferences_for_user(user_id):
+    from models import PUSH_PREFERENCE_KEYS, PushPreference
+
+    row = PushPreference.query.filter_by(user_id=user_id).first()
+    if row is None:
+        return {"stored": False, **{key: True for key in PUSH_PREFERENCE_KEYS}}
+    return {"stored": True, **row.as_dict()}
+
+
+def save_preferences(user_id, values):
+    from models import PUSH_PREFERENCE_KEYS, PushPreference, db
+
+    row = PushPreference.query.filter_by(user_id=user_id).first()
+    if row is None:
+        row = PushPreference(user_id=user_id)
+        db.session.add(row)
+    for key in PUSH_PREFERENCE_KEYS:
+        if key not in values:
+            continue
+        value = values[key]
+        setattr(row, key, value if isinstance(value, bool) else str(value).lower() in ("1", "true", "on", "yes"))
+    db.session.commit()
+    return {"stored": True, **row.as_dict()}
+
+
+def stats(limit=10):
+    from models import PUSH_PREFERENCE_KEYS, PushDeliveryLog, PushDevice, PushPreference, db
+    from sqlalchemy import func
+
+    now = datetime.utcnow()
+    device_count = PushDevice.query.count()
+    active_devices = PushDevice.query.filter(
+        PushDevice.updated_at >= now - timedelta(days=30)).count()
+    user_count = db.session.query(func.count(func.distinct(PushDevice.user_id))).scalar() or 0
+    preference_rows = PushPreference.query.all()
+    recent = PushDeliveryLog.query.order_by(
+        PushDeliveryLog.created_at.desc(), PushDeliveryLog.id.desc()).limit(limit).all()
+    failures = PushDeliveryLog.query.filter(PushDeliveryLog.failed > 0).order_by(
+        PushDeliveryLog.created_at.desc(), PushDeliveryLog.id.desc()).limit(limit).all()
+    last = recent[0] if recent else None
+    return {
+        "configured": status()["configured"],
+        "reason": status()["reason"],
+        "devices": device_count,
+        "active_devices": active_devices,
+        "device_users": user_count,
+        "preference_users": len(preference_rows),
+        "disabled": {
+            key: sum(1 for row in preference_rows if not getattr(row, key, True))
+            for key in PUSH_PREFERENCE_KEYS
+        },
+        "last_send": last.as_dict() if last else None,
+        "recent": [row.as_dict() for row in recent],
+        "failures": [row.as_dict() for row in failures],
+    }

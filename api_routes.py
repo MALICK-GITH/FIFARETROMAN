@@ -250,7 +250,8 @@ def admin_user_credits_api(user_id):
     db.session.commit()
     from push_notifications import send_push_to_user
     send_push_to_user(user.id, credit_title, credit_message,
-                      route='subscription', channel='credits')
+                      route='subscription', channel='credits',
+                      dedupe_key=f'credits-{int(datetime.utcnow().timestamp() * 1000)}')
     log_action('admin_action', f'Crédits modifiés pour {user.username}: {delta:+d}',
                user_id=user.id, admin_id=admin.id, severity='warning' if delta < 0 else 'info')
     return jsonify(success=True, user_id=user.id, credits=_balance(user.id), delta=delta)
@@ -549,6 +550,9 @@ def api_register_device():
         device.user_id = user.id
     device.platform = str(payload.get('platform') or 'android')[:20]
     device.device_name = str(payload.get('device_name') or '')[:120] or None
+    # Trace la dernière activité même si aucun autre champ n'a changé
+    # (l'observabilité admin distingue ainsi les appareils actifs).
+    device.updated_at = datetime.utcnow()
     db.session.commit()
     return jsonify(success=True, device_id=device.id)
 
@@ -583,7 +587,8 @@ def api_test_device():
     push = send_push(
         push_tokens, title=title, body=message,
         route='notifications', channel='general',
-        message_id=f'device-test-{notification.id}')
+        message_id=f'device-test-{notification.id}',
+        dedupe_key=f'device-test:{notification.id}', kind='test', user_id=user.id)
     if not push['configured']:
         response_message = ('Test enregistré, mais le push FCM n’est pas configuré sur le serveur : '
                             + (push.get('reason') or 'compte de service manquant.'))
@@ -609,6 +614,26 @@ def api_unregister_device(token):
     return jsonify(success=True)
 
 
+@api_bp.route('/api/push/preferences', methods=['GET'])
+@_api_login_required
+def api_get_push_preferences():
+    from push_notifications import preferences_for_user
+
+    return jsonify(success=True, preferences=preferences_for_user(_current_user().id))
+
+
+@api_bp.route('/api/push/preferences', methods=['POST'])
+@_api_login_required
+def api_update_push_preferences():
+    from push_notifications import save_preferences
+
+    payload = request.get_json(silent=True) or {}
+    values = payload.get('preferences')
+    if not isinstance(values, dict):
+        values = payload
+    return jsonify(success=True, preferences=save_preferences(_current_user().id, values))
+
+
 @api_bp.route('/api/app/config')
 def api_app_config():
     from push_notifications import status as push_status
@@ -619,5 +644,6 @@ def api_app_config():
         'features': {
             'notifications': True, 'match_following': True, 'coupon_history': True,
             'profile_photo': True, 'admin': True, 'push_notifications': True,
+            'push_preferences': True,
         },
     })

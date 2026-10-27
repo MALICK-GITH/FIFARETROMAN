@@ -231,10 +231,12 @@ def register_cron_routes(app):
         
         try:
             with app.app_context():
-                from tracking_service import _settle_saved_rows
+                from tracking_service import _settle_saved_rows, notify_settled_coupons
                 
-                settled = _settle_saved_rows()
+                pending_pushes = []
+                settled = _settle_saved_rows(pending_pushes)
                 db.session.commit()
+                notify_settled_coupons(pending_pushes)
                 
                 return jsonify({
                     "success": True,

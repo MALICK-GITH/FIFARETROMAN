@@ -684,6 +684,64 @@ class PushDevice(db.Model):
     updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
+PUSH_PREFERENCE_KEYS = ('coupon_results', 'credits', 'analyses', 'kickoffs', 'announcements')
+
+
+class PushPreference(db.Model):
+    """Préférences d'alertes push par utilisateur (true = alertes activées)."""
+    __tablename__ = "push_preferences"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, unique=True, index=True)
+    coupon_results = db.Column(db.Boolean, nullable=False, default=True)
+    credits = db.Column(db.Boolean, nullable=False, default=True)
+    analyses = db.Column(db.Boolean, nullable=False, default=True)
+    kickoffs = db.Column(db.Boolean, nullable=False, default=True)
+    announcements = db.Column(db.Boolean, nullable=False, default=True)
+    updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    def as_dict(self):
+        return {key: bool(getattr(self, key, True)) for key in PUSH_PREFERENCE_KEYS}
+
+
+class PushDeliveryLog(db.Model):
+    """Journal des envois FCM pour l'observabilité administrateur."""
+    __tablename__ = "push_delivery_logs"
+
+    id = db.Column(db.Integer, primary_key=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, index=True)
+    kind = db.Column(db.String(20), nullable=False, default='push')
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=True, index=True)
+    title = db.Column(db.String(200), nullable=True)
+    route = db.Column(db.String(80), nullable=True)
+    channel = db.Column(db.String(40), nullable=True)
+    dedupe_key = db.Column(db.String(160), nullable=True)
+    attempted = db.Column(db.Integer, nullable=False, default=0)
+    sent = db.Column(db.Integer, nullable=False, default=0)
+    failed = db.Column(db.Integer, nullable=False, default=0)
+    removed_tokens = db.Column(db.Integer, nullable=False, default=0)
+    errors = db.Column(db.String(300), nullable=True)
+    reason = db.Column(db.String(255), nullable=True)
+
+    def as_dict(self):
+        return {
+            'id': self.id,
+            'created_at': self.created_at.isoformat() + 'Z' if self.created_at else None,
+            'kind': self.kind,
+            'user_id': self.user_id,
+            'title': self.title,
+            'route': self.route,
+            'channel': self.channel,
+            'dedupe_key': self.dedupe_key,
+            'attempted': self.attempted,
+            'sent': self.sent,
+            'failed': self.failed,
+            'removed_tokens': self.removed_tokens,
+            'errors': self.errors,
+            'reason': self.reason,
+        }
+
+
 class PersistentSession(db.Model):
     """Sessions persistantes pour reconnexion automatique après redémarrage serveur"""
     __tablename__ = "persistent_sessions"
