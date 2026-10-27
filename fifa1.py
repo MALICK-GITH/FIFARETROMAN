@@ -1373,7 +1373,7 @@ def api_coupon_history_export():
                              csv_safe(pick.selection), f"{pick.probability * 100:.1f}%",
                              pick.book_odds or "", csv_safe(market_quote.get("indicator") or ""),
                              pick.fair_odds or "", csv_safe(odds_text), score, csv_safe(pick.status)])
-    response = Response("\ufeff" + output.getvalue(), mimetype="text/csv; charset=utf-8")
+    response = Response("\ufeff" + output.getvalue(), mimetype="text/csv")
     response.headers["Content-Disposition"] = "attachment; filename=oracxpred-bilan-coupons.csv"
     return response
 
@@ -1410,20 +1410,38 @@ def coupon_market_matches(recommendation, market, auto_type):
     family_mapping = {
         "1x2": "1x2",
         "one_x_two": "1x2",
+        "one x two": "1x2",
+        "match_result": "1x2",
+        "match result": "1x2",
+        "winner": "1x2",
         "double_chance": "double chance",
+        "double chance": "double chance",
         "total_goals": "total de buts",
+        "total goals": "total de buts",
+        "over_under": "total de buts",
+        "over / under": "total de buts",
         "total": "total de buts",
         "btts": "les deux marquent",
+        "both_teams_to_score": "les deux marquent",
+        "both teams to score": "les deux marquent",
         "exact_score": "score exact",
+        "correct_score": "score exact",
+        "score": "score exact",
         "handicap": "handicap",
         "team_totals": "total individuel",
+        "team_total_home": "total équipe domicile",
         "team_totals_home": "total équipe domicile",
+        "total_home": "total équipe domicile",
+        "team_total_away": "total équipe extérieur",
         "team_totals_away": "total équipe extérieur",
-        "parity": "pair / impair"
+        "total_away": "total équipe extérieur",
+        "parity": "pair / impair",
+        "odd_even": "pair / impair"
     }
     
     # Convertir le family en français si nécessaire
     family_normalized = family_mapping.get(family, family)
+    family_normalized = " ".join(family_normalized.replace("_", " ").split())
     
     if market == "Auto" and target.startswith("automatique"):
         return True
@@ -1603,6 +1621,17 @@ def api_generate_coupon():
     }
     if market not in valid_markets or (market == "Auto" and auto_type not in valid_auto_types):
         return jsonify(success=False, error="Le filtre de marché sélectionné est invalide."), 400
+    # Un score exact dépasse rarement 15 % : les seuils génériques 40/55/70 %
+    # rendraient ce marché structurellement impossible à jouer.
+    target_market = auto_type if market == "Auto" else market
+    score_exact_market = str(target_market).strip().lower() in {"score exact", "exact score", "correct score"}
+    if score_exact_market:
+        if minimum_probability >= 0.70:
+            minimum_probability = 0.15
+        elif minimum_probability >= 0.55:
+            minimum_probability = 0.10
+        else:
+            minimum_probability = 0.06
     feed_is_stale = False
     feed_updated_at = None
     feed_source = None
@@ -1706,12 +1735,15 @@ def api_generate_coupon():
                                 match, item.get("family"), item.get("selection"), item.get("line"))
                         used_fallback = True
                 for provider in analysis.get("providers", []):
-                    summary = provider_summary.setdefault(provider["name"], {"ok": 0, "failed": 0})
+                    if not isinstance(provider, dict):
+                        continue
+                    name = str(provider.get("name") or "Source")
+                    summary = provider_summary.setdefault(name, {"ok": 0, "failed": 0})
                     summary["ok" if provider.get("ok") else "failed"] += 1
                 # Tous les modes exigent deux sources réelles pour appeler un choix consensus.
                 eligible = [item for item in recommendations
-                            if item.get("provider_count", 0) >= 2
-                            and (item.get("probability") or 0) >= minimum_probability
+                            if int(item.get("provider_count") or 0) >= 2
+                            and float(item.get("probability") or 0) >= minimum_probability
                             and coupon_market_eligible(item, market, auto_type)]
                 diagnostic_candidates = [item for item in recommendations
                                          if coupon_market_matches(item, market, auto_type)]
@@ -1752,7 +1784,8 @@ def api_generate_coupon():
                 if not eligible:
                     continue
                 selected = max(eligible, key=lambda item: (
-                    item.get("provider_count", 0), item.get("probability", 0)))
+                    int(bool(score_exact_market and item.get("book_odds"))),
+                    int(item.get("provider_count") or 0), float(item.get("probability") or 0)))
                 try:
                     kickoff_label = datetime.datetime.fromtimestamp(
                         float(match.get("S")), datetime.timezone.utc).strftime("%d/%m · %H:%M UTC")
@@ -1821,7 +1854,9 @@ def api_generate_coupon():
                     "provider_count": int(selected.get("provider_count", 0)),
                     "provider_total": int(selected.get("provider_total", 0)),
                     "providers": selected.get("providers") or [],
-                    "agreement": f"{selected.get('provider_count', 0)}/{selected.get('provider_total', 0)}",
+                    "agreement": (f"{int(selected.get('provider_count') or 0)}/"
+                                  f"{int(selected.get('provider_total') or 0)}"
+                                  if selected.get("provider_total") else None),
                     "prediction_engine": analysis.get("engine") or prediction_engine,
                     "requested_engine": analysis.get("requested_engine", prediction_engine),
                     "actual_engine": analysis.get("actual_engine"),
@@ -1876,10 +1911,19 @@ def api_generate_coupon():
                        trial_prediction=access_state == "trial",
                        credits_to_use=credits_to_use,
                        credits_remaining=prediction_credit_balance(user.id))
-    saved_coupon = save_tracked_coupon(user.id, picks, auto_type if market == "Auto" else market) if picks else None
-    if saved_coupon:
-        db.session.commit()
-        record_prediction_consultations(user.id, [pick.get("match_id") for pick in picks])
+    saved_coupon = None
+    if picks:
+        # Un échec d'archivage ne doit pas masquer un coupon déjà calculé :
+        # l'utilisateur reçoit ses sélections, l'incident reste dans les logs.
+        try:
+            saved_coupon = save_tracked_coupon(user.id, picks, auto_type if market == "Auto" else market)
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            app.logger.exception("Échec de la sauvegarde du coupon")
+            saved_coupon = None
+        if saved_coupon:
+            record_prediction_consultations(user.id, [pick.get("match_id") for pick in picks])
     return jsonify(success=True, picks=picks, providers=providers, feed=feed_metadata,
                    engine=engine_trace,
                    market_diagnostics=market_diagnostics,
