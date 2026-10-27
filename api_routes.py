@@ -14,6 +14,7 @@ from models import (
 )
 from oracxpred_utils import read_profile_photo, delete_profile_photo
 from prediction_manager import log_action
+from app_version import ANDROID_APP_VERSION, ANDROID_APP_VERSION_CODE
 
 api_bp = Blueprint('mobile_api', __name__)
 
@@ -641,6 +642,11 @@ def api_app_config():
     return jsonify(success=True, config={
         'name': 'ORACXPRED', 'version': '1', 'theme_color': '#5b64d8',
         'supported_platforms': ['android'], 'push_configured': push_status()['configured'],
+        'latest_android': {
+            'version': ANDROID_APP_VERSION,
+            'version_code': ANDROID_APP_VERSION_CODE,
+            'download_url': '/telecharger',
+        },
         'features': {
             'notifications': True, 'match_following': True, 'coupon_history': True,
             'profile_photo': True, 'admin': True, 'push_notifications': True,

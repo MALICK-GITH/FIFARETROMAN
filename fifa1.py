@@ -73,6 +73,7 @@ from oracxpred_utils import (
     get_user_from_session_token, ensure_user_unique_id, check_and_expire_subscriptions,
     cleanup_expired_sessions
 )
+from app_version import ANDROID_APP_VERSION
 import uuid
 import html
 
@@ -1039,7 +1040,6 @@ def tracking_page():
     return render_template_string(TRACKING_TEMPLATE)
 
 
-ANDROID_APP_VERSION = '1.3.1'
 ANDROID_APP_PACKAGE = 'com.oracxpred.android'
 ANDROID_APP_UPDATED = '27/10/2026'
 ANDROID_APK_DIR = os.path.join(app.static_folder, 'downloads')

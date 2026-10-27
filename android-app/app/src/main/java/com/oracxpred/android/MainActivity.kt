@@ -74,6 +74,7 @@ private const val REQUEST_PDF_EXPORT = 4819
 private const val REQUEST_WEB_FILE_PICKER = 4820
 private const val REQUEST_NOTIFICATIONS = 4821
 private const val REQUEST_SAVE_GALLERY = 4822
+private const val UPDATE_SNOOZE_MS = 3L * 24 * 60 * 60 * 1000
 // Palette alignée sur le site ORACXPRED (thème clair, accents violets).
 private val NAVY = Color.rgb(244, 245, 250)      // fond général #F4F5FA
 private val PANEL = Color.rgb(255, 255, 255)     // cartes blanches
@@ -130,6 +131,7 @@ class MainActivity : Activity() {
     private var contentGeneration = 0
     private var headerHeightPx = 0
     private var navHeightPx = 0
+    private var updateDialog: AlertDialog? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -144,6 +146,7 @@ class MainActivity : Activity() {
         // sinon certains appareils lèvent une NullPointerException au démarrage.
         configureSystemBars()
         NotificationScheduler.initialize(this)
+        checkForAppUpdate()
         DeviceRegistrar.refresh(this)
         val launchRoute = intent?.getStringExtra(EXTRA_NOTIFICATION_ROUTE)
         if (hasSession()) {
@@ -2260,6 +2263,52 @@ class MainActivity : Activity() {
         .replace('\u202F', ' ')
         .replace('\u00A0', ' ')
 
+    private fun installedVersionCode(): Long = runCatching {
+        val info = packageManager.getPackageInfo(packageName, 0)
+        if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
+    }.getOrDefault(0L)
+
+    private fun installedVersionName(): String =
+        runCatching { packageManager.getPackageInfo(packageName, 0).versionName }
+            .getOrNull().orEmpty().ifBlank { "inconnue" }
+
+    /** Compare la version installée à celle publiée et propose la mise à jour. */
+    private fun checkForAppUpdate() {
+        executor.execute {
+            val result = runCatching { api.get("/api/app/config") }.getOrNull() ?: return@execute
+            val latest = result.jsonOrNull()?.optJSONObject("config")?.optJSONObject("latest_android")
+                ?: return@execute
+            val latestCode = latest.optLong("version_code", 0L)
+            val latestVersion = latest.optString("version").takeIf { it.isNotBlank() } ?: return@execute
+            if (!result.ok || latestCode <= installedVersionCode()) return@execute
+            val prefs = getSharedPreferences("app_update", MODE_PRIVATE)
+            val snoozed = prefs.getLong("dismissed_code", 0L) >= latestCode &&
+                System.currentTimeMillis() - prefs.getLong("dismissed_at", 0L) < UPDATE_SNOOZE_MS
+            if (snoozed) return@execute
+            mainHandler.post {
+                if (!isFinishing && !isDestroyed) showUpdateDialog(latestVersion, latestCode)
+            }
+        }
+    }
+
+    private fun showUpdateDialog(version: String, versionCode: Long) {
+        if (isFinishing || updateDialog?.isShowing == true) return
+        updateDialog = AlertDialog.Builder(this)
+            .setTitle("Mise à jour disponible")
+            .setMessage("ORACXPRED $version est disponible sur le site.\nVersion installée : ${installedVersionName()}.")
+            .setNegativeButton("Plus tard") { _, _ ->
+                getSharedPreferences("app_update", MODE_PRIVATE).edit()
+                    .putLong("dismissed_code", versionCode)
+                    .putLong("dismissed_at", System.currentTimeMillis())
+                    .apply()
+            }
+            .setPositiveButton("Télécharger") { _, _ ->
+                runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$SERVER_ORIGIN/telecharger"))) }
+                    .onFailure { Toast.makeText(this, "Impossible d’ouvrir la page de téléchargement.", Toast.LENGTH_LONG).show() }
+            }
+            .show()
+    }
+
     private fun showSettings() {
         if (!hasSession()) { showLogin("Connectez-vous pour accéder aux paramètres de votre compte."); return }
         updateNavActive("profile")
@@ -2272,7 +2321,7 @@ class MainActivity : Activity() {
             menuRow(R.drawable.ic_person, "Informations du compte", "Nom, e-mail et photo") { openPortal("/profile") },
             menuRow(R.drawable.ic_shield, "Mot de passe", "Modifier depuis Mon profil") { openPortal("/profile") },
         )), fullWidth().also { it.bottomMargin = dp(16) })
-        val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "—"
+        val version = installedVersionName()
         content.addView(messageCard("ORACXPRED Android · version $version\nVos données restent liées à votre compte ORACXPRED."), fullWidth().also { it.bottomMargin = dp(14) })
         content.addView(dangerButton("Se déconnecter") { logout() }, fullWidth())
     }
