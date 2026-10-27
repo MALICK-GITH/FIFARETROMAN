@@ -1039,7 +1039,7 @@ def tracking_page():
     return render_template_string(TRACKING_TEMPLATE)
 
 
-ANDROID_APP_VERSION = '1.3.0'
+ANDROID_APP_VERSION = '1.3.1'
 ANDROID_APP_PACKAGE = 'com.oracxpred.android'
 ANDROID_APP_UPDATED = '27/10/2026'
 ANDROID_APK_DIR = os.path.join(app.static_folder, 'downloads')
@@ -1916,6 +1916,9 @@ def api_generate_coupon():
     providers = [{"name": name, **stats} for name, stats in provider_summary.items()]
     credits_to_use = 1 if access_state == "trial" else len(picks)
     if picks and access_state in ("trial", "credit") and credits_to_use > 0:
+        # Une seule confirmation en attente par utilisateur : un ancien bouton
+        # encore affiché dans un autre onglet ne doit pas débiter après coup.
+        PendingCoupon.query.filter_by(user_id=user.id).delete(synchronize_session=False)
         confirmation_token = secrets.token_urlsafe(32)
         pending_payload = {
             "picks": picks, "providers": providers, "feed": feed_metadata,

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.ORACXPRED" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorPrimary">#5B64D8</item>
+        <item name="android:colorPrimaryDark">#F4F5FA</item>
+        <item name="android:colorAccent">#5B64D8</item>
+        <item name="android:windowBackground">#F4F5FA</item>
+        <item name="android:statusBarColor">#FFFFFF</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:alertDialogTheme">@style/Theme.ORACXPRED.Dialog</item>
+    </style>
+
+    <style name="Theme.ORACXPRED.Dialog" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#5B64D8</item>
+        <item name="android:colorPrimary">#5B64D8</item>
+    </style>
+
+    <style name="Theme.ORACXPRED.BottomSheet" parent="@android:style/Theme.Material.Light.Dialog.NoActionBar">
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowIsFloating">false</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:backgroundDimEnabled">true</item>
+        <item name="android:windowSoftInputMode">adjustResize</item>
+    </style>
+</resources>

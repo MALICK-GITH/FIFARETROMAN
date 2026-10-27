@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "1095310082007",
+    "project_id": "oracxpred-prediction",
+    "storage_bucket": "oracxpred-prediction.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1095310082007:android:aa14c7f00d8fae2f251592",
+        "android_client_info": {
+          "package_name": "com.oracxpred.android"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAscbQqw7Rxi48hW_S4xmx4Iqqzz1cuLBw"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

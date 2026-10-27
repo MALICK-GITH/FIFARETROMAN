@@ -1,0 +1,4151 @@
+package com.oracxpred.android
+
+import android.Manifest
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Context
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.Typeface
+import android.os.Bundle
+import android.content.Intent
+import android.content.ContentValues
+import android.content.ContentUris
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.os.Build
+import android.provider.MediaStore
+import android.util.Base64
+import android.util.LruCache
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.ViewOutlineProvider
+import android.widget.*
+import android.webkit.CookieManager as WebCookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.webkit.ValueCallback
+import android.webkit.WebView as AndroidWebView
+import android.graphics.BitmapFactory
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Outline
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.drawable.GradientDrawable
+import java.io.File
+import java.io.FileOutputStream
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.net.CookieHandler
+import java.net.CookieManager
+import java.net.CookiePolicy
+import java.net.HttpCookie
+import java.net.HttpURLConnection
+import java.io.ByteArrayInputStream
+import java.net.URL
+import java.net.URLDecoder
+import java.net.URLEncoder
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.nio.charset.StandardCharsets
+import java.security.KeyStore
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import javax.net.ssl.SSLException
+
+internal const val SERVER_ORIGIN = "https://fifaretroman-53gf.onrender.com"
+private const val REQUEST_EXPORT = 4817
+private const val REQUEST_PROFILE_IMAGE = 4818
+private const val REQUEST_PDF_EXPORT = 4819
+private const val REQUEST_WEB_FILE_PICKER = 4820
+private const val REQUEST_NOTIFICATIONS = 4821
+private const val REQUEST_SAVE_GALLERY = 4822
+// Palette alignée sur le site ORACXPRED (thème clair, accents violets).
+private val NAVY = Color.rgb(244, 245, 250)      // fond général #F4F5FA
+private val PANEL = Color.rgb(255, 255, 255)     // cartes blanches
+private val LIME = Color.rgb(91, 100, 216)       // accent principal #5B64D8
+private val MUTED = Color.rgb(92, 102, 122)      // texte secondaire contrasté #5C667A
+private val WHITE = Color.rgb(39, 49, 73)        // texte principal #273149
+private val LINE = Color.rgb(229, 232, 241)      // bordures #E5E8F1
+private val SOFT = Color.rgb(250, 251, 254)      // champs #FAFBFE
+private val SOFT_PURPLE = Color.rgb(240, 241, 255)
+private val ACCENT_DARK = Color.rgb(89, 101, 199)
+private val GRADIENT_START = Color.rgb(102, 126, 234)
+private val GRADIENT_END = Color.rgb(118, 75, 162)
+private val INPUT_HINT = Color.rgb(110, 120, 140)
+private val SUCCESS = Color.rgb(21, 128, 92)
+private val WARN = Color.rgb(138, 90, 18)
+private val DANGER = Color.rgb(184, 62, 73)
+private val LIVE_BG = Color.rgb(255, 241, 237)
+private val LIVE_TEXT = Color.rgb(168, 67, 47)
+
+class MainActivity : Activity() {
+    private val executor = Executors.newSingleThreadExecutor()
+    private val logoExecutor = Executors.newFixedThreadPool(8)
+    private val logoPending = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val logoFailed = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val logoCache = object : LruCache<String, android.graphics.Bitmap>(4096) {
+        override fun sizeOf(key: String, value: android.graphics.Bitmap): Int = maxOf(1, value.byteCount / 1024)
+    }
+    private data class BookQuote(val odds: String, val indicator: String?)
+    private data class ProfileHeroRefs(val view: View, val name: TextView, val badge: TextView, val avatarHost: FrameLayout)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val cookies = CookieManager(null, CookiePolicy.ACCEPT_ORIGINAL_SERVER)
+    private lateinit var api: ApiClient
+    private lateinit var content: LinearLayout
+    private lateinit var statusText: TextView
+    private var busyOverlay: ProgressBar? = null
+    private var currentMatches = JSONArray()
+    private var predictionImageData: JSONObject? = null
+    private var predictionImageMatchId: String? = null
+    private var assistantMessages = JSONArray()
+    private var pendingExport: Pair<String, String>? = null
+    private var pendingGallerySave: File? = null
+    private var pendingPdfExport: Pair<String, ByteArray>? = null
+    private var pendingWebFileCallback: ValueCallback<Array<Uri>>? = null
+    private var profilePhotoUri: Uri? = null
+    private var profileAvatarUrl: String? = null
+    private var profileDisplayName = ""
+    private var isAdminAccount = false
+    private var currentUserId: Int? = null
+    private var adminWebView: WebView? = null
+    private var lastCouponSettings = JSONObject()
+    private var currentRoute = "home"
+    private val navItems = LinkedHashMap<String, View>()
+    private val preferenceSwitches = LinkedHashMap<String, CheckBox>()
+    private var contentGeneration = 0
+    private var headerHeightPx = 0
+    private var navHeightPx = 0
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        CookieHandler.setDefault(cookies)
+        api = ApiClient(cookies)
+        CookieVault(this).restore(cookies, URL(SERVER_ORIGIN))
+        // À partir d’Android 11, on gère nous-mêmes les marges système pour
+        // que la barre d’onglets ne passe jamais sous la barre de navigation.
+        if (Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false)
+        createShell()
+        // La DecorView doit exister avant d’accéder au contrôleur des barres système,
+        // sinon certains appareils lèvent une NullPointerException au démarrage.
+        configureSystemBars()
+        NotificationScheduler.initialize(this)
+        DeviceRegistrar.refresh(this)
+        val launchRoute = intent?.getStringExtra(EXTRA_NOTIFICATION_ROUTE)
+        if (hasSession()) {
+            statusText.text = "Connecté"
+            registerDevice()
+            NotificationScheduler.scheduleImmediate(this)
+            NotificationScheduler.syncKickoffSchedules(this)
+            val launchGeneration = contentGeneration
+            refreshAccountRole {
+                if (launchRoute.isNullOrBlank()) {
+                    if (launchGeneration == contentGeneration && currentRoute == "home") showMatches(load = true)
+                } else {
+                    intent?.removeExtra(EXTRA_NOTIFICATION_ROUTE)
+                    navigateNative(launchRoute)
+                }
+            }
+        } else {
+            if (launchRoute.isNullOrBlank()) showMatches(load = true)
+            else {
+                intent?.removeExtra(EXTRA_NOTIFICATION_ROUTE)
+                navigateNative(launchRoute)
+            }
+        }
+        maybeRequestNotificationPermission()
+    }
+
+    private fun createShell() {
+        val scale = resources.configuration.fontScale.coerceIn(1f, 2.2f)
+        headerHeightPx = dp((62 + (scale - 1f) * 44f).toInt())
+        val navItemHeight = dp((50 + (scale - 1f) * 12f).toInt())
+        val navBarHeight = navItemHeight + dp(8)
+        navHeightPx = navBarHeight + dp(12)
+        val sidePadding = contentSidePadding()
+        val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        // Certains appareils dessinent la barre d’onglets derrière la barre de
+        // navigation gestuelle. On réserve sa hauteur même si les encarts
+        // système ne sont pas transmis au contenu.
+        val navBarFallback = resources.getIdentifier("navigation_bar_height", "dimen", "android")
+            .let { if (it > 0) resources.getDimensionPixelSize(it) else 0 }
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(NAVY)
+            setPadding(0, 0, 0, navBarFallback)
+            // Le contenu occupe tout l’écran : on réserve explicitement la
+            // barre d’état et la barre de navigation pour rester lisible.
+            if (Build.VERSION.SDK_INT >= 30) {
+                setOnApplyWindowInsetsListener { view, insets ->
+                    val bars = insets.getInsets(WindowInsets.Type.systemBars())
+                    view.setPadding(bars.left, bars.top, bars.right,
+                        maxOf(bars.bottom, navBarFallback))
+                    insets
+                }
+            }
+        }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(sidePadding, dp(11), sidePadding, dp(11))
+            setBackgroundColor(PANEL)
+            elevation = dp(2).toFloat()
+        }
+        val identity = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        identity.addView(label("ORACXPRED", 19f, LIME, bold = true).apply { letterSpacing = 0.02f })
+        identity.addView(label("PRONOSTICS FOOTBALL", 9f, MUTED, bold = true).apply { letterSpacing = 0.08f })
+        header.addView(identity, LinearLayout.LayoutParams(0, -2, 1f))
+        statusText = label("Connexion requise", 11f, ACCENT_DARK, bold = true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            maxLines = 2
+            minHeight = dp(48)
+            maxWidth = dp(190)
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            background = pillBackground(SOFT_PURPLE)
+            isFocusable = true
+        }
+        statusText.setOnClickListener { if (hasSession()) showMore() else showLogin() }
+        header.addView(statusText, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(10) })
+        root.addView(header, LinearLayout.LayoutParams(-1, headerHeightPx))
+
+        val scroll = ScrollView(this).apply { setFillViewport(true); clipToPadding = false }
+        content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(sidePadding, dp(if (landscape) 14 else 20), sidePadding, dp(if (landscape) 18 else 28))
+        }
+        scroll.addView(content)
+        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        val nav = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(dp(5), dp(5), dp(5), dp(5))
+            background = GradientDrawable().apply { setColor(PANEL); cornerRadius = dp(19).toFloat(); setStroke(dp(1), LINE) }
+            elevation = dp(10).toFloat()
+        }
+        val navItemsSpec = listOf(
+            Triple("home", "▦", "Matchs"), Triple("tracking", "⌁", "Suivi"),
+            Triple("coupon", "▤", "Coupon"), Triple("notifications", "♧", "Alertes"),
+            Triple("subscription", "¤", "Crédits"), Triple("profile", "●", "Profil")
+        )
+        navItemsSpec.forEach { (route, _, title) ->
+            val button = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setPadding(dp(2), dp(3), dp(2), dp(3))
+                isClickable = true
+                isFocusable = true
+                minimumHeight = dp(48)
+                contentDescription = title
+                setOnClickListener { navigateNative(route) }
+            }
+            button.addView(NavIconView(this, route), LinearLayout.LayoutParams(dp(19), dp(19)))
+            button.addView(label(title, 9f, MUTED, bold = true).apply { gravity = Gravity.CENTER })
+            button.tag = route
+            navItems[route] = button
+            nav.addView(button, LinearLayout.LayoutParams(0, navItemHeight, 1f))
+        }
+        val navWidth = dp(minOf(resources.configuration.screenWidthDp - 20, 720).coerceAtLeast(280))
+        val navWrap = FrameLayout(this).apply {
+            setPadding(dp(10), dp(4), dp(10), dp(8))
+            setBackgroundColor(Color.TRANSPARENT)
+            addView(nav, FrameLayout.LayoutParams(navWidth, navBarHeight, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
+        }
+        root.addView(navWrap, LinearLayout.LayoutParams(-1, navHeightPx))
+        setContentView(root)
+        updateNavActive("home")
+        applyAuthNavigation()
+    }
+
+    /** Les onglets de compte restent visibles uniquement lorsqu'une session existe. */
+    private fun applyAuthNavigation() {
+        val loggedIn = hasSession()
+        listOf("tracking", "notifications").forEach { route ->
+            navItems[route]?.visibility = if (loggedIn) View.VISIBLE else View.GONE
+        }
+    }
+
+    private fun updateNavActive(route: String) {
+        currentRoute = route
+        val nav = (content.parent as? ScrollView)?.parent as? LinearLayout
+        val wrap = nav?.getChildAt(nav.childCount - 1) as? FrameLayout
+        val bar = wrap?.getChildAt(0) as? LinearLayout ?: return
+        for (i in 0 until bar.childCount) {
+            val item = bar.getChildAt(i) as? LinearLayout ?: continue
+            val active = item.tag == route
+            item.background = if (active) GradientDrawable().apply { setColor(SOFT_PURPLE); cornerRadius = dp(12).toFloat() } else null
+            (item.getChildAt(0) as? NavIconView)?.iconColor = if (active) ACCENT_DARK else MUTED
+            (item.getChildAt(1) as? TextView)?.setTextColor(if (active) ACCENT_DARK else MUTED)
+        }
+    }
+
+    private fun showMatches(load: Boolean) {
+        updateNavActive("home")
+        clearContent()
+        sectionTitle("Matchs en direct", "Flux de matchs de la plateforme")
+        val refresh = actionButton("Actualiser les matchs") { showMatches(true) }
+        content.addView(refresh, fullWidth())
+        if (!load) return
+        content.addView(label("Chargement du flux…", 14f, MUTED).withMargin(top = 14))
+        val generation = contentGeneration
+        request("Chargement des matchs…", { api.get("/api/feed") }) { result ->
+            if (generation != contentGeneration) return@request
+            clearContent()
+            sectionTitle("Matchs en direct", "Flux de matchs de la plateforme")
+            if (isAdminAccount) content.addView(actionButton("🛡️ Espace administrateur") { showAdminMenu() }, fullWidth().also { it.bottomMargin = dp(9) })
+            content.addView(actionButton("Actualiser les matchs") { showMatches(true) }, fullWidth())
+            val json = result.jsonOrNull()
+            if (!result.ok || json == null || !json.optBoolean("Success")) {
+                content.addView(messageCard(result.errorMessage("Le flux de matchs est indisponible.")))
+                return@request
+            }
+            val matches = json.optJSONArray("Value") ?: JSONArray()
+            currentMatches = matches
+            preloadVisibleLogos(matches)
+            val stale = json.optBoolean("stale")
+            content.addView(label(if (stale) "Flux temporairement en cache" else "${matches.length()} matchs reçus", 12f, MUTED).withMargin(top = 12, bottom = 10))
+            val leagues = (0 until matches.length()).mapNotNull { matches.optJSONObject(it)?.let(::leagueOf) }.distinct().sorted()
+            val sports = (0 until matches.length()).mapNotNull { matches.optJSONObject(it)?.let(::sportOf) }.distinct().sorted()
+            val filters = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_VERTICAL }
+            val firstFilterRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            val sportFilter = spinner(listOf("Tous les sports") + sports, "Filtrer par sport")
+            val statusFilter = spinner(listOf("Tous les statuts", "À venir", "En direct", "Terminés"), "Filtrer par statut")
+            val leagueFilter = spinner(listOf("Toutes les ligues") + leagues, "Filtrer par ligue")
+            // Avec une police système agrandie, deux menus côte à côte deviennent
+            // illisibles : on les empile pour conserver les libellés complets.
+            val stackFilters = resources.configuration.fontScale > 1.05f || resources.configuration.screenWidthDp < 380
+            if (stackFilters) {
+                filters.addView(sportFilter, fullWidth().also { it.bottomMargin = dp(5) })
+                filters.addView(statusFilter, fullWidth().also { it.bottomMargin = dp(5) })
+            } else {
+                firstFilterRow.addView(sportFilter, LinearLayout.LayoutParams(0, dp(52), 1f))
+                firstFilterRow.addView(statusFilter, LinearLayout.LayoutParams(0, dp(52), 1f).apply { leftMargin = dp(6) })
+                filters.addView(firstFilterRow, fullWidth())
+            }
+            filters.addView(leagueFilter, fullWidth().also { it.topMargin = dp(5) })
+            content.addView(filters, fullWidth().also { it.topMargin = dp(10); it.bottomMargin = dp(8) })
+            val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            content.addView(list, fullWidth())
+            var matchPage = 1
+            val matchesPerPage = 20
+            fun renderFiltered() {
+                list.removeAllViews()
+                val selectedSport = sportFilter.selectedItem?.toString()
+                val selectedLeague = leagueFilter.selectedItem?.toString()
+                val selectedStatus = statusFilter.selectedItemPosition
+                val filtered = ArrayList<JSONObject>()
+                for (i in 0 until matches.length()) {
+                    val match = matches.optJSONObject(i) ?: continue
+                    if (selectedSport != "Tous les sports" && sportOf(match) != selectedSport) continue
+                    if (selectedLeague != "Toutes les ligues" && leagueOf(match) != selectedLeague) continue
+                    val status = matchStatus(match)
+                    if (selectedStatus == 1 && status != "À venir") continue
+                    if (selectedStatus == 2 && status != "En direct") continue
+                    if (selectedStatus == 3 && status != "Terminé") continue
+                    filtered.add(match)
+                }
+                val pageCount = maxOf(1, (filtered.size + matchesPerPage - 1) / matchesPerPage)
+                matchPage = matchPage.coerceIn(1, pageCount)
+                val pageItems = filtered.drop((matchPage - 1) * matchesPerPage).take(matchesPerPage)
+                if (isWideLayout && resources.configuration.fontScale <= 1.3f) {
+                    pageItems.chunked(2).forEach { pair ->
+                        val row = LinearLayout(this@MainActivity).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                        }
+                        pair.forEachIndexed { index, match ->
+                            row.addView(matchCard(match), LinearLayout.LayoutParams(0, -2, 1f).apply {
+                                if (index > 0) leftMargin = dp(11)
+                            })
+                        }
+                        if (pair.size == 1) {
+                            row.addView(View(this@MainActivity), LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(11) })
+                        }
+                        list.addView(row, fullWidth().also { it.bottomMargin = dp(11) })
+                    }
+                } else {
+                    pageItems.forEach { match ->
+                        list.addView(matchCard(match), fullWidth().also { it.bottomMargin = dp(11) })
+                    }
+                }
+                if (filtered.isEmpty()) list.addView(messageCard("Aucun match ne correspond aux filtres."))
+                else {
+                    val pager = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+                    pager.addView(secondaryButton("Précédent") { matchPage--; renderFiltered() }.apply { isEnabled = matchPage > 1 }, LinearLayout.LayoutParams(0, dp(46), 1f))
+                    pager.addView(label("Page $matchPage / $pageCount", 12f, MUTED).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(dp(110), dp(46)))
+                    pager.addView(secondaryButton("Suivant") { matchPage++; renderFiltered() }.apply { isEnabled = matchPage < pageCount }, LinearLayout.LayoutParams(0, dp(46), 1f))
+                    list.addView(pager, fullWidth().also { it.topMargin = dp(3) })
+                }
+            }
+            val filterListener = object : android.widget.AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) { matchPage = 1; renderFiltered() }
+                override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
+            }
+            sportFilter.onItemSelectedListener = filterListener
+            leagueFilter.onItemSelectedListener = filterListener
+            statusFilter.onItemSelectedListener = filterListener
+            renderFiltered()
+        }
+    }
+
+    private fun matchCard(match: JSONObject): View {
+        val card = cardColumn()
+        val league = leagueOf(match)
+        val home = match.optString("O1", "Domicile")
+        val away = match.optString("O2", "Extérieur")
+        val status = matchStatus(match)
+        val score = match.optJSONObject("SC")?.optJSONObject("FS")
+
+        // En-tête : ligue, sport et pastille de statut, comme les cartes du site.
+        val leagueRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        leagueRow.addView(logoView(feedLogoUrl(match, "CHIMG", "LI", "logo_leagues"), league, 20), LinearLayout.LayoutParams(dp(20), dp(20)))
+        sportLogoUrl(match).takeIf(String::isNotBlank)?.let { leagueRow.addView(logoView(it, sportOf(match), 18), LinearLayout.LayoutParams(dp(18), dp(18)).apply { leftMargin = dp(5) }) }
+        leagueRow.addView(label("${league.uppercase(java.util.Locale.FRENCH)} · ${sportOf(match)}", 10f, MUTED, bold = true).apply {
+            setPadding(dp(6), 0, 0, 0)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        leagueRow.addView(statusPill(status), LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
+        card.addView(leagueRow)
+        card.addView(label(kickoff(match.optLong("S", 0)), 10f, MUTED).withMargin(top = 3))
+
+        // Ligne de score : logos ronds, noms d’équipes et score central.
+        // Avec une police très agrandie, deux équipes côte à côte ne laissent
+        // pas assez de place aux noms : on passe sur deux lignes lisibles.
+        val largeTeams = resources.configuration.fontScale > 1.3f
+        val scoreline = LinearLayout(this).apply {
+            orientation = if (largeTeams) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+            gravity = if (largeTeams) Gravity.CENTER_HORIZONTAL else Gravity.CENTER_VERTICAL
+        }
+        val scoreText = if (status != "À venir" && score != null) "${score.optString("S1", "–")} : ${score.optString("S2", "–")}" else "VS"
+        val scoreView = label(scoreText, 15f, ACCENT_DARK, bold = true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(7), dp(10), dp(7))
+            background = roundedFill(SOFT_PURPLE, 10)
+        }
+        if (largeTeams) {
+            scoreline.addView(teamBlock(home, feedLogoUrl(match, "O1IMG", "O1I", "logo_teams"), awaySide = false), fullWidth())
+            scoreline.addView(scoreView, LinearLayout.LayoutParams(-2, -2).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                topMargin = dp(7)
+                bottomMargin = dp(7)
+            })
+            scoreline.addView(teamBlock(away, feedLogoUrl(match, "O2IMG", "O2I", "logo_teams"), awaySide = false), fullWidth())
+        } else {
+            scoreline.addView(teamBlock(home, feedLogoUrl(match, "O1IMG", "O1I", "logo_teams"), awaySide = false), LinearLayout.LayoutParams(0, -2, 1f))
+            scoreline.addView(scoreView, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6); rightMargin = dp(6) })
+            scoreline.addView(teamBlock(away, feedLogoUrl(match, "O2IMG", "O2I", "logo_teams"), awaySide = true), LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        card.addView(scoreline, fullWidth().also { it.topMargin = dp(11); it.bottomMargin = dp(11) })
+
+        // Cotes 1X2 dans des puces claires.
+        val odds = oddsMap(match)
+        if (odds.isNotEmpty()) {
+            val oddsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            listOf(1 to "1", 2 to "X", 3 to "2").forEachIndexed { index, entry ->
+                val chip = label("${entry.second}   ${odds[entry.first] ?: "—"}", 11f, ACCENT_DARK, bold = true).apply {
+                    gravity = Gravity.CENTER
+                    setPadding(dp(6), dp(8), dp(6), dp(8))
+                    background = softBox(9)
+                }
+                oddsRow.addView(chip, LinearLayout.LayoutParams(0, -2, 1f).apply { if (index > 0) leftMargin = dp(6) })
+            }
+            card.addView(oddsRow, fullWidth())
+        }
+
+        card.addView(actionButton("Détails et analyse") { showMatchDetail(match) }, fullWidth().also { it.topMargin = dp(11) })
+        // Toute la carte reste cliquable, comme les cartes de match du site.
+        card.isClickable = true
+        card.isFocusable = true
+        card.contentDescription = "Match $home contre $away, $league, $status. Ouvrir le détail et l’analyse."
+        card.setOnClickListener { showMatchDetail(match) }
+        return card
+    }
+
+    private fun teamBlock(name: String, logoUrl: String, awaySide: Boolean): LinearLayout {
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val logo = logoView(logoUrl, name, 32)
+        val text = label(name, 14f, WHITE, bold = true).apply {
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            gravity = if (awaySide) Gravity.RIGHT else Gravity.LEFT
+            setPadding(if (awaySide) 0 else dp(7), 0, if (awaySide) dp(7) else 0, 0)
+        }
+        if (awaySide) {
+            row.addView(text, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(logo, LinearLayout.LayoutParams(dp(32), dp(32)))
+        } else {
+            row.addView(logo, LinearLayout.LayoutParams(dp(32), dp(32)))
+            row.addView(text, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        return row
+    }
+
+    private fun statusPill(status: String): TextView {
+        val (background, foreground) = when (status) {
+            "En direct" -> LIVE_BG to LIVE_TEXT
+            "Terminé" -> Color.rgb(238, 240, 245) to Color.rgb(98, 108, 128)
+            else -> SOFT_PURPLE to Color.rgb(98, 84, 181)
+        }
+        return label(status.uppercase(java.util.Locale.FRENCH), 9f, foreground, bold = true).apply {
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            this.background = pillBackground(background)
+        }
+    }
+
+    private fun feedLogoUrl(match: JSONObject, fileKey: String, idKey: String?, folder: String): String {
+        val raw = when (val value = match.opt(fileKey)) {
+            is JSONArray -> value.optString(0)
+            is JSONObject -> value.optString("File", value.optString("Name", value.optString("F")))
+            else -> value?.toString().orEmpty()
+        }
+        val direct = raw.takeIf { it.startsWith("https://", true) || it.startsWith("http://", true) }
+            ?.let { runCatching { URL(it).host.lowercase(java.util.Locale.ROOT) to it }.getOrNull() }
+        if (direct != null && direct.first in setOf("fifaretroman-53gf.onrender.com", "888starz.bet", "www.888starz.bet", "logo-shield-buddy.lovable.app")) return direct.second
+        var file = raw.replace('\\', '/').substringAfterLast('/').takeIf { it.matches(Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")) }
+        if (file.isNullOrBlank() && idKey != null) {
+            val id = match.optString(idKey).takeIf { it.matches(Regex("[1-9][0-9]{0,11}")) }
+            if (id != null) file = "$id.png"
+        }
+        if (file == null) return ""
+        if (folder == "logo_leagues") {
+            val id = match.optString("LI").takeIf { it.matches(Regex("[1-9][0-9]{0,11}")) }.orEmpty()
+            val name = match.optString("LE", match.optString("L"))
+            return "https://logo-shield-buddy.lovable.app/api/logo/championship?id=${Uri.encode(id)}&img=${Uri.encode(file)}&name=${Uri.encode(name)}"
+        }
+        if (folder == "logo_teams") {
+            // Le site utilise ce relais pour les logos d’équipes ; le proxy 888Starz
+            // peut renvoyer une erreur 502 sans que cela bloque l’affichage.
+            val id = idKey?.let { match.optString(it) }.orEmpty()
+            val nameKey = idKey?.removeSuffix("I").orEmpty()
+            val name = match.optString(nameKey + "E").ifBlank { match.optString(nameKey) }
+            return "https://logo-shield-buddy.lovable.app/api/logo/team?id=${Uri.encode(id)}&img=${Uri.encode(file)}&name=${Uri.encode(name)}&size=small"
+        }
+        return "$SERVER_ORIGIN/api/888starz-logo/sfiles/$folder/${Uri.encode(file)}"
+    }
+
+    private fun sportLogoUrl(match: JSONObject): String {
+        val asset = match.optString("SIMG").replace('\\', '/')
+        if (!asset.startsWith("/genfiles/cms/")) return ""
+        val filename = asset.removePrefix("/genfiles/cms/")
+        if (!filename.matches(Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,127}"))) return ""
+        return "$SERVER_ORIGIN/api/888starz-logo/genfiles/cms/${Uri.encode(filename)}"
+    }
+
+    private fun logoView(url: String, description: String, sizeDp: Int): ImageView {
+        val image = ImageView(this).apply {
+            contentDescription = "$description logo"
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setPadding(dp(2), dp(2), dp(2), dp(2))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(SOFT_PURPLE)
+                setStroke(dp(1), LINE)
+            }
+            tag = url
+        }
+        if (url.isNotBlank()) loadLogo(url, image)
+        return image
+    }
+
+    private fun loadLogo(url: String, target: ImageView, fallback: String = "") {
+        target.tag = url
+        logoCache.get(url)?.let { target.setImageBitmap(it); return }
+        if (url in logoFailed) return
+        val disk = logoDiskFile(url)
+        if (disk.isFile) BitmapFactory.decodeFile(disk.absolutePath)?.let {
+            logoCache.put(url, it)
+            target.setImageBitmap(it)
+            return
+        }
+        if (!logoPending.add(url)) {
+            mainHandler.postDelayed({
+                val cached = logoCache.get(url)
+                if (cached != null && target.tag == url) target.setImageBitmap(cached)
+                else if (logoPending.contains(url) && target.tag == url) loadLogo(url, target, fallback)
+            }, 180)
+            return
+        }
+        logoExecutor.execute {
+            try {
+                val bitmap = downloadLogo(url) ?: fallback.takeIf(String::isNotBlank)?.let(::downloadLogo)
+                if (bitmap != null) {
+                    logoFailed.remove(url)
+                    logoCache.put(url, bitmap)
+                    runCatching { disk.parentFile?.mkdirs(); FileOutputStream(disk).use { output -> bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 92, output) } }
+                    mainHandler.post { if (target.tag == url) target.setImageBitmap(bitmap) }
+                } else logoFailed.add(url)
+            } finally {
+                logoPending.remove(url)
+            }
+        }
+    }
+
+    private fun preloadVisibleLogos(matches: JSONArray) {
+        val urls = LinkedHashSet<String>()
+        for (i in 0 until minOf(matches.length(), 20)) {
+            val match = matches.optJSONObject(i) ?: continue
+            urls.add(feedLogoUrl(match, "O1IMG", "O1I", "logo_teams"))
+            urls.add(feedLogoUrl(match, "O2IMG", "O2I", "logo_teams"))
+            urls.add(feedLogoUrl(match, "CHIMG", "LI", "logo_leagues"))
+        }
+        urls.filter(String::isNotBlank).forEach { url ->
+            if (logoCache.get(url) == null && url !in logoFailed && !logoDiskFile(url).exists() && logoPending.add(url)) logoExecutor.execute {
+                try { downloadLogo(url)?.let { bitmap -> logoCache.put(url, bitmap); val disk = logoDiskFile(url); disk.parentFile?.mkdirs(); FileOutputStream(disk).use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 92, it) } } } finally { logoPending.remove(url) }
+            }
+        }
+    }
+
+    private fun logoDiskFile(url: String): File = File(File(cacheDir, "oracxpred-logos"), "${url.hashCode().toUInt()}.png")
+
+    private fun downloadLogo(value: String): android.graphics.Bitmap? = runCatching<Bitmap?> {
+        val target = if (value.startsWith("/")) URL(SERVER_ORIGIN.trimEnd('/') + value) else URL(value)
+        val host = target.host.lowercase(java.util.Locale.ROOT)
+        require(host == "fifaretroman-53gf.onrender.com" || host == "logo-shield-buddy.lovable.app" || host == "888starz.bet" || host == "www.888starz.bet")
+        val connection = (target.openConnection() as HttpURLConnection).apply { connectTimeout = 1500; readTimeout = 2500; instanceFollowRedirects = true; setRequestProperty("User-Agent", "ORACXPRED-Android/1.3"); setRequestProperty("Accept", "image/*") }
+        try {
+            if (connection.responseCode !in 200..299) return@runCatching null
+            val bytes = connection.inputStream.use { it.readBytes() }
+            val mime = connection.contentType.orEmpty().lowercase(java.util.Locale.ROOT)
+            if (mime.contains("svg") || bytes.take(256).toByteArray().toString(Charsets.UTF_8).contains("<svg", ignoreCase = true)) {
+                val svg = com.caverock.androidsvg.SVG.getFromInputStream(ByteArrayInputStream(bytes))
+                val picture = svg.renderToPicture(192, 192)
+                Bitmap.createBitmap(192, 192, Bitmap.Config.ARGB_8888).also { Canvas(it).drawPicture(picture) }
+            } else BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        } finally { connection.disconnect() }
+    }.getOrNull()
+
+    private fun showMatchDetail(match: JSONObject) {
+        val id = match.optString("I")
+        clearContent()
+        sectionTitle("Détail du match", leagueOf(match))
+        val card = cardColumn()
+        val teams = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val home = match.optString("O1", "Domicile")
+        val away = match.optString("O2", "Extérieur")
+        val homeBlock = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; addView(logoView(feedLogoUrl(match, "O1IMG", "O1I", "logo_teams"), home, 44), LinearLayout.LayoutParams(dp(44), dp(44))); addView(label(home, 15f, WHITE, bold = true).apply { gravity = Gravity.CENTER; maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }.withMargin(top = 5)) }
+        val awayBlock = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; addView(logoView(feedLogoUrl(match, "O2IMG", "O2I", "logo_teams"), away, 44), LinearLayout.LayoutParams(dp(44), dp(44))); addView(label(away, 15f, WHITE, bold = true).apply { gravity = Gravity.CENTER; maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }.withMargin(top = 5)) }
+        teams.addView(homeBlock, LinearLayout.LayoutParams(0, -2, 1f))
+        teams.addView(label("VS", 11f, MUTED, bold = true).apply { setPadding(dp(8), 0, dp(8), 0) })
+        teams.addView(awayBlock, LinearLayout.LayoutParams(0, -2, 1f))
+        card.addView(teams)
+        val leagueRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(8), 0, 0) }
+        leagueRow.addView(logoView(feedLogoUrl(match, "CHIMG", "LI", "logo_leagues"), leagueOf(match), 22), LinearLayout.LayoutParams(dp(22), dp(22)))
+        sportLogoUrl(match).takeIf(String::isNotBlank)?.let { leagueRow.addView(logoView(it, sportOf(match), 18), LinearLayout.LayoutParams(dp(18), dp(18)).apply { leftMargin = dp(5) }) }
+        leagueRow.addView(label("${leagueOf(match)} · ${sportOf(match)}", 11f, LIME).apply { setPadding(dp(6), 0, 0, 0) })
+        card.addView(leagueRow)
+        card.addView(label("${matchStatus(match)} · ${kickoff(match.optLong("S", 0))}", 12f, MUTED).withMargin(top = 8))
+        val score = match.optJSONObject("SC")?.optJSONObject("FS")
+        if (matchStatus(match) != "À venir" && score != null) card.addView(label("Score · ${score.optString("S1", "–")} : ${score.optString("S2", "–")}", 15f, LIME, bold = true).withMargin(top = 8))
+        val odds = odds1x2(match)
+        card.addView(label("Cotes 1X2 · ${odds.ifBlank { "indisponibles" }}", 13f, WHITE).withMargin(top = 8))
+        content.addView(card, fullWidth().also { it.bottomMargin = dp(12) })
+        // Le suivi et l’assistant sont liés au compte : pour un invité, on
+        // propose la connexion au lieu d’une action qui échouerait en 401.
+        if (hasSession()) {
+            content.addView(secondaryButton("Suivre ce match") { toggleFollow(match) }, fullWidth().also { it.bottomMargin = dp(8) })
+        } else {
+            content.addView(secondaryButton("Se connecter pour suivre ce match") { showLogin("Connectez-vous pour suivre ce match et recevoir ses alertes.") }, fullWidth().also { it.bottomMargin = dp(8) })
+        }
+        content.addView(actionButton("Afficher l’analyse IA du match") { requestMatchAnalysis(match) }, fullWidth().also { it.bottomMargin = dp(8) })
+        content.addView(secondaryButton("Cotes, statistiques et comparaison") { showMatchAnalytics(match) }, fullWidth().also { it.bottomMargin = dp(8) })
+        content.addView(secondaryButton("Créer l’image du match dans ma galerie") { saveMatchImage(match) }, fullWidth().also { it.bottomMargin = dp(8) })
+        content.addView(secondaryButton("Partager le lien du match") {
+            val share = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, "${match.optString("O1")} vs ${match.optString("O2")}")
+                putExtra(Intent.EXTRA_TEXT, "$SERVER_ORIGIN/match/$id")
+            }
+            startActivity(Intent.createChooser(share, "Partager le match"))
+        }, fullWidth().also { it.bottomMargin = dp(8) })
+        content.addView(secondaryButton(if (hasSession()) "Poser une question à l’assistant" else "Se connecter pour poser une question") {
+            if (hasSession()) showAssistant("Analyse le match ${match.optString("O1")} contre ${match.optString("O2")}")
+            else showLogin("Connectez-vous pour utiliser l’assistant.")
+        }, fullWidth())
+    }
+
+    private fun showMatchAnalytics(match: JSONObject) {
+        val id = match.optString("I")
+        request("Chargement des statistiques et des cotes…", { api.get("/match/$id") }) { result ->
+            val document = org.jsoup.Jsoup.parse(result.body)
+            val analytics = document.selectFirst("#detail-analytics")
+            clearContent()
+            sectionTitle("Cotes et données du match", "Tableaux natifs repris depuis le serveur ORACXPRED")
+            if (analytics == null) {
+                content.addView(messageCard(result.errorMessage("Les statistiques détaillées ne sont pas disponibles pour ce match.")))
+                return@request
+            }
+            analytics.select("script,style,svg,canvas,button").remove()
+            analytics.select("h3,h4").forEach { heading -> content.addView(label(heading.text(), 14f, LIME, bold = true).withMargin(top = 12, bottom = 6)) }
+            analytics.select("table").forEach { table ->
+                val rows = table.select("tr")
+                val headers = rows.firstOrNull()?.select("th,td")?.map { it.text().trim() }.orEmpty()
+                rows.drop(1).forEach { row ->
+                    val cells = row.select("th,td").map { it.text().trim() }
+                    if (cells.isEmpty()) return@forEach
+                    val card = cardColumn()
+                    card.addView(label(cells[0], 14f, WHITE, bold = true))
+                    if (cells.size == 3 && headers.size == 3) {
+                        val values = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+                        (1..2).forEach { index ->
+                            val valueCard = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(9), dp(7), dp(9), dp(7)); background = softBox(10) }
+                            valueCard.addView(label(headers[index], 10f, MUTED))
+                            valueCard.addView(label(cells.getOrElse(index) { "—" }, 13f, LIME, bold = true).withMargin(top = 3))
+                            values.addView(valueCard, LinearLayout.LayoutParams(0, -2, 1f).apply { if (index == 2) leftMargin = dp(7) })
+                        }
+                        card.addView(values, fullWidth().also { it.topMargin = dp(8) })
+                    } else if (cells.size > 1) {
+                        val values = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+                        cells.drop(1).forEachIndexed { offset, value ->
+                            val index = offset + 1
+                            values.addView(label("${headers.getOrNull(index)?.ifBlank { "Valeur ${index}" } ?: "Valeur ${index}"}\n$value", 12f, if (offset == 0) LIME else WHITE, bold = offset == 0), LinearLayout.LayoutParams(0, -2, 1f).apply { if (offset > 0) leftMargin = dp(8) })
+                        }
+                        card.addView(values, fullWidth().also { it.topMargin = dp(7) })
+                    }
+                    content.addView(card, fullWidth().also { it.bottomMargin = dp(7) })
+                }
+            }
+            if (analytics.select("table tr").isEmpty()) content.addView(messageCard("Aucune cote ni statistique tabulaire disponible."))
+            content.addView(label("Données présentées : statistiques du match et cotes bookmaker disponibles.", 11f, MUTED).withMargin(top = 8))
+            content.addView(secondaryButton("Retour au match") { showMatchDetail(match) }, fullWidth().also { it.topMargin = dp(10) })
+        }
+    }
+
+    private fun requestMatchAnalysis(match: JSONObject) {
+        val matchId = match.optString("I")
+        request("Chargement des détails et vérification de l’accès…", { api.get("/match/$matchId") }) { result ->
+            if (result.status == 401 || result.body.contains("Se connecter") && !hasSession()) {
+                showLogin("Connectez-vous pour consulter cette analyse.")
+                return@request
+            }
+            val doc = org.jsoup.Jsoup.parse(result.body)
+            val zone = doc.selectFirst("#prediction-zone, .detail-prediction")
+            val token = zone?.selectFirst("input[name=confirmation_token]")?.attr("value")
+            if (!token.isNullOrBlank()) {
+                val prompt = zone.text().ifBlank { "La consultation peut utiliser un crédit ou votre essai gratuit." }
+                AlertDialog.Builder(this)
+                    .setTitle("Confirmer l’analyse")
+                    .setMessage(prompt)
+                    .setNegativeButton("Annuler", null)
+                    .setPositiveButton("Confirmer et analyser") { _, _ ->
+                        request("Calcul de l’analyse IA…", { api.postForm("/match/$matchId", mapOf("confirmation_token" to token)) }) { analysis ->
+                            showMatchAnalysisText(analysis.body, analysis.errorMessage("L’analyse n’a pas pu être chargée."), matchId)
+                        }
+                    }.show()
+            } else {
+                val text = zone?.text()?.takeIf(String::isNotBlank)
+                    ?: doc.selectFirst("main")?.text()?.takeIf(String::isNotBlank)
+                    ?: doc.body().text()
+                showAnalysisNative(text, "Analyse du match", matchId)
+            }
+        }
+    }
+
+    private fun showMatchAnalysisText(html: String, fallback: String, matchId: String) {
+        if (html.isBlank()) { showAnalysisNative(fallback, "Analyse du match", matchId); return }
+        val doc = org.jsoup.Jsoup.parse(html)
+        doc.select("script,style,svg").remove()
+        val zone = doc.selectFirst("#prediction-zone, .detail-prediction") ?: doc.body()
+        renderPredictionScreen(zone, fallback, matchId)
+    }
+
+    private fun renderPredictionScreen(zone: org.jsoup.nodes.Element, fallback: String, matchId: String) {
+        clearContent()
+        val home = zone.selectFirst(".pl-provenance small")?.text()?.substringBefore(" vs ")?.substringAfter(" · ")
+            ?: "Équipe domicile"
+        sectionTitle("Pronostic du match", "Résultats lisibles · les détails restent accessibles plus bas")
+
+        val consensus = zone.selectFirst(".pl-consensus")
+        val consensusCard = cardColumn()
+        consensusCard.addView(label("PRONOSTIC PRINCIPAL · CONSENSUS", 11f, LIME, bold = true))
+        val selection = consensus?.selectFirst("b")?.text().orEmpty().ifBlank { "Analyse disponible" }
+        val market = consensus?.selectFirst("span")?.text().orEmpty()
+        val confidence = consensus?.selectFirst("em")?.text().orEmpty()
+        // Prépare exactement la même carte que l’image de coupon, avec les
+        // données réellement affichées dans l’analyse du match.
+        val imageMatch = findCurrentMatch(matchId)
+        val provenanceText = zone.selectFirst(".pl-provenance small")?.text().orEmpty()
+        val fallbackLeague = provenanceText.substringBefore(" · ").trim()
+        val fallbackHome = provenanceText.substringBefore(" vs ").substringAfter(" · ").trim()
+        val fallbackAway = provenanceText.substringAfter(" vs ").substringBefore(" · ").trim()
+        val imageHome = imageMatch?.optString("O1").orEmpty().ifBlank { fallbackHome.ifBlank { "Équipe domicile" } }
+        val imageAway = imageMatch?.optString("O2").orEmpty().ifBlank { fallbackAway.ifBlank { "Équipe extérieur" } }
+        val imageLeague = imageMatch?.let(::leagueOf) ?: fallbackLeague.ifBlank { "Football" }
+        val imageMarket = market.substringBefore(" · Accord").trim().ifBlank { "Pronostic" }
+        val imageAgreement = Regex("Accord\\s+([0-9]+/[0-9]+)", RegexOption.IGNORE_CASE)
+            .find(market)?.groupValues?.getOrNull(1).orEmpty()
+        val imageProbability = Regex("([0-9]+(?:[.,][0-9]+)?)\\s*%")
+            .find(confidence)?.groupValues?.getOrNull(1).orEmpty()
+        val imageFairOdds = Regex("Cote juste\\s*([0-9]+(?:[.,][0-9]+)?)", RegexOption.IGNORE_CASE)
+            .find(confidence)?.groupValues?.getOrNull(1).orEmpty()
+        val imageLine = imageMarket.substringAfter(" · ", "")
+            .takeIf { it.replace(',', '.').toDoubleOrNull() != null }
+        val imageQuote = imageMatch?.let { resolveBookQuote(it, imageMarket, selection, imageLine) }
+
+        val imageProviders = LinkedHashSet<String>()
+        val modelCards = zone.select(".pl-model")
+        val activeModelCards = modelCards.filter {
+            it.hasClass("good") || it.selectFirst("header span")?.text()?.contains("ACTIF", ignoreCase = true) == true
+        }
+        (activeModelCards.ifEmpty { modelCards }).forEach { provider ->
+            provider.selectFirst("header b")?.text()?.trim()?.takeIf(String::isNotBlank)?.let(imageProviders::add)
+        }
+        val imageProvidersJson = JSONArray().apply { imageProviders.forEach { put(it) } }
+
+        val imagePick = JSONObject()
+            .put("home", imageHome)
+            .put("away", imageAway)
+            .put("league", imageLeague)
+            .put("kickoff", imageMatch?.let { kickoff(it.optLong("S", 0)) }.orEmpty())
+            .put("home_logo", imageMatch?.let { feedLogoUrl(it, "O1IMG", "O1I", "logo_teams") }.orEmpty())
+            .put("away_logo", imageMatch?.let { feedLogoUrl(it, "O2IMG", "O2I", "logo_teams") }.orEmpty())
+            .put("league_logo", imageMatch?.let { feedLogoUrl(it, "CHIMG", "LI", "logo_leagues") }.orEmpty())
+            .put("market", imageMarket)
+            .put("selection", selection)
+            .put("line", imageLine.orEmpty())
+            .put("probability", imageProbability)
+            .put("agreement", imageAgreement)
+            .put("fair_odds", imageFairOdds)
+            .put("book_odds", imageQuote?.odds.orEmpty())
+            .put("bookmaker_market_indicator", imageQuote?.indicator.orEmpty())
+            .put("bookmaker_market_status", if (imageQuote != null) "matched" else "")
+            .put("odds_1x2", imageMatch?.let(::odds1x2Json) ?: JSONArray())
+            .put("providers", imageProvidersJson)
+        predictionImageData = JSONObject()
+            .put("document_kind", "match")
+            .put("total_odds", imageQuote?.odds.orEmpty())
+            .put("picks", JSONArray().put(imagePick))
+        predictionImageMatchId = matchId
+        consensusCard.addView(label(selection, 23f, WHITE, bold = true).withMargin(top = 7))
+        if (market.isNotBlank()) consensusCard.addView(label(market, 13f, WHITE).withMargin(top = 4))
+        if (confidence.isNotBlank()) consensusCard.addView(label(confidence, 13f, LIME, bold = true).withMargin(top = 5))
+        if (consensus?.hasClass("empty") == true) consensusCard.addView(label("Aucun choix commun entre au moins deux moteurs. Les estimations ci-dessous ne constituent pas un consensus.", 12f, MUTED).withMargin(top = 6))
+        content.addView(consensusCard, fullWidth().also { it.bottomMargin = dp(10) })
+
+        zone.selectFirst(".pl-provenance")?.let { source ->
+            val sourceText = source.select("span, small").joinToString("\n") { it.text() }.trim()
+            if (sourceText.isNotBlank()) content.addView(messageCard("Sources et fraîcheur\n$sourceText"), fullWidth().also { it.bottomMargin = dp(10) })
+        }
+        zone.selectFirst(".pl-team-scores")?.let { expected ->
+            val values = expected.select("span")
+            if (values.size >= 2) {
+                val expectedCard = cardColumn()
+                expectedCard.addView(label("Buts attendus · moyenne des modèles", 13f, MUTED, bold = true))
+                expectedCard.addView(label("${values[0].text()}    —    ${values[1].text()}", 18f, WHITE, bold = true).withMargin(top = 6))
+                content.addView(expectedCard, fullWidth().also { it.bottomMargin = dp(10) })
+            }
+        }
+
+        val probs = zone.select(".pl-prob")
+        if (probs.isNotEmpty()) {
+            val block = cardColumn()
+            block.addView(label("Résultat 1 · N · 2", 16f, WHITE, bold = true).withMargin(bottom = 8))
+            probs.forEach { row ->
+                val name = row.selectFirst("div span")?.text().orEmpty()
+                val value = row.selectFirst("div b")?.text().orEmpty()
+                val line = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+                line.addView(label(name, 13f, WHITE), LinearLayout.LayoutParams(0, -2, 1f))
+                line.addView(label(value, 14f, LIME, bold = true))
+                block.addView(line)
+                val progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                    max = 1000
+                    progress = ((value.removeSuffix("%").toFloatOrNull() ?: 0f) * 10).toInt().coerceIn(0, 1000)
+                    progressTintList = android.content.res.ColorStateList.valueOf(LIME)
+                    progressBackgroundTintList = android.content.res.ColorStateList.valueOf(LINE)
+                    contentDescription = "$name : $value"
+                }
+                block.addView(progress, fullWidth().also { it.topMargin = dp(3); it.bottomMargin = dp(9) })
+            }
+            content.addView(block, fullWidth().also { it.bottomMargin = dp(10) })
+        }
+
+        val graphRows = zone.select(".pl-graph-row")
+        if (graphRows.isNotEmpty()) {
+            content.addView(label("Autres estimations des marchés", 17f, WHITE, bold = true).withMargin(top = 4, bottom = 4))
+            val groups = graphRows.groupBy { row ->
+                when (row.attr("data-category")) { "1x2" -> "Résultat 1X2"; "goals" -> "Buts"; "parity" -> "Pair / impair"; "score" -> "Scores exacts"; else -> "Autres marchés" }
+            }
+            groups.forEach { (title, rows) ->
+                val group = cardColumn()
+                group.addView(label(title, 15f, LIME, bold = true).withMargin(bottom = 5))
+                rows.take(8).forEach { row ->
+                    val line = row.selectFirst(".pl-graph-label")
+                    val name = line?.selectFirst("span")?.text().orEmpty()
+                    val percent = line?.selectFirst("b")?.text().orEmpty()
+                    val note = row.selectFirst("small")?.text().orEmpty()
+                    val item = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), dp(8), dp(10), dp(8)); background = softBox(9) }
+                    val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+                    head.addView(label(name, 13f, WHITE, bold = true), LinearLayout.LayoutParams(0, -2, 1f))
+                    head.addView(label(percent, 14f, LIME, bold = true))
+                    item.addView(head)
+                    if (note.isNotBlank()) item.addView(label(note, 10f, MUTED).withMargin(top = 3))
+                    group.addView(item, fullWidth().also { it.topMargin = dp(4) })
+                }
+                if (rows.size > 8) group.addView(actionButton("Afficher les ${rows.size - 8} autres") {
+                    AlertDialog.Builder(this).setTitle(title).setItems(rows.drop(8).map { it.selectFirst(".pl-graph-label")?.text().orEmpty() + " · " + it.selectFirst("small")?.text().orEmpty() }.toTypedArray(), null).setPositiveButton("Fermer", null).show()
+                })
+                content.addView(group, fullWidth().also { it.bottomMargin = dp(9) })
+            }
+        }
+
+        val providers = zone.select(".pl-model")
+        if (providers.isNotEmpty()) {
+            content.addView(label("Détail par moteur", 17f, WHITE, bold = true).withMargin(top = 5, bottom = 5))
+            providers.forEach { provider ->
+                val block = cardColumn()
+                val header = provider.selectFirst("header")?.text().orEmpty()
+                block.addView(label(header, 14f, LIME, bold = true))
+                provider.selectFirst(".pl-meta")?.text()?.takeIf(String::isNotBlank)?.let { block.addView(label(it, 11f, MUTED).withMargin(top = 4)) }
+                provider.select(".pl-model-pick").forEach { pick -> block.addView(label(pick.text(), 12f, WHITE).withMargin(top = 5)) }
+                content.addView(block, fullWidth().also { it.bottomMargin = dp(7) })
+            }
+        }
+
+        zone.select(".pl-patterno-team, .pl-patterno-h2h, .pl-patterno-league").forEach { history ->
+            val heading = history.selectFirst("h5")?.text().orEmpty()
+            val stats = history.select(".pl-patterno-statgrid > div")
+            if (heading.isBlank() && stats.isEmpty()) return@forEach
+            val block = cardColumn()
+            block.addView(label(heading.ifBlank { "Données historiques" }, 14f, LIME, bold = true))
+            stats.forEach { stat ->
+                val name = stat.selectFirst("span")?.text().orEmpty()
+                val value = stat.selectFirst("b")?.text().orEmpty()
+                if (name.isNotBlank()) block.addView(label("$name  ·  $value", 11f, WHITE).withMargin(top = 4))
+            }
+            history.select(".pl-patterno-scores span, li").take(5).forEach { block.addView(label(it.text(), 11f, MUTED).withMargin(top = 3)) }
+            content.addView(block, fullWidth().also { it.bottomMargin = dp(7) })
+        }
+
+        val note = zone.selectFirst(".pl-foot")?.text().orEmpty()
+        if (note.isNotBlank()) content.addView(label(note, 11f, MUTED).withMargin(top = 4, bottom = 8))
+        if (graphRows.isEmpty() && probs.isEmpty() && providers.isEmpty()) content.addView(messageCard(zone.text().ifBlank { fallback }), fullWidth())
+        content.addView(secondaryButton("Retour aux informations du match") {
+            val match = (0 until currentMatches.length()).mapNotNull { currentMatches.optJSONObject(it) }.firstOrNull { it.optString("I") == matchId }
+            if (match != null) showMatchDetail(match) else showMatches(true)
+        }, fullWidth().also { it.topMargin = dp(8) })
+        content.addView(secondaryButton("Télécharger l’image complète de cette prédiction") {
+            val imageData = predictionImageData
+            if (imageData != null) saveCouponImage(imageData, "prediction") else saveCurrentContentImage("prediction")
+        }, fullWidth().also { it.topMargin = dp(8) })
+        val question = inputField().apply { hint = "Question facultative sur ce pronostic"; maxLines = 3; filters = arrayOf(android.text.InputFilter.LengthFilter(600)) }
+        content.addView(question, fullWidth().also { it.topMargin = dp(10); it.bottomMargin = dp(7) })
+        content.addView(actionButton("Demander une explication à Patterno") {
+            request("Patterno prépare son explication…", { api.post("/api/match/$matchId/patterno-explain", JSONObject().put("question", question.text.toString().trim())) }) { answer ->
+                AlertDialog.Builder(this).setTitle("Explication Patterno").setMessage(answer.jsonOrNull()?.optString("explanation")?.takeIf(String::isNotBlank) ?: answer.errorMessage("Explication indisponible.")).setPositiveButton("Fermer", null).show()
+            }
+        }, fullWidth())
+    }
+
+    private fun showAnalysisNative(text: String, title: String, matchId: String? = null) {
+        clearContent()
+        sectionTitle(title, "Résultat fourni par les moteurs du serveur")
+        val result = label(text, 14f, WHITE)
+        result.setPadding(dp(16), dp(15), dp(16), dp(15))
+        result.background = GradientDrawable().apply {
+            setColor(PANEL)
+            cornerRadius = dp(16).toFloat()
+            setStroke(dp(1), LINE)
+        }
+        content.addView(result, fullWidth())
+        if (matchId != null) {
+            val question = inputField().apply { hint = "Question à Patterno (600 caractères max)"; maxLines = 4; filters = arrayOf(android.text.InputFilter.LengthFilter(600)) }
+            content.addView(question, fullWidth().also { it.topMargin = dp(12); it.bottomMargin = dp(7) })
+            content.addView(actionButton("Demander une explication à Patterno") {
+                request("Patterno prépare son explication…", { api.post("/api/match/$matchId/patterno-explain", JSONObject().put("question", question.text.toString().trim())) }) { answer ->
+                    val json = answer.jsonOrNull()
+                    val explanation = json?.optString("explanation")?.takeIf(String::isNotBlank)
+                    AlertDialog.Builder(this).setTitle("Explication Patterno").setMessage(explanation ?: answer.errorMessage("Explication indisponible. Consultez d’abord l’analyse de ce match.")).setPositiveButton("Fermer", null).show()
+                }
+            }, fullWidth())
+        }
+        content.addView(secondaryButton("Retour aux matchs") { showMatches(true) }, fullWidth().also { it.topMargin = dp(12) })
+    }
+
+    private fun toggleFollow(match: JSONObject) {
+        if (!hasSession()) { showLogin("Connectez-vous pour suivre ce match."); return }
+        val id = match.optString("I")
+        request("Mise à jour du suivi…", { api.get("/api/matches/$id/follow") }) { current ->
+            if (current.status == 401 || current.jsonOrNull() == null) {
+                showLogin("Connectez-vous pour suivre ce match.")
+                return@request
+            }
+            val followed = current.jsonOrNull()?.optBoolean("followed") == true
+            if (followed) {
+                request("Retrait du suivi…", { api.delete("/api/matches/$id/follow") }) { result ->
+                    if (result.ok) {
+                        NotificationStore(this).removeFollow(id)
+                        NotificationScheduler.cancelKickoff(this, id)
+                    } else {
+                        Toast.makeText(this, result.errorMessage("Impossible de retirer ce match du suivi."), Toast.LENGTH_LONG).show()
+                    }
+                    showMatchDetail(match)
+                }
+            } else {
+                val payload = JSONObject()
+                    .put("home", match.optString("O1"))
+                    .put("away", match.optString("O2"))
+                    .put("league", leagueOf(match))
+                    .put("kickoff_ts", match.optLong("S", 0))
+                    .put("odds_snapshot", JSONArray())
+                    .put("logos_snapshot", JSONObject())
+                request("Ajout au suivi…", { api.post("/api/matches/$id/follow", payload) }) { result ->
+                    if (result.ok && result.jsonOrNull()?.optBoolean("followed") != false) {
+                        val follow = FollowedMatch(
+                            matchId = id,
+                            home = match.optString("O1", "Domicile"),
+                            away = match.optString("O2", "Extérieur"),
+                            league = leagueOf(match),
+                            kickoffEpoch = match.optLong("S", 0L)
+                        )
+                        NotificationStore(this).upsertFollow(follow)
+                        NotificationScheduler.scheduleKickoff(this, follow)
+                        NotificationScheduler.scheduleImmediate(this)
+                    }
+                    Toast.makeText(this, result.jsonOrNull()?.optString("message") ?: if (result.ok) "Match suivi." else result.errorMessage("Impossible d’ajouter ce match au suivi."), Toast.LENGTH_SHORT).show()
+                    showMatchDetail(match)
+                }
+            }
+        }
+    }
+
+    private fun saveMatchImage(match: JSONObject) {
+        // Si l’analyse de ce match a déjà été chargée, on réutilise exactement
+        // les données de la prédiction pour produire la même image que le coupon.
+        val existing = predictionImageData
+        if (existing != null && predictionImageMatchId == match.optString("I")) {
+            saveCouponImage(existing, "match")
+            return
+        }
+        val pick = JSONObject()
+            .put("home", match.optString("O1"))
+            .put("away", match.optString("O2"))
+            .put("league", leagueOf(match))
+            .put("home_logo", feedLogoUrl(match, "O1IMG", "O1I", "logo_teams"))
+            .put("away_logo", feedLogoUrl(match, "O2IMG", "O2I", "logo_teams"))
+            .put("league_logo", feedLogoUrl(match, "CHIMG", "LI", "logo_leagues"))
+            .put("market", "1X2")
+            .put("selection", "Cotes du match")
+            .put("line", "")
+            .put("probability", "")
+            .put("agreement", "")
+            .put("book_odds", "")
+            .put("fair_odds", "")
+            .put("odds_1x2", odds1x2Json(match))
+            .put("providers", JSONArray())
+            .put("kickoff", kickoff(match.optLong("S", 0)))
+        saveCouponImage(JSONObject().put("document_kind", "match").put("picks", JSONArray().put(pick)), "match")
+    }
+
+    private fun leagueOf(match: JSONObject): String = match.optString("L").ifBlank { match.optString("LE", "Football virtuel") }
+    private fun sportOf(match: JSONObject): String {
+        val league = leagueOf(match).lowercase(java.util.Locale.ROOT)
+        return when {
+            listOf("wta", "atp", "tennis").any { league.contains(it) } -> "Tennis"
+            listOf("basket", "nbl", "nba", "ipbl").any { league.contains(it) } -> "Basketball"
+            league.contains("hockey") -> "Hockey"
+            listOf("tbl", "table").any { league.contains(it) } -> "Table Basketball"
+            league.contains("cricket") -> "Cricket"
+            else -> "Football"
+        }
+    }
+
+    private fun matchStatus(match: JSONObject): String {
+        val now = System.currentTimeMillis() / 1000
+        val start = match.optLong("S", 0)
+        val status = match.optInt("HS", 0)
+        val sc = match.optJSONObject("SC")
+        val cps = sc?.optString("CPS", "")?.lowercase().orEmpty()
+        val tn = match.optString("TN", "").lowercase()
+        val tns = match.optString("TNS", "").lowercase()
+        val minute = sc?.optInt("TS", 0)?.div(60) ?: match.optInt("T", 0)
+        val future = start > now
+        return when {
+            status == 3 || cps.contains("final") || cps.contains("finished") || tn.contains("termin") || tns.contains("finished") || (!future && minute >= 90) -> "Terminé"
+            future -> "À venir"
+            status == 1 || cps.contains("live") || minute > 0 -> "En direct"
+            else -> "À venir"
+        }
+    }
+
+    private fun oddsMap(match: JSONObject): LinkedHashMap<Int, String> {
+        val found = LinkedHashMap<Int, String>()
+        for (container in listOf("E", "AE")) {
+            val odds = match.optJSONArray(container) ?: continue
+            for (i in 0 until odds.length()) {
+                val group = odds.optJSONObject(i) ?: continue
+                collect1x2(group, group.optInt("G"), found)
+                val markets = group.optJSONArray("ME") ?: continue
+                for (j in 0 until markets.length()) {
+                    val row = markets.optJSONObject(j) ?: continue
+                    val groupId = if (row.has("G")) row.optInt("G") else group.optInt("G")
+                    collect1x2(row, groupId, found)
+                }
+            }
+        }
+        return found
+    }
+
+    private fun collect1x2(row: JSONObject, groupId: Int, found: LinkedHashMap<Int, String>) {
+        if (groupId != 1 || row.optInt("T") !in 1..3) return
+        val odd = row.opt("C")?.toString()?.takeIf { it != "null" } ?: return
+        found[row.optInt("T")] = odd
+    }
+
+    private fun odds1x2(match: JSONObject): String {
+        val found = oddsMap(match)
+        return listOfNotNull(found[1]?.let { "1 $it" }, found[2]?.let { "X $it" }, found[3]?.let { "2 $it" }).joinToString(" · ")
+    }
+
+    private fun odds1x2Json(match: JSONObject): JSONArray {
+        val found = oddsMap(match)
+        val result = JSONArray()
+        listOf(1 to "1", 2 to "X", 3 to "2").forEach { (type, label) ->
+            found[type]?.let { result.put(JSONObject().put("label", label).put("cote", it)) }
+        }
+        return result
+    }
+
+    /**
+     * Retrouve la cote réelle du marché sélectionné dans le flux 888Starz.
+     * Sert à alimenter la carte de l’image avec la même cote que le site.
+     */
+    private fun resolveBookQuote(match: JSONObject, market: String, selection: String, line: String?): BookQuote? {
+        val family = market.lowercase(java.util.Locale.ROOT).substringBefore(" · ").trim()
+        val selected = selection.lowercase(java.util.Locale.ROOT).trim()
+        val home = match.optString("O1").lowercase(java.util.Locale.ROOT).trim()
+        val away = match.optString("O2").lowercase(java.util.Locale.ROOT).trim()
+        val requestedLine = line?.replace(',', '.')?.toDoubleOrNull()
+        val entries = ArrayList<Pair<JSONObject, JSONObject>>()
+        for (container in listOf("E", "AE")) {
+            val groups = match.optJSONArray(container) ?: continue
+            for (i in 0 until groups.length()) {
+                val group = groups.optJSONObject(i) ?: continue
+                entries.add(group to group)
+                val markets = group.optJSONArray("ME") ?: continue
+                for (j in 0 until markets.length()) {
+                    markets.optJSONObject(j)?.let { entries.add(it to group) }
+                }
+            }
+        }
+        for ((row, parent) in entries) {
+            val price = row.opt("C")?.toString()?.replace(',', '.')?.toDoubleOrNull()
+                ?.takeIf { it > 1 } ?: continue
+            val groupId = (if (row.has("G")) row.optInt("G") else parent.optInt("G")).takeIf { it > 0 } ?: continue
+            val type = (if (row.has("T")) row.optInt("T") else parent.optInt("T")).takeIf { it > 0 } ?: continue
+            val sameLine = requestedLine != null && listOf("P", "L", "line", "V").any { key ->
+                row.opt(key)?.toString()?.replace(',', '.')?.toDoubleOrNull()
+                    ?.let { kotlin.math.abs(it - requestedLine) < 0.001 } == true
+            }
+            val indicator = "G$groupId/T$type" + if (requestedLine != null) {
+                "/P${if (requestedLine > 0) "+" else ""}${formatOddsNumber(requestedLine)}"
+            } else ""
+            val matches = when {
+                (family.contains("1x2") || family.contains("1 x 2")) && groupId == 1 -> when (type) {
+                    1 -> selected == home || selected == "1" || selected == "home"
+                    2 -> selected.contains("nul") || selected == "x" || selected == "draw"
+                    3 -> selected == away || selected == "2" || selected == "away"
+                    else -> false
+                }
+                family.contains("total") && groupId in 17..18 && sameLine -> {
+                    if (selected.contains("plus") || selected.contains("over")) type in listOf(7, 9)
+                    else if (selected.contains("moins") || selected.contains("under")) type in listOf(8, 10)
+                    else false
+                }
+                (family.contains("pair") || family.contains("parity")) && groupId in 74..75 -> {
+                    if (selected.contains("pair") || selected.contains("even")) type in listOf(1, 4, 180)
+                    else if (selected.contains("impair") || selected.contains("odd")) type in listOf(2, 5, 181)
+                    else false
+                }
+                (family.contains("marquent") || family.contains("btts")) && groupId in 19..20 -> {
+                    if (selected.contains("oui") || selected.contains("yes")) type in listOf(1, 180)
+                    else if (selected.contains("non") || selected.contains("no")) type in listOf(2, 181)
+                    else false
+                }
+                family.contains("double chance") && groupId in 3..8 -> when {
+                    selected.contains("1x") -> type == 4
+                    selected.contains("12") -> type == 5
+                    selected.contains("x2") -> type == 6
+                    else -> false
+                }
+                else -> false
+            }
+            if (matches) return BookQuote(formatOddsNumber(price), indicator)
+        }
+        return null
+    }
+
+    private fun formatOddsNumber(value: Double): String =
+        String.format(java.util.Locale.US, "%.3f", value).trimEnd('0').trimEnd('.')
+
+    private fun findCurrentMatch(matchId: String): JSONObject? {
+        for (i in 0 until currentMatches.length()) {
+            val match = currentMatches.optJSONObject(i) ?: continue
+            if (match.optString("I") == matchId) return match
+        }
+        return null
+    }
+
+    private fun showCouponForm() {
+        updateNavActive("coupon")
+        clearContent()
+        sectionTitle("Générateur de coupons", "Analyse des matchs et suggestions des moteurs")
+        val loggedIn = hasSession()
+        var availableCredits: Int? = null
+        var trialAvailable = false
+        var generateButton: Button? = null
+        val balanceLabel = label(
+            when {
+                !loggedIn -> "Connectez-vous pour voir vos crédits et générer un coupon."
+                isAdminAccount -> "Compte administrateur · génération sans débit."
+                else -> "Chargement de votre solde de prédictions…"
+            },
+            12f,
+            if (loggedIn) LIME else MUTED,
+            bold = true
+        )
+        val balanceCard = cardColumn().apply { addView(balanceLabel) }
+        content.addView(balanceCard, fullWidth().also { it.bottomMargin = dp(10) })
+        if (loggedIn) request("Vérification du solde…", {
+            // /api/account/summary expose aussi l'essai gratuit, indispensable
+            // pour distinguer un compte autorisé d'un compte sans accès.
+            val jsonResult = api.get("/api/account/summary")
+            val json = jsonResult.jsonOrNull()
+            val credits = json?.optJSONObject("credits")
+            when {
+                jsonResult.ok && json?.optBoolean("success") == true && credits != null -> ApiResult(
+                    true, jsonResult.status, JSONObject()
+                        .put("available", credits.optInt("available", 0))
+                        .put("trial", credits.optBoolean("trial_available"))
+                        .toString()
+                )
+                jsonResult.status == 401 -> jsonResult
+                else -> {
+                    // Repli JSON pour les serveurs qui n'ont pas encore summary.
+                    val fallback = api.get("/api/account/credits")
+                    val fallbackJson = fallback.jsonOrNull()
+                    if (fallback.ok && fallbackJson?.optBoolean("success") == true && fallbackJson.has("available")) {
+                        ApiResult(true, fallback.status, JSONObject()
+                            .put("available", fallbackJson.optInt("available", 0))
+                            .put("trial", false)
+                            .toString())
+                    } else api.get("/subscription")
+                }
+            }
+        }) { result ->
+            val payload = result.jsonOrNull()
+            if (payload?.has("available") == true) {
+                availableCredits = payload.optInt("available", 0)
+                trialAvailable = payload.optBoolean("trial", false)
+                val balance = availableCredits ?: 0
+                val noAccess = !isAdminAccount && balance <= 0 && !trialAvailable
+                balanceLabel.text = when {
+                    isAdminAccount -> "Compte administrateur · générations illimitées."
+                    trialAvailable -> "Essai gratuit disponible · 1 prédiction"
+                    noAccess -> "Aucun crédit disponible · rechargez pour générer un coupon"
+                    else -> "$balance prédiction${if (balance > 1) "s" else ""} disponible${if (balance > 1) "s" else ""}"
+                }
+                balanceLabel.setTextColor(if (noAccess) WARN else LIME)
+                if (noAccess) generateButton?.text = "Recharger mes prédictions"
+            } else if (result.status == 401) {
+                balanceLabel.text = "Connexion requise pour générer un coupon."
+                balanceLabel.setTextColor(WARN)
+            } else {
+                val htmlBalance = if (result.ok) {
+                    org.jsoup.Jsoup.parse(result.body).selectFirst(".balance")?.text()?.trim()
+                } else null
+                balanceLabel.text = when {
+                    isAdminAccount -> "Compte administrateur · générations illimitées."
+                    !htmlBalance.isNullOrBlank() -> htmlBalance
+                    else -> "Solde indisponible · ${result.errorMessage("vérifiez la connexion au compte.")}"
+                }
+                balanceLabel.setTextColor(WARN)
+            }
+        }
+        val form = cardColumn()
+        form.addView(fieldLabel("Famille de ligues"))
+        val leagueFamilies = listOf("Toutes" to "Toutes", "Penalty" to "Penalty", "Highscore" to "Highscore", "Rush" to "Rush", "Classic" to "Classic")
+        val leagueFamily = spinner(leagueFamilies.map { it.first }, "Famille de ligues")
+        leagueFamily.setSelection(leagueFamilies.indexOfFirst { it.second == lastCouponSettings.optString("league", "Toutes") }.coerceAtLeast(0))
+        form.addView(leagueFamily, fullWidth())
+        form.addView(label("Toutes inclut chaque ligue; les autres choix limitent le générateur à cette famille.", 10f, MUTED).withMargin(top = 4))
+        form.addView(fieldLabel("Marché"))
+        val market = spinner(listOf("Jouables ≥1.50", "Auto", "1X2", "Over / Under", "Pair / Impair", "Score exact"), "Marché du coupon")
+        market.setSelection((0 until market.count).firstOrNull { market.getItemAtPosition(it).toString() == lastCouponSettings.optString("market") } ?: 0)
+        form.addView(market, fullWidth())
+        val marketHelp = label("Jouables garde les cotes ≥1,50; 1X2, totaux, parité et score exact filtrent le type de pari.", 10f, MUTED).withMargin(top = 4)
+        form.addView(marketHelp)
+        val autoGroup = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        autoGroup.addView(fieldLabel("Marché automatique"))
+        val auto = spinner(listOf("Automatique (meilleure valeur)", "Vainqueur 1X2", "Double chance", "Total de buts", "Total individuel domicile", "Total individuel extérieur", "Pair / Impair", "Les deux marquent", "Handicap", "Score exact"), "Marché automatique")
+        auto.setSelection((0 until auto.count).firstOrNull { auto.getItemAtPosition(it).toString() == lastCouponSettings.optString("auto_type") } ?: 0)
+        autoGroup.addView(auto, fullWidth())
+        autoGroup.addView(label("Ce sous-choix ne s’applique que lorsque le marché Auto est sélectionné.", 10f, MUTED).withMargin(top = 4))
+        form.addView(autoGroup)
+        fun updateMarketControls() {
+            val isAuto = market.selectedItem?.toString() == "Auto"
+            autoGroup.visibility = if (isAuto) View.VISIBLE else View.GONE
+            marketHelp.text = if (isAuto) "Auto utilise le sous-choix ci-dessous. Les autres marchés imposent directement leur famille de paris." else "Jouables garde les cotes ≥1,50; 1X2, Over / Under, Pair / Impair et Score exact filtrent le type de pari."
+        }
+        market.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) = updateMarketControls()
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
+        }
+        updateMarketControls()
+        form.addView(fieldLabel("Moteur"))
+        val engines = listOf("Rapide ⚡ · tous les modules" to "old", "Précis 🎯 · tous les modules" to "oracxpred", "Ultra-rapide 🚀 · tous les modules" to "master")
+        val engine = spinner(engines.map { it.first }, "Moteur de prédiction")
+        engine.setSelection(engines.indexOfFirst { it.second == lastCouponSettings.optString("prediction_engine") }.coerceAtLeast(0))
+        form.addView(engine, fullWidth())
+        val engineHelp = label("Mode rapide · utilise tous les modules de prédiction.", 10f, MUTED).withMargin(top = 4)
+        form.addView(engineHelp)
+        engine.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                engineHelp.text = when (engines[position].second) {
+                    "oracxpred" -> "Mode précis ORACXPRED · utilise le moteur complet et tous les modules disponibles."
+                    "master" -> "Mode ultra-rapide MASTER · utilise le moteur maître, avec repli serveur si nécessaire."
+                    else -> "Mode rapide · utilise tous les modules de prédiction disponibles."
+                }
+            }
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
+        }
+        form.addView(fieldLabel("Niveau de risque"))
+        val risks = listOf("Super Safe · 70%" to 70, "Safe · 55%" to 55, "Agressif · 40%" to 40)
+        val risk = spinner(risks.map { it.first }, "Niveau de risque")
+        risk.setSelection(risks.indexOfFirst { it.second == lastCouponSettings.optInt("risk_threshold", 70) }.coerceAtLeast(0))
+        form.addView(risk, fullWidth())
+        form.addView(label("Seuil minimal de probabilité estimée : choisissez 70%, 55% ou 40%. Ce seuil ne garantit pas le résultat.", 10f, MUTED).withMargin(top = 4))
+        form.addView(fieldLabel("Nombre de matchs"))
+        val count = spinner((1..10).map { "$it" }, "Nombre de matchs")
+        count.contentDescription = "Nombre de matchs, de 1 à 10"
+        count.setSelection(lastCouponSettings.optInt("count", 3).coerceIn(1, 10) - 1)
+        form.addView(count, fullWidth())
+        content.addView(form, fullWidth().also { it.bottomMargin = dp(12) })
+        val generate = actionButton(if (loggedIn) "✦   Générer le coupon" else "Se connecter pour générer le coupon") {
+            if (!hasSession()) {
+                showLogin("Connectez-vous pour générer un coupon.")
+                return@actionButton
+            }
+            if (!isAdminAccount && availableCredits != null && availableCredits!! <= 0 && !trialAvailable) {
+                Toast.makeText(this, "Aucun crédit disponible. Rechargez vos prédictions pour générer un coupon.", Toast.LENGTH_LONG).show()
+                openPortal("/subscription")
+                return@actionButton
+            }
+            val payload = JSONObject()
+                .put("league", leagueFamilies[leagueFamily.selectedItemPosition].second)
+                .put("market", market.selectedItem.toString())
+                .put("auto_type", auto.selectedItem.toString())
+                .put("count", count.selectedItemPosition + 1)
+                .put("risk_threshold", risks[risk.selectedItemPosition].second)
+                .put("prediction_engine", engines[engine.selectedItemPosition].second)
+            lastCouponSettings = JSONObject(payload.toString())
+            generateCoupon(payload)
+        }
+        generateButton = generate
+        content.addView(generate, fullWidth())
+        content.addView(label("Si votre compte utilise un essai ou des crédits, l’application vous demandera de confirmer avant de les consommer.", 12f, MUTED).withMargin(top = 12))
+    }
+
+    private fun generateCoupon(payload: JSONObject) {
+        request("Les moteurs analysent les matchs…", { api.post("/api/coupon/generate", payload) }) { result ->
+            val json = result.jsonOrNull()
+            if (!result.ok || json == null || !json.optBoolean("success")) {
+                val serverText = if (json == null && result.body.isNotBlank()) org.jsoup.Jsoup.parse(result.body).body().text().take(220) else ""
+                val message = json?.optString("error")?.takeIf(String::isNotBlank) ?: when (result.status) {
+                    401 -> "Votre session a expiré. Reconnectez-vous puis réessayez."
+                    403 -> "Aucun crédit de prédiction disponible. Votre solde est affiché dans le générateur; demandez à un administrateur de le recharger."
+                    429 -> "Trop de générations rapprochées. Patientez une minute puis réessayez."
+                    in 500..599 -> "Le serveur de génération a rencontré une erreur (HTTP ${result.status}). Réessayez dans un instant."
+                    0 -> result.errorMessage("Connexion impossible au serveur.")
+                    else -> result.errorMessage("Génération refusée par le serveur (HTTP ${result.status}).")
+                }
+                showCouponForm()
+                content.addView(messageCard(message + if (serverText.isNotBlank()) "\n$serverText" else ""), fullWidth().also { it.topMargin = dp(8) })
+                if (result.status == 403) {
+                    content.addView(actionButton("Recharger mes prédictions") { openPortal("/subscription") }, fullWidth().also { it.topMargin = dp(8) })
+                }
+                content.addView(actionButton("Réessayer avec les mêmes options") { generateCoupon(JSONObject(lastCouponSettings.toString())) }, fullWidth().also { it.topMargin = dp(7) })
+                val contact = json?.optJSONObject("contact")
+                contact?.optString("url")?.takeIf(String::isNotBlank)?.let { url ->
+                    content.addView(actionButton("Voir les offres WhatsApp") { navigateNative(url) }, fullWidth().also { it.topMargin = dp(8) })
+                }
+                contact?.optString("custom_url")?.takeIf(String::isNotBlank)?.let { url ->
+                    content.addView(secondaryButton("Discuter d’une offre personnalisée") { navigateNative(url) }, fullWidth().also { it.topMargin = dp(7) })
+                }
+                contact?.optString("number")?.takeIf(String::isNotBlank)?.let { content.addView(label("Contact WhatsApp · +$it", 12f, MUTED).withMargin(top = 8)) }
+                return@request
+            }
+            if (json.optBoolean("confirmation_required")) {
+                val token = json.optString("confirmation_token")
+                val count = json.optInt("credits_to_use", 1)
+                AlertDialog.Builder(this)
+                    .setTitle(if (json.optBoolean("trial_prediction")) "Confirmer l’essai" else "Confirmer l’utilisation des crédits")
+                    .setMessage(if (json.optBoolean("trial_prediction")) "Cette action utilisera votre prédiction d’essai. Continuer ?" else "Cette action utilisera $count crédit(s). Continuer ?")
+                    .setNegativeButton("Annuler") { _, _ -> cancelCoupon(token) }
+                    .setPositiveButton("Confirmer") { _, _ -> confirmCoupon(token) }
+                    .setOnCancelListener { cancelCoupon(token) }
+                    .show()
+                showCouponResults(json)
+            } else {
+                showCouponResults(json)
+            }
+        }
+    }
+
+    private fun confirmCoupon(token: String) {
+        request("Enregistrement du coupon…", { api.post("/api/coupon/generate", JSONObject().put("confirm", true).put("confirmation_token", token)) }) { result ->
+            val json = result.jsonOrNull()
+            if (!result.ok || json == null || !json.optBoolean("success")) {
+                showCouponForm()
+                content.addView(messageCard(json?.optString("error") ?: result.errorMessage("La confirmation a échoué.")))
+            } else showCouponResults(json)
+        }
+    }
+
+    private fun cancelCoupon(token: String) {
+        request("Annulation…", { api.post("/api/coupon/generate", JSONObject().put("cancel_confirmation", true).put("confirmation_token", token)) }) {
+            showCouponForm()
+            Toast.makeText(this, "Génération annulée.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun showCouponResults(json: JSONObject) {
+        clearContent()
+        sectionTitle("Résultat du coupon", "${json.optInt("selections_count", json.optJSONArray("picks")?.length() ?: 0)} sélection(s)")
+        if (json.has("credits_remaining")) content.addView(messageCard(if (isAdminAccount) "Compte administrateur · aucun crédit débité." else "Solde restant · ${json.optInt("credits_remaining")} prédiction(s)"), fullWidth().also { it.bottomMargin = dp(10) })
+        if (json.optBoolean("confirmation_required")) {
+            content.addView(messageCard("Vérifiez les paramètres, puis confirmez ou annulez dans la boîte de dialogue."))
+            return
+        }
+        val picks = json.optJSONArray("picks") ?: JSONArray()
+        if (picks.length() == 0) content.addView(messageCard(json.optString("message", "Aucune sélection disponible.")))
+        for (i in 0 until picks.length()) {
+            val pick = picks.optJSONObject(i) ?: continue
+            val card = cardColumn()
+            val leagueRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            leagueRow.addView(logoView(pick.optString("league_logo"), pick.optString("league", "Football"), 22), LinearLayout.LayoutParams(dp(22), dp(22)))
+            leagueRow.addView(label(pick.optString("league", "Football") + " · " + pick.optString("kickoff", ""), 11f, LIME, bold = true).apply { setPadding(dp(6), 0, 0, 0) })
+            card.addView(leagueRow)
+            val teams = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(8), 0, 0) }
+            val home = pick.optString("home", "Domicile"); val away = pick.optString("away", "Extérieur")
+            teams.addView(logoView(pick.optString("home_logo"), home, 40), LinearLayout.LayoutParams(dp(40), dp(40)))
+            teams.addView(label(home, 14f, WHITE, bold = true).apply { setPadding(dp(7), 0, dp(4), 0) }, LinearLayout.LayoutParams(0, -2, 1f))
+            teams.addView(label("vs", 11f, MUTED))
+            teams.addView(label(away, 14f, WHITE, bold = true).apply { gravity = Gravity.RIGHT; setPadding(dp(4), 0, dp(7), 0) }, LinearLayout.LayoutParams(0, -2, 1f))
+            teams.addView(logoView(pick.optString("away_logo"), away, 40), LinearLayout.LayoutParams(dp(40), dp(40)))
+            card.addView(teams)
+            card.addView(label(pick.optString("market", "Marché") + " — " + pick.optString("selection", "Sélection"), 14f, WHITE).withMargin(top = 7))
+            card.addView(label("Probabilité ${pick.optString("probability", "—")}% · accord ${pick.optString("agreement", "—")}", 12f, MUTED).withMargin(top = 7))
+            card.addView(label("Cote réelle ${pick.optString("book_odds", "—")} · cote juste ${pick.optString("fair_odds", "—")}", 12f, MUTED).withMargin(top = 5))
+            val odds = pick.optJSONArray("odds_1x2") ?: JSONArray()
+            if (odds.length() > 0) card.addView(label("Cotes 1X2 · " + (0 until odds.length()).mapNotNull { odds.optJSONObject(it)?.let { odd -> "${odd.optString("label")} ${odd.optString("cote")}" } }.joinToString(" · "), 11f, MUTED).withMargin(top = 4))
+            val providers = pick.optJSONArray("providers") ?: JSONArray()
+            if (providers.length() > 0) card.addView(label("Sources · " + (0 until providers.length()).joinToString(", ") { providers.optString(it) }, 10f, MUTED).withMargin(top = 4))
+            val relay = pick.optString("bookmaker_market_indicator").takeIf(String::isNotBlank)
+            if (relay != null) card.addView(label("Indicateur Starz Relay · $relay", 10f, MUTED).withMargin(top = 4))
+            val quoteStatus = pick.optString("bookmaker_market_status").takeIf { it.isNotBlank() && it != "null" }
+            if (quoteStatus != null) card.addView(label("Correspondance cote bookmaker · $quoteStatus", 10f, MUTED).withMargin(top = 3))
+            val candidates = pick.optJSONArray("bookmaker_odds_candidates") ?: JSONArray()
+            if (candidates.length() > 0) {
+                val options = (0 until candidates.length()).mapNotNull { candidates.optJSONObject(it) }.joinToString(" · ") { candidate ->
+                    "${candidate.optString("indicator")} ${candidate.optString("odds")} (${candidate.optString("source")})"
+                }
+                card.addView(label("Cotes proposées pour la ligne · $options", 10f, MUTED).withMargin(top = 3))
+            }
+            card.addView(label("Confiance ${pick.optString("confidence", "—")} · moteur ${pick.optString("prediction_engine", pick.optString("actual_engine", "—"))}${if (pick.optBoolean("used_fallback") || pick.optBoolean("fallback_used")) " · repli moteur utilisé" else ""}", 10f, MUTED).withMargin(top = 4))
+            val providerSummary = (0 until providers.length()).joinToString(" · ") { providers.optString(it) }
+            if (providerSummary.isNotBlank()) card.addView(label("Sources de prédiction · $providerSummary", 10f, MUTED).withMargin(top = 3))
+            content.addView(card, fullWidth().also { it.bottomMargin = dp(11) })
+        }
+        val totalOdds = json.optString("total_odds").takeIf { it.isNotBlank() && it != "null" }
+        val fairOdds = json.optString("fair_total_odds").takeIf { it.isNotBlank() && it != "null" }
+        if (totalOdds != null || fairOdds != null) {
+            content.addView(messageCard("Cote réelle combinée × ${totalOdds ?: "—"} · cote juste indicative × ${fairOdds ?: "—"}"), fullWidth().also { it.bottomMargin = dp(9) })
+        }
+        if (picks.length() > 0) {
+            content.addView(actionButton("Télécharger l’image dans ma galerie") { saveCouponImage(json) }, fullWidth().also { it.bottomMargin = dp(11) })
+            content.addView(secondaryButton("Copier le coupon") {
+                val recap = (0 until picks.length()).mapNotNull { picks.optJSONObject(it) }.joinToString("\n") { pick -> "${pick.optString("home")} - ${pick.optString("away")} : ${pick.optString("market")} / ${pick.optString("selection")} (${pick.optString("probability")}%)" }
+                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Coupon ORACXPRED", recap))
+                Toast.makeText(this, "Coupon copié dans le presse-papiers.", Toast.LENGTH_SHORT).show()
+            }, fullWidth().also { it.bottomMargin = dp(9) })
+        }
+        val code = json.optString("coupon_code")
+        if (code.isNotBlank() && code != "null") {
+            content.addView(messageCard("Coupon enregistré · $code"))
+            // Le résultat sera vérifié en arrière-plan par WorkManager, même si
+            // l’utilisateur ferme l’application avant la fin des matchs.
+            NotificationStore(this).trackCoupon(code, "pending")
+            NotificationScheduler.scheduleImmediate(this)
+        }
+        if (json.has("credits_remaining") && !isAdminAccount) {
+            NotificationScheduler.handleCreditBalance(this, json.optInt("credits_remaining"))
+        }
+        val trace = json.optJSONObject("engine")
+        if (trace != null) {
+            content.addView(label("Détails de génération · moteur demandé ${trace.optString("requested_engine", "—")} · moteur(s) réel(s) ${trace.optJSONArray("actual_engines")?.let { arr -> (0 until arr.length()).joinToString(", ") { arr.optString(it) } }.orEmpty().ifBlank { "—" }} · repli ${if (trace.optBoolean("fallback_used")) "oui" else "non"}", 10f, MUTED).withMargin(bottom = 8))
+        }
+        content.addView(actionButton("Nouveau coupon") { showCouponForm() }, fullWidth())
+    }
+
+    private fun saveCouponImage(coupon: JSONObject, prefix: String = "coupon") {
+        request("Création et sauvegarde de l’image…", {
+            val bitmap = CouponImageRenderer.render(coupon, couponLogoBitmaps(coupon))
+            val gallery = File(filesDir, "gallery")
+            if (!gallery.exists() && !gallery.mkdirs()) throw IllegalStateException("Impossible de créer la galerie interne.")
+            val name = "${prefix}_${System.currentTimeMillis()}.png"
+            val file = File(gallery, name)
+            FileOutputStream(file).use { output ->
+                if (!bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, output)) {
+                    throw IllegalStateException("L’image n’a pas pu être enregistrée.")
+                }
+            }
+            bitmap.recycle()
+            ApiResult(true, 200, file.absolutePath)
+        }) { result ->
+            if (result.ok) {
+                val file = File(result.body)
+                val exported = exportToPhoneGallery(file)
+                Toast.makeText(this, if (exported != null) "Image enregistrée dans ORACXPRED et dans la galerie du téléphone." else "Image enregistrée dans la galerie ORACXPRED.", Toast.LENGTH_LONG).show()
+                showGallery()
+            } else {
+                content.addView(messageCard(result.errorMessage("Impossible d’enregistrer l’image.")))
+            }
+        }
+    }
+
+    private fun saveCurrentContentImage(prefix: String) {
+        content.post {
+            val width = content.width.coerceAtLeast(dp(320))
+            val height = content.height.coerceAtLeast(dp(400))
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            Canvas(bitmap).apply { drawColor(NAVY); content.draw(this) }
+            val gallery = File(filesDir, "gallery")
+            if (!gallery.exists()) gallery.mkdirs()
+            val file = File(gallery, "${prefix}_${System.currentTimeMillis()}.png")
+            runCatching { FileOutputStream(file).use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }; bitmap.recycle() }
+                .onSuccess { val exported = exportToPhoneGallery(file); Toast.makeText(this, if (exported != null) "Prédiction exportée dans la galerie du téléphone." else "Prédiction enregistrée dans ORACXPRED.", Toast.LENGTH_LONG).show(); showGallery() }
+                .onFailure { bitmap.recycle(); Toast.makeText(this, "Impossible de créer l’image.", Toast.LENGTH_LONG).show() }
+        }
+    }
+
+    private fun findPhoneGalleryCopy(file: File): Uri? = runCatching {
+        val selection = if (Build.VERSION.SDK_INT >= 29) {
+            "${MediaStore.Images.Media.DISPLAY_NAME}=? AND ${MediaStore.Images.Media.RELATIVE_PATH} LIKE ?"
+        } else {
+            "${MediaStore.Images.Media.DISPLAY_NAME}=?"
+        }
+        val args = if (Build.VERSION.SDK_INT >= 29) arrayOf(file.name, "Pictures/ORACXPRED%") else arrayOf(file.name)
+        contentResolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.Images.Media._ID), selection, args, null)?.use { cursor ->
+            if (cursor.moveToFirst()) ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cursor.getLong(0)) else null
+        }
+    }.getOrNull()
+
+    private fun exportToPhoneGallery(file: File): Uri? {
+        if (!file.exists()) return null
+        findPhoneGalleryCopy(file)?.let { return it }
+        return runCatching {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, file.name)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                if (Build.VERSION.SDK_INT >= 29) {
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/ORACXPRED")
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+            }
+            val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return@runCatching null
+            contentResolver.openOutputStream(uri)?.use { output -> file.inputStream().use { it.copyTo(output) } }
+                ?: throw IllegalStateException("Galerie indisponible")
+            if (Build.VERSION.SDK_INT >= 29) contentResolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
+            uri
+        }.getOrNull()
+    }
+
+    private fun saveImageToPhoneGallery(file: File) {
+        if (Build.VERSION.SDK_INT < 29 && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            pendingGallerySave = file
+            requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), REQUEST_SAVE_GALLERY)
+            return
+        }
+        if (findPhoneGalleryCopy(file) != null) {
+            Toast.makeText(this, "Cette image est déjà dans la galerie du téléphone.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val uri = exportToPhoneGallery(file)
+        Toast.makeText(
+            this,
+            if (uri != null) "Image enregistrée dans la galerie du téléphone." else "Impossible d’enregistrer l’image dans la galerie du téléphone.",
+            Toast.LENGTH_LONG
+        ).show()
+    }
+
+    private fun shareImage(file: File) {
+        val uri = exportToPhoneGallery(file)
+        if (uri == null) { Toast.makeText(this, "Impossible d’exporter cette image.", Toast.LENGTH_LONG).show(); return }
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "image/png"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivity(Intent.createChooser(intent, "Partager l’image"))
+    }
+
+    private fun couponLogoBitmaps(coupon: JSONObject): Map<String, android.graphics.Bitmap> {
+        val result = HashMap<String, android.graphics.Bitmap>()
+        val pending = LinkedHashMap<String, List<String>>()
+
+        fun cachedLogo(url: String): android.graphics.Bitmap? {
+            logoCache.get(url)?.let { return it }
+            val disk = logoDiskFile(url)
+            if (!disk.isFile) return null
+            return BitmapFactory.decodeFile(disk.absolutePath)?.also { logoCache.put(url, it) }
+        }
+
+        fun addLogo(outputKey: String, urls: List<String>) {
+            val candidates = urls.map { it.trim() }
+                .filter { it.isNotBlank() && it != "null" }
+                .distinct()
+            if (candidates.isEmpty()) return
+            for (url in candidates) {
+                cachedLogo(url)?.let {
+                    result[outputKey] = it
+                    return
+                }
+            }
+            pending[outputKey] = candidates
+        }
+
+        val picks = coupon.optJSONArray("picks") ?: JSONArray()
+        for (i in 0 until picks.length()) {
+            val pick = picks.optJSONObject(i) ?: continue
+            addLogo("league_logo:$i", listOf(pick.optString("league_logo")))
+            addLogo("home_logo:$i", listOf(pick.optString("home_logo"), pick.optString("home_logo_fallback")))
+            addLogo("away_logo:$i", listOf(pick.optString("away_logo"), pick.optString("away_logo_fallback")))
+        }
+        // La signature officielle du site accompagne toutes les images.
+        addLogo("signature", listOf("$SERVER_ORIGIN/static/assets/oracxpred-profile-logo.svg"))
+
+        val jobs = pending.entries.map { entry ->
+            java.util.concurrent.Callable {
+                entry.key to entry.value.firstNotNullOfOrNull { url ->
+                    downloadLogo(url)?.also { bitmap ->
+                        logoCache.put(url, bitmap)
+                        runCatching {
+                            val disk = logoDiskFile(url)
+                            disk.parentFile?.mkdirs()
+                            FileOutputStream(disk).use { output ->
+                                bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 92, output)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        runCatching { logoExecutor.invokeAll(jobs, 12, TimeUnit.SECONDS) }.getOrNull()?.forEach { future ->
+            runCatching { future.get() }.getOrNull()?.let { (key, bitmap) ->
+                if (bitmap != null) result[key] = bitmap
+            }
+        }
+        return result
+    }
+
+    private fun showGallery() {
+        clearContent()
+        sectionTitle("Ma galerie", "Images enregistrées dans l’espace privé de cette application")
+        val gallery = File(filesDir, "gallery")
+        val images = gallery.listFiles { file -> file.isFile && file.extension.equals("png", true) }
+            ?.sortedByDescending { it.lastModified() }.orEmpty()
+        if (images.isEmpty()) {
+            content.addView(messageCard("Votre galerie est vide. Après avoir créé un coupon, choisissez « Télécharger l’image dans ma galerie »."))
+            return
+        }
+        images.forEach { file ->
+            val card = cardColumn()
+            val bitmap = BitmapFactory.decodeFile(file.absolutePath)
+            if (bitmap != null) {
+                val preview = ImageView(this).apply {
+                    setImageBitmap(bitmap)
+                    adjustViewBounds = true
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    contentDescription = "Aperçu de l’image ${file.nameWithoutExtension.replace('_', ' ')}. Touchez pour agrandir, appui long pour supprimer."
+                    setOnClickListener { showImage(file) }
+                    setOnLongClickListener {
+                        AlertDialog.Builder(this@MainActivity)
+                            .setTitle("Supprimer l’image ?")
+                            .setMessage("Cette image sera retirée de la galerie interne de l’application.")
+                            .setNegativeButton("Annuler", null)
+                            .setPositiveButton("Supprimer") { _, _ -> file.delete(); showGallery() }
+                            .show()
+                        true
+                    }
+                }
+                val previewHeight = if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) dp(150) else dp(210)
+                card.addView(preview, LinearLayout.LayoutParams(-1, previewHeight))
+            }
+            card.addView(label(file.nameWithoutExtension.replace('_', ' '), 12f, MUTED).withMargin(top = 8))
+            card.addView(label(java.text.SimpleDateFormat("dd/MM/yyyy · HH:mm", java.util.Locale.getDefault()).format(java.util.Date(file.lastModified())), 11f, MUTED).withMargin(top = 3))
+            card.addView(actionButton("Enregistrer dans la galerie du téléphone") { saveImageToPhoneGallery(file) }, fullWidth().also { it.topMargin = dp(8) })
+            card.addView(secondaryButton("Exporter et partager") { shareImage(file) }, fullWidth().also { it.topMargin = dp(8) })
+            content.addView(card, fullWidth().also { it.bottomMargin = dp(12) })
+        }
+        content.addView(label("Les images restent dans la galerie privée ORACXPRED. Utilisez « Enregistrer dans la galerie du téléphone » pour les retrouver dans Photos/Galerie et les partager.", 11f, MUTED).withMargin(top = 4))
+    }
+
+    private fun showImage(file: File) {
+        val bitmap = BitmapFactory.decodeFile(file.absolutePath) ?: return
+        val image = ImageView(this).apply {
+            setImageBitmap(bitmap)
+            adjustViewBounds = true
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setBackgroundColor(SOFT)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            contentDescription = "Image ${file.nameWithoutExtension.replace('_', ' ')}"
+        }
+        AlertDialog.Builder(this)
+            .setTitle(file.nameWithoutExtension)
+            .setView(image)
+            .setNegativeButton("Fermer", null)
+            .setPositiveButton("Enregistrer dans la galerie") { _, _ -> saveImageToPhoneGallery(file) }
+            .show()
+    }
+
+    private fun showHistory(page: Int = 1, fromDate: String = "", toDate: String = "") {
+        updateNavActive("profile")
+        if (!hasSession()) {
+            showLogin("Connectez-vous pour voir vos coupons sauvegardés.")
+            return
+        }
+        clearContent()
+        sectionTitle("Historique", "Coupons et statut des pronostics")
+        request("Chargement de votre historique…", { api.get("/api/coupon/history?page=$page&per_page=10") }) { result ->
+            clearContent()
+            sectionTitle("Historique", "Coupons et statut des pronostics")
+            val json = result.jsonOrNull()
+            if (!result.ok || json == null || !json.optBoolean("success")) {
+                content.addView(messageCard(json?.optString("error") ?: result.errorMessage("Impossible de charger l’historique.")))
+                return@request
+            }
+            val start = inputField().apply { hint = "Du · AAAA-MM-JJ"; setText(fromDate); setSingleLine() }
+            val end = inputField().apply { hint = "Au · AAAA-MM-JJ"; setText(toDate); setSingleLine() }
+            val dates = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; addView(start, LinearLayout.LayoutParams(0, dp(48), 1f)); addView(end, LinearLayout.LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(8) }) }
+            content.addView(dates, fullWidth().also { it.bottomMargin = dp(8) })
+            content.addView(secondaryButton("Exporter le bilan CSV de la période") {
+                val from = start.text.toString().trim(); val to = end.text.toString().trim()
+                val query = listOfNotNull(from.takeIf(String::isNotBlank)?.let { "from=${java.net.URLEncoder.encode(it, "UTF-8")}" }, to.takeIf(String::isNotBlank)?.let { "to=${java.net.URLEncoder.encode(it, "UTF-8")}" }).joinToString("&")
+                request("Téléchargement du bilan CSV…", { api.get("/api/coupon/history/export.csv" + if (query.isBlank()) "" else "?$query") }) { export ->
+                    if (export.ok && export.body.isNotBlank()) createExport("oracxpred-historique-coupons.csv", "text/csv", export.body)
+                    else Toast.makeText(this, export.errorMessage("Export impossible. Vérifiez les dates au format AAAA-MM-JJ."), Toast.LENGTH_LONG).show()
+                }
+            }, fullWidth().also { it.bottomMargin = dp(12) })
+            val coupons = json.optJSONArray("coupons") ?: JSONArray()
+            if (coupons.length() == 0) content.addView(messageCard("Aucun coupon enregistré."))
+            for (i in 0 until coupons.length()) {
+                val coupon = coupons.optJSONObject(i) ?: continue
+                val card = cardColumn()
+                card.addView(label(coupon.optString("code", "Coupon") + " · " + coupon.optString("status", "pending"), 14f, LIME, bold = true))
+                card.addView(label("${coupon.optInt("match_count", 0)} match(s) · ${coupon.optString("market", "")} · ${coupon.optString("created_at", "")}", 13f, WHITE).withMargin(top = 7))
+                val picks = coupon.optJSONArray("picks") ?: JSONArray()
+                for (j in 0 until picks.length()) {
+                    val pick = picks.optJSONObject(j) ?: continue
+                    val probability = pick.optDouble("probability", Double.NaN)
+                    val probabilityLabel = if (probability.isNaN()) "—" else String.format(java.util.Locale.US, "%.1f", probability * 100)
+                    val logos = pick.optJSONObject("logos_snapshot") ?: JSONObject()
+                    val teams = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(8), 0, 0) }
+                    teams.addView(logoView(logos.optString("home_logo"), pick.optString("home"), 32), LinearLayout.LayoutParams(dp(32), dp(32)))
+                    teams.addView(label(pick.optString("home"), 12f, WHITE, bold = true).apply { setPadding(dp(6), 0, dp(4), 0) }, LinearLayout.LayoutParams(0, -2, 1f))
+                    teams.addView(label("vs", 10f, MUTED))
+                    teams.addView(label(pick.optString("away"), 12f, WHITE, bold = true).apply { gravity = Gravity.RIGHT; setPadding(dp(4), 0, dp(6), 0) }, LinearLayout.LayoutParams(0, -2, 1f))
+                    teams.addView(logoView(logos.optString("away_logo"), pick.optString("away"), 32), LinearLayout.LayoutParams(dp(32), dp(32)))
+                    card.addView(teams)
+                    card.addView(label("${pick.optString("home")} vs ${pick.optString("away")} · ${pick.optString("market")} — ${pick.optString("selection")}", 12f, WHITE).withMargin(top = 8))
+                    card.addView(label("${pick.optString("status")} · score ${pick.optString("home_score", "—")} : ${pick.optString("away_score", "—")} · probabilité initiale $probabilityLabel% · juste ${pick.optString("fair_odds", "—")}", 11f, MUTED).withMargin(top = 4))
+                    val timeline = pick.optJSONArray("timeline") ?: JSONArray()
+                    if (timeline.length() > 0) card.addView(label("Chronologie · ${timeline.length()} relevé(s)", 10f, MUTED).withMargin(top = 3))
+                }
+                if (picks.length() > 0) {
+                    val imageData = historicalCouponImageData(coupon)
+                    card.addView(secondaryButton("Enregistrer l’image du bilan dans ma galerie") { saveCouponImage(imageData) }, fullWidth().also { it.topMargin = dp(8) })
+                    card.addView(secondaryButton("Exporter ce coupon en PDF") { exportCouponPdf(coupon) }, fullWidth().also { it.topMargin = dp(6) })
+                }
+                content.addView(card, fullWidth().also { it.bottomMargin = dp(10) })
+            }
+            val pagination = json.optJSONObject("pagination") ?: JSONObject()
+            val current = pagination.optInt("page", page); val pages = pagination.optInt("pages", 1)
+            val nav = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+            nav.addView(secondaryButton("Précédent") { if (current > 1) showHistory(current - 1, fromDate, toDate) }.apply { isEnabled = current > 1 }, LinearLayout.LayoutParams(0, dp(48), 1f))
+            nav.addView(label("Page $current / $pages", 12f, MUTED).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(dp(100), dp(48)))
+            nav.addView(secondaryButton("Suivant") { if (current < pages) showHistory(current + 1, fromDate, toDate) }.apply { isEnabled = current < pages }, LinearLayout.LayoutParams(0, dp(48), 1f))
+            content.addView(nav, fullWidth().also { it.topMargin = dp(4) })
+        }
+    }
+
+    private fun historicalCouponImageData(coupon: JSONObject): JSONObject {
+        val source = coupon.optJSONArray("picks") ?: JSONArray()
+        val picks = JSONArray()
+        for (i in 0 until source.length()) {
+            val pick = source.optJSONObject(i) ?: continue
+            val copy = JSONObject(pick.toString())
+            val probability = pick.optDouble("probability", Double.NaN)
+            copy.put("probability", if (probability.isNaN()) "—" else String.format(java.util.Locale.US, "%.1f", probability * 100))
+            copy.put("agreement", pick.optString("agreement", "—"))
+            val logos = pick.optJSONObject("logos_snapshot") ?: JSONObject()
+            if (!copy.has("home_logo")) copy.put("home_logo", logos.optString("home_logo"))
+            if (!copy.has("away_logo")) copy.put("away_logo", logos.optString("away_logo"))
+            if (!copy.has("league_logo")) copy.put("league_logo", logos.optString("league_logo"))
+            picks.put(copy)
+        }
+        return JSONObject().put("coupon_code", coupon.optString("code")).put("total_odds", coupon.optString("total_odds")).put("picks", picks)
+    }
+
+    private fun exportCouponPdf(coupon: JSONObject) {
+        request("Création du PDF…", {
+            val document = android.graphics.pdf.PdfDocument()
+            val picks = coupon.optJSONArray("picks") ?: JSONArray()
+            var pageNumber = 0
+            var page: android.graphics.pdf.PdfDocument.Page? = null
+            var canvas: android.graphics.Canvas? = null
+            var y = 0f
+            fun newPage() {
+                page?.let { document.finishPage(it) }
+                pageNumber++
+                page = document.startPage(android.graphics.pdf.PdfDocument.PageInfo.Builder(595, 842, pageNumber).create())
+                canvas = page!!.canvas
+                canvas!!.drawColor(Color.WHITE)
+                val heading = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(30, 38, 62); textSize = 22f; typeface = Typeface.DEFAULT_BOLD }
+                val body = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(55, 65, 85); textSize = 12f }
+                canvas!!.drawText("ORACXPRED · BILAN DU COUPON", 40f, 50f, heading)
+                canvas!!.drawText("${coupon.optString("code")} · ${coupon.optString("market")} · ${coupon.optString("status")}", 40f, 76f, body)
+                canvas!!.drawText("Créé le ${coupon.optString("created_at")} · ${coupon.optInt("match_count")} match(s)", 40f, 96f, body)
+                y = 132f
+            }
+            newPage()
+            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(55, 65, 85); textSize = 12f }
+            val bold = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(25, 32, 50); textSize = 14f; typeface = Typeface.DEFAULT_BOLD }
+            for (i in 0 until picks.length()) {
+                val pick = picks.optJSONObject(i) ?: continue
+                if (y > 770f) newPage()
+                canvas!!.drawText("${pick.optString("league")} · ${pick.optString("kickoff", "")}", 40f, y, paint)
+                canvas!!.drawText("${pick.optString("home")} vs ${pick.optString("away")}", 40f, y + 20f, bold)
+                canvas!!.drawText("${pick.optString("market")} — ${pick.optString("selection")} · ${pick.optString("status")}", 40f, y + 39f, paint)
+                canvas!!.drawText("Score ${pick.optString("home_score", "—")} : ${pick.optString("away_score", "—")} · probabilité ${String.format(java.util.Locale.US, "%.1f", pick.optDouble("probability", 0.0) * 100)}% · cote juste ${pick.optString("fair_odds", "—")}", 40f, y + 57f, paint)
+                y += 78f
+            }
+            val bytes = ByteArrayOutputStream()
+            document.finishPage(page!!)
+            document.writeTo(bytes)
+            document.close()
+            ApiResult(true, 200, Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP))
+        }) { result ->
+            if (!result.ok) { Toast.makeText(this, result.errorMessage("Échec de création du PDF."), Toast.LENGTH_LONG).show(); return@request }
+            val bytes = Base64.decode(result.body, Base64.NO_WRAP)
+            pendingPdfExport = "${coupon.optString("code", "coupon")}-bilan.pdf" to bytes
+            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "application/pdf"; putExtra(Intent.EXTRA_TITLE, pendingPdfExport!!.first) }
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQUEST_PDF_EXPORT)
+        }
+    }
+
+    private fun showTracking(status: String = "all", league: String = "all") {
+        updateNavActive("tracking")
+        if (!hasSession()) { showLogin("Connectez-vous pour consulter votre suivi."); return }
+        clearContent()
+        sectionTitle("Suivi automatique", "Résultats, historique des sélections et matchs suivis")
+        val controls = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        controls.addView(actionButton("Actualiser le suivi") {
+            request("Synchronisation du flux 888Starz…", { api.post("/api/public/hooks/sync-tracking", JSONObject()) }) { result ->
+                if (!result.ok) Toast.makeText(this, result.errorMessage("Synchronisation impossible."), Toast.LENGTH_LONG).show()
+                showTracking(status, league)
+            }
+        }, fullWidth().also { it.bottomMargin = dp(8) })
+        controls.addView(secondaryButton("Exporter mon suivi en CSV") { loadTrackingCsv(status, league) }, fullWidth())
+        content.addView(controls)
+        request("Chargement des résultats suivis…", { api.get("/api/tracking/data?status=$status&league=${java.net.URLEncoder.encode(league, "UTF-8")}&limit=500") }) { result ->
+            val json = result.jsonOrNull()
+            if (!result.ok || json == null || !json.optBoolean("success")) {
+                content.addView(messageCard(result.errorMessage("Le suivi est indisponible.")), fullWidth().also { it.topMargin = dp(12) })
+                return@request
+            }
+            val stats = json.optJSONObject("stats") ?: JSONObject()
+            val overview = cardColumn()
+            overview.addView(label("${stats.optInt("total")} sélections · ${stats.optInt("won")} gagnées · ${stats.optInt("lost")} perdues", 15f, WHITE, bold = true))
+            overview.addView(label("${stats.optInt("pending")} en attente · ${stats.optInt("void")} remboursées · ${stats.optInt("unknown")} à vérifier", 12f, MUTED).withMargin(top = 7))
+            overview.addView(label("Réussite ${String.format(java.util.Locale.US, "%.1f", stats.optDouble("win_rate") * 100)}% · Brier ${stats.opt("brier_score")?.toString() ?: "—"} · Cote moyenne ${String.format(java.util.Locale.US, "%.2f", stats.optDouble("avg_odds"))}", 12f, MUTED).withMargin(top = 7))
+            content.addView(overview, fullWidth().also { it.topMargin = dp(12); it.bottomMargin = dp(12) })
+            val leagueSummaries = json.optJSONArray("by_league") ?: JSONArray()
+            if (leagueSummaries.length() > 0) {
+                content.addView(label("BILAN PAR LIGUE", 12f, LIME, bold = true).withMargin(bottom = 7))
+                for (i in 0 until leagueSummaries.length()) {
+                    val leagueRow = leagueSummaries.optJSONObject(i) ?: continue
+                    val rate = leagueRow.optDouble("win_rate", 0.0) * 100
+                    val card = cardColumn()
+                    card.addView(label(leagueRow.optString("league"), 14f, WHITE, bold = true))
+                    card.addView(label("${leagueRow.optInt("total")} sélections · ${leagueRow.optInt("won")} gagnées · ${leagueRow.optInt("lost")} perdues · ${leagueRow.optInt("pending")} en attente · réussite ${String.format(java.util.Locale.US, "%.1f", rate)}%", 11f, MUTED).withMargin(top = 5))
+                    val live = leagueRow.optJSONObject("live_match")
+                    if (live != null) card.addView(label("En direct · ${live.optString("home")} ${live.optString("home_score")} : ${live.optString("away_score")} ${live.optString("away")}", 11f, LIME).withMargin(top = 4))
+                    val next = leagueRow.optJSONObject("next_match")
+                    if (next != null) card.addView(label("À venir · ${next.optString("home")} vs ${next.optString("away")} · ${next.optString("kickoff")}", 11f, MUTED).withMargin(top = 4))
+                    content.addView(card, fullWidth().also { it.bottomMargin = dp(7) })
+                }
+            }
+            val leagues = json.optJSONArray("leagues") ?: JSONArray()
+            if (leagues.length() > 0) {
+                val leagueFilter = spinner(listOf("all") + (0 until leagues.length()).map { leagues.optString(it) }, "Filtrer par ligue")
+                val statusFilter = spinner(listOf("all", "pending", "won", "lost", "void", "unknown"), "Filtrer par statut")
+                leagueFilter.setSelection((0 until leagueFilter.count).firstOrNull { leagueFilter.getItemAtPosition(it).toString() == league } ?: 0)
+                statusFilter.setSelection((0 until statusFilter.count).firstOrNull { statusFilter.getItemAtPosition(it).toString() == status } ?: 0)
+                if (isWideLayout && resources.configuration.fontScale <= 1.3f) {
+                    val filterRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                    filterRow.addView(leagueFilter, LinearLayout.LayoutParams(0, dp(52), 1f))
+                    filterRow.addView(statusFilter, LinearLayout.LayoutParams(0, dp(52), 1f).apply { leftMargin = dp(8) })
+                    content.addView(filterRow, fullWidth().also { it.topMargin = dp(8); it.bottomMargin = dp(8) })
+                } else {
+                    content.addView(leagueFilter, fullWidth().also { it.topMargin = dp(8) })
+                    content.addView(statusFilter, fullWidth().also { it.topMargin = dp(6); it.bottomMargin = dp(8) })
+                }
+                val listener = object : android.widget.AdapterView.OnItemSelectedListener {
+                    override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                        val newLeague = leagueFilter.selectedItem.toString()
+                        val newStatus = statusFilter.selectedItem.toString()
+                        if (newLeague != league || newStatus != status) showTracking(newStatus, newLeague)
+                    }
+                    override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
+                }
+                leagueFilter.onItemSelectedListener = listener
+                statusFilter.onItemSelectedListener = listener
+            }
+            val followed = json.optJSONArray("followed_matches") ?: JSONArray()
+            // La liste du serveur fait autorité : elle répare les suivis créés
+            // depuis le site web et replanifie les alertes de coup d’envoi.
+            NotificationScheduler.syncFollowedMatches(this, followed)
+            if (followed.length() > 0) {
+                content.addView(label("MATCHS SUIVIS INDIVIDUELLEMENT", 12f, LIME, bold = true).withMargin(top = 8, bottom = 8))
+                for (i in 0 until followed.length()) {
+                    val item = followed.optJSONObject(i) ?: continue
+                    val card = cardColumn()
+                    val feedMatch = findCurrentMatch(item.optString("match_id"))
+                    if (feedMatch != null) {
+                        val logos = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+                        logos.addView(logoView(feedLogoUrl(feedMatch, "O1IMG", "O1I", "logo_teams"), item.optString("home"), 32), LinearLayout.LayoutParams(dp(32), dp(32)))
+                        logos.addView(logoView(feedLogoUrl(feedMatch, "O2IMG", "O2I", "logo_teams"), item.optString("away"), 32), LinearLayout.LayoutParams(dp(32), dp(32)).apply { leftMargin = dp(6) })
+                        card.addView(logos)
+                    }
+                    card.addView(label("${item.optString("home")} vs ${item.optString("away")}", 15f, WHITE, bold = true))
+                    card.addView(label("${item.optString("league")} · ${item.optString("status")} · ${formatScore(item)}", 12f, MUTED).withMargin(top = 6))
+                    val timeline = item.optJSONArray("timeline") ?: JSONArray()
+                    if (timeline.length() > 0) {
+                        card.addView(label("Chronologie · ${timeline.length()} relevé(s)", 11f, MUTED, bold = true).withMargin(top = 5))
+                        for (j in 0 until minOf(timeline.length(), 5)) {
+                            val event = timeline.optJSONObject(j) ?: continue
+                            card.addView(label("${event.optString("observed_at")} · ${event.optString("state")} · ${event.optString("home_score", "—")} : ${event.optString("away_score", "—")} · ${event.optString("source")}", 10f, MUTED).withMargin(top = 3))
+                        }
+                    }
+                    val id = item.optString("match_id")
+                    card.addView(actionButton("Ne plus suivre") { unfollowMatch(id, status, league) }, fullWidth().also { it.topMargin = dp(7) })
+                    content.addView(card, fullWidth().also { it.bottomMargin = dp(8) })
+                }
+            }
+            val rows = json.optJSONArray("rows") ?: JSONArray()
+            content.addView(label("JOURNAL DES SÉLECTIONS", 12f, LIME, bold = true).withMargin(top = 8, bottom = 8))
+            if (rows.length() == 0) content.addView(messageCard("Aucune sélection pour ces filtres."))
+            for (i in 0 until rows.length()) {
+                val row = rows.optJSONObject(i) ?: continue
+                val card = cardColumn()
+                val feedMatch = findCurrentMatch(row.optString("match_id"))
+                if (feedMatch != null) {
+                    val logos = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+                    logos.addView(logoView(feedLogoUrl(feedMatch, "O1IMG", "O1I", "logo_teams"), row.optString("home"), 30), LinearLayout.LayoutParams(dp(30), dp(30)))
+                    logos.addView(logoView(feedLogoUrl(feedMatch, "O2IMG", "O2I", "logo_teams"), row.optString("away"), 30), LinearLayout.LayoutParams(dp(30), dp(30)).apply { leftMargin = dp(6) })
+                    card.addView(logos)
+                }
+                card.addView(label("${row.optString("home")} vs ${row.optString("away")}", 15f, WHITE, bold = true))
+                card.addView(label("${row.optString("league")} · ${row.optString("market")} — ${row.optString("selection")}", 12f, MUTED).withMargin(top = 6))
+                card.addView(label("${row.optDouble("probability", 0.0).times(100).toInt()}% · cote ${row.optString("book_odds", row.optString("fair_odds"))} · ${row.optString("status")}", 12f, LIME).withMargin(top = 6))
+                card.addView(label("Moteur ${row.optString("engine", "—")} · source ${row.optString("source", "—")} · coupon ${row.optString("coupon_code", "—")}", 10f, MUTED).withMargin(top = 4))
+                if (row.optBoolean("live")) card.addView(label("En direct · ${row.opt("live_home")} : ${row.opt("live_away")}", 12f, WHITE).withMargin(top = 5))
+                content.addView(card, fullWidth().also { it.bottomMargin = dp(8) })
+            }
+        }
+    }
+
+    private fun formatScore(row: JSONObject): String = if (row.isNull("home_score") || row.isNull("away_score")) "Score en attente" else "Score ${row.opt("home_score")} : ${row.opt("away_score")}"
+
+    private fun unfollowMatch(matchId: String, status: String, league: String) {
+        request("Retrait du match…", { api.delete("/api/matches/$matchId/follow") }) { result ->
+            if (result.ok) {
+                NotificationStore(this).removeFollow(matchId)
+                NotificationScheduler.cancelKickoff(this, matchId)
+            } else {
+                Toast.makeText(this, result.errorMessage("Impossible de retirer ce match du suivi."), Toast.LENGTH_LONG).show()
+            }
+            showTracking(status, league)
+        }
+    }
+
+    private fun loadTrackingCsv(status: String, league: String) {
+        request("Préparation du CSV…", { api.get("/api/tracking/data?status=$status&league=${java.net.URLEncoder.encode(league, "UTF-8")}&limit=1000") }) { result ->
+            val rows = result.jsonOrNull()?.optJSONArray("rows")
+            if (!result.ok || rows == null) { Toast.makeText(this, result.errorMessage("Export impossible."), Toast.LENGTH_LONG).show(); return@request }
+            val columns = listOf("home", "away", "league", "kickoff", "market", "selection", "probability", "fair_odds", "book_odds", "status", "home_score", "away_score", "coupon_code")
+            fun csv(value: String) = "\"${value.replace("\"", "\"\"")}\""
+            val lines = ArrayList<String>()
+            lines.add(columns.joinToString(";"))
+            for (i in 0 until rows.length()) {
+                val row = rows.optJSONObject(i) ?: continue
+                lines.add(columns.joinToString(";") { csv(row.opt(it)?.toString()?.takeIf { value -> value != "null" } ?: "") })
+            }
+            createExport("suivi-oracxpred.csv", "text/csv", "\uFEFF" + lines.joinToString("\r\n"))
+        }
+    }
+
+    private fun showMore() {
+        updateNavActive("profile")
+        clearContent()
+        val loggedIn = hasSession()
+        val hero = profileHeroCard()
+        content.addView(hero.view, fullWidth().also { it.bottomMargin = dp(18) })
+        val statValues = LinkedHashMap<String, TextView>()
+        if (loggedIn) {
+            content.addView(label("Mes statistiques", 20f, WHITE, bold = true).withMargin(top = 2, bottom = 10))
+            val remaining = statTile(R.drawable.ic_layers, "Prédictions restantes")
+            val used = statTile(R.drawable.ic_trend, "Prédictions utilisées")
+            val consultations = statTile(R.drawable.ic_eye, "Consultations aujourd’hui")
+            val accountType = statTile(R.drawable.ic_crown, "Type de compte")
+            statValues["remaining"] = remaining.second
+            statValues["used"] = used.second
+            statValues["consultations"] = consultations.second
+            statValues["type"] = accountType.second
+            content.addView(statRow(remaining.first, used.first), fullWidth().also { it.bottomMargin = dp(11) })
+            content.addView(statRow(consultations.first, accountType.first), fullWidth().also { it.bottomMargin = dp(18) })
+            content.addView(profileCta("Obtenir des prédictions", "Accéder à mes pronostics") { openPortal("/subscription") }, fullWidth().also { it.bottomMargin = dp(20) })
+            val generation = contentGeneration
+            executor.execute {
+                val summary = runCatching { api.get("/api/account/summary") }.getOrNull()
+                val profileResult = runCatching { api.get("/api/profile") }.getOrNull()
+                val portalResult = runCatching { api.get("/profile") }.getOrNull()
+                val summaryJson = summary?.takeIf { it.ok }?.jsonOrNull()
+                val profile = profileResult?.takeIf { it.ok }?.jsonOrNull()?.optJSONObject("profile")
+                val usedFromPortal = portalResult?.takeIf { it.ok }?.let { response ->
+                    runCatching {
+                        val doc = org.jsoup.Jsoup.parse(response.body)
+                        doc.select("div.stat").firstOrNull { stat ->
+                            stat.selectFirst("span")?.text()?.contains("utilisées", true) == true
+                        }?.selectFirst("strong")?.text()?.trim()
+                    }.getOrNull()
+                }
+                mainHandler.post {
+                    if (generation != contentGeneration) return@post
+                    if (summary?.status == 401 || profileResult?.status == 401) {
+                        expireSession()
+                        showMore()
+                        return@post
+                    }
+                    if (profile != null) {
+                        profileAvatarUrl = profile.optString("avatar_url").takeIf { it.isNotBlank() && it != "null" }
+                        profileDisplayName = profile.optString("username").ifBlank { profileDisplayName }
+                        hero.name.text = profileDisplayName.ifBlank { "Mon compte" }
+                        hero.avatarHost.removeAllViews()
+                        hero.avatarHost.addView(avatarView(profileAvatarUrl, profileDisplayName, 64), FrameLayout.LayoutParams(-1, -1))
+                    }
+                    val account = summaryJson?.optJSONObject("account")
+                    val credits = summaryJson?.optJSONObject("credits")
+                    credits?.let {
+                        statValues["remaining"]?.text = formatCount(it.optInt("available", 0))
+                        statValues["consultations"]?.text = formatCount(it.optInt("consulted_today", 0))
+                    }
+                    val usedValue = usedFromPortal?.takeIf(String::isNotBlank)
+                        ?: credits?.optString("predictions_used")?.takeIf { it.isNotBlank() && it != "null" }
+                    statValues["used"]?.text = usedValue ?: "—"
+                    val admin = account?.optBoolean("is_admin") == true || profile?.optBoolean("is_admin") == true
+                    statValues["type"]?.text = if (admin) "Admin" else "Membre"
+                    hero.badge.text = if (admin) "♛  Administrateur ORACXPRED" else "✓  Membre ORACXPRED"
+                }
+            }
+        } else {
+            content.addView(actionButton("Se connecter pour voir mes statistiques") { showLogin("Connectez-vous pour accéder à votre espace personnel.") }, fullWidth().also { it.bottomMargin = dp(9) })
+            content.addView(secondaryButton("Créer un compte") { showRegister() }, fullWidth().also { it.bottomMargin = dp(18) })
+        }
+
+        if (loggedIn) {
+            content.addView(label("Mon compte", 15f, WHITE, bold = true).withMargin(top = 2, bottom = 8))
+            val accountRows = mutableListOf<View>()
+            accountRows.add(menuRow(R.drawable.ic_person, "Modifier mon profil", "Nom, e-mail et photo") { openPortal("/profile") })
+            accountRows.add(menuRow(R.drawable.ic_history, "Historique des prédictions", "Vos coupons et leurs résultats") { showHistory() })
+            accountRows.add(menuRow(R.drawable.ic_settings, "Paramètres et sécurité", "Alertes, mot de passe et session") { showSettings() })
+            if (isAdminAccount) accountRows.add(menuRow(R.drawable.ic_shield, "Espace administrateur", "Gestion complète de la plateforme") { showAdminMenu() })
+            content.addView(actionGroup(accountRows), fullWidth().also { it.bottomMargin = dp(18) })
+        }
+
+        content.addView(label("Explorer ORACXPRED", 15f, WHITE, bold = true).withMargin(top = 2, bottom = 8))
+        val explorerRows = mutableListOf<View>()
+        if (loggedIn) explorerRows.add(menuRow(R.drawable.ic_spark, "Assistant IA", "Posez vos questions sur les matchs") { showAssistant() })
+        explorerRows.add(menuRow(R.drawable.ic_trophy, "Concours des moteurs", "Classement et duels") { showContest() })
+        explorerRows.add(menuRow(R.drawable.ic_calendar, "Matchs collectés", "Base de données des rencontres") { showCollectedMatches() })
+        explorerRows.add(menuRow(R.drawable.ic_image, "Ma galerie d’images", "Coupons et prédictions exportés") { showGallery() })
+        content.addView(actionGroup(explorerRows), fullWidth().also { it.bottomMargin = dp(18) })
+
+        content.addView(label("Compte et services", 15f, WHITE, bold = true).withMargin(top = 2, bottom = 8))
+        val serviceRows = mutableListOf<View>()
+        serviceRows.add(menuRow(R.drawable.ic_card, "Forfaits et crédits", "Recharger mes prédictions") { openPortal("/subscription") })
+        if (loggedIn) serviceRows.add(menuRow(R.drawable.ic_bell, "Notifications", "Alertes et annonces") { showNotifications() })
+        serviceRows.add(menuRow(R.drawable.ic_trend, "Statistiques du collecteur", "Indicateurs du service") { showCollectorStats() })
+        serviceRows.add(menuRow(R.drawable.ic_code, "Page développeur", "À propos de SOLITAIRE HACK") { showDeveloperPage() })
+        if (loggedIn) serviceRows.add(menuRow(R.drawable.ic_logout, "Déconnexion", null) { logout() })
+        content.addView(actionGroup(serviceRows), fullWidth())
+    }
+
+    private fun profileHeroCard(): ProfileHeroRefs {
+        val card = cardColumn()
+        card.setPadding(dp(16), dp(16), dp(14), dp(16))
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val avatarHost = FrameLayout(this)
+        avatarHost.addView(avatarView(profileAvatarUrl, profileDisplayName, 64), FrameLayout.LayoutParams(-1, -1))
+        row.addView(avatarHost, LinearLayout.LayoutParams(dp(64), dp(64)))
+        val details = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), 0, dp(8), 0)
+        }
+        val name = label(
+            if (hasSession()) profileDisplayName.ifBlank { "Mon compte" } else "Connexion requise",
+            19f,
+            WHITE,
+            bold = true
+        )
+        details.addView(name)
+        details.addView(label("Espace personnel", 12f, MUTED).withMargin(top = 3))
+        val badge = label(
+            if (hasSession()) "✓  Membre ORACXPRED" else "Se connecter pour continuer",
+            10f,
+            ACCENT_DARK,
+            bold = true
+        ).apply {
+            setPadding(dp(9), dp(5), dp(9), dp(5))
+            background = pillBackground(SOFT_PURPLE)
+        }
+        details.addView(badge, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(8) })
+        row.addView(details, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(iconView(R.drawable.ic_chevron, 20, MUTED), LinearLayout.LayoutParams(dp(20), dp(20)))
+        card.addView(row)
+        card.isClickable = true
+        card.setOnClickListener {
+            if (hasSession()) openPortal("/profile")
+            else showLogin("Connectez-vous pour accéder à votre espace personnel.")
+        }
+        return ProfileHeroRefs(card, name, badge, avatarHost)
+    }
+
+    private fun statTile(iconRes: Int, caption: String): Pair<View, TextView> {
+        val tile = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(14), dp(14), dp(15))
+            background = GradientDrawable().apply {
+                setColor(PANEL)
+                cornerRadius = dp(16).toFloat()
+                setStroke(dp(1), LINE)
+            }
+            elevation = dp(1).toFloat()
+            minimumHeight = dp(126)
+        }
+        tile.addView(iconView(iconRes, 21, LIME), LinearLayout.LayoutParams(dp(21), dp(21)))
+        val value = label("—", 24f, WHITE, bold = true).apply { setPadding(0, dp(10), 0, 0) }
+        tile.addView(value)
+        tile.addView(label(caption, 11f, MUTED).withMargin(top = 4))
+        return tile to value
+    }
+
+    private fun statRow(first: View, second: View): View = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        addView(first, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6) })
+        addView(second, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(6) })
+    }
+
+    private fun profileCta(title: String, subtitle: String, action: () -> Unit): View {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(18), dp(16), dp(16), dp(16))
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(GRADIENT_START, GRADIENT_END)).apply {
+                cornerRadius = dp(16).toFloat()
+            }
+            elevation = dp(2).toFloat()
+            isClickable = true
+            setOnClickListener { action() }
+        }
+        box.addView(iconView(R.drawable.ic_bolt, 26, Color.WHITE), LinearLayout.LayoutParams(dp(26), dp(26)))
+        val texts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(13), 0, dp(8), 0)
+        }
+        texts.addView(label(title, 17f, Color.WHITE, bold = true))
+        texts.addView(label(subtitle, 11f, Color.argb(220, 255, 255, 255)).withMargin(top = 3))
+        box.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+        box.addView(iconView(R.drawable.ic_chevron, 20, Color.argb(220, 255, 255, 255)), LinearLayout.LayoutParams(dp(20), dp(20)))
+        return box
+    }
+
+    private fun actionGroup(rows: List<View>): View {
+        val group = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(PANEL)
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(1), LINE)
+            }
+            elevation = dp(2).toFloat()
+        }
+        rows.forEachIndexed { index, row ->
+            if (index > 0) group.addView(View(this).apply { setBackgroundColor(LINE) }, LinearLayout.LayoutParams(-1, dp(1)))
+            group.addView(row)
+        }
+        return group
+    }
+
+    private fun menuRow(iconRes: Int, title: String, subtitle: String?, action: () -> Unit): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            minimumHeight = dp(56)
+            isClickable = true
+            setOnClickListener { action() }
+        }
+        val badge = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                setColor(SOFT_PURPLE)
+                cornerRadius = dp(11).toFloat()
+            }
+        }
+        badge.addView(ImageView(this).apply {
+            setImageResource(iconRes)
+            setColorFilter(ACCENT_DARK)
+            contentDescription = null
+        }, FrameLayout.LayoutParams(dp(19), dp(19), Gravity.CENTER))
+        row.addView(badge, LinearLayout.LayoutParams(dp(38), dp(38)))
+        val texts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), 0, dp(8), 0)
+        }
+        texts.addView(label(title, 14f, WHITE, bold = true))
+        if (!subtitle.isNullOrBlank()) texts.addView(label(subtitle, 11f, MUTED).withMargin(top = 2))
+        row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(iconView(R.drawable.ic_chevron, 18, MUTED), LinearLayout.LayoutParams(dp(18), dp(18)))
+        return row
+    }
+
+    private fun iconView(iconRes: Int, sizeDp: Int, tint: Int): ImageView = ImageView(this).apply {
+        setImageResource(iconRes)
+        setColorFilter(tint)
+        scaleType = ImageView.ScaleType.FIT_CENTER
+        contentDescription = null
+        layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
+    }
+
+    private fun formatCount(value: Int): String = String.format(java.util.Locale.FRANCE, "%,d", value)
+        .replace('\u202F', ' ')
+        .replace('\u00A0', ' ')
+
+    private fun showSettings() {
+        if (!hasSession()) { showLogin("Connectez-vous pour accéder aux paramètres de votre compte."); return }
+        updateNavActive("profile")
+        clearContent()
+        sectionTitle("Paramètres et sécurité", "Alertes, mot de passe et session")
+        content.addView(actionGroup(listOf(
+            menuRow(R.drawable.ic_bell, "Alertes ORACXPRED", "Choisir les notifications dans Android") {
+                NotificationHelper.openNotificationSettings(this)
+            },
+            menuRow(R.drawable.ic_person, "Informations du compte", "Nom, e-mail et photo") { openPortal("/profile") },
+            menuRow(R.drawable.ic_shield, "Mot de passe", "Modifier depuis Mon profil") { openPortal("/profile") },
+        )), fullWidth().also { it.bottomMargin = dp(16) })
+        val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "—"
+        content.addView(messageCard("ORACXPRED Android · version $version\nVos données restent liées à votre compte ORACXPRED."), fullWidth().also { it.bottomMargin = dp(14) })
+        content.addView(dangerButton("Se déconnecter") { logout() }, fullWidth())
+    }
+
+    private fun showCollectorStats() {
+        request("Chargement des statistiques du collecteur…", { api.get("/api/collecte-stats") }) { result ->
+            val data = result.jsonOrNull()?.optJSONObject("data")
+            clearContent(); sectionTitle("Collecte des matchs", "Indicateurs fournis par le service du site")
+            if (data == null) content.addView(messageCard(result.errorMessage("Statistiques indisponibles.")))
+            else {
+                val statuses = data.optJSONObject("by_status") ?: JSONObject()
+                content.addView(messageCard("${data.optInt("total_matches")} matchs collectés · ${data.optInt("last_24h")} dans les dernières 24 h\nEn attente ${statuses.optInt("en_attente")} · en cours ${statuses.optInt("en_cours")} · terminés ${statuses.optInt("termine")} · annulés ${statuses.optInt("annule")}\nSource de statistiques simulée du collecteur."))
+            }
+        }
+    }
+
+    private fun showDeveloperPage() {
+        updateNavActive("profile")
+        clearContent()
+        sectionTitle("Développeur", "Présentation du créateur du système ORACXPRED")
+        val portrait = ImageView(this).apply {
+            setImageResource(com.oracxpred.android.R.drawable.developer_photo)
+            adjustViewBounds = true
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            setBackgroundColor(SOFT)
+            contentDescription = "Portrait de SOLITAIRE HACK, créateur du système ORACXPRED"
+        }
+        val portraitHeight = if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) dp(220) else dp(330)
+        content.addView(portrait, fullWidth().apply { height = portraitHeight })
+        content.addView(label("SOLITAIRE HACK 🇨🇮", 24f, LIME, bold = true).withMargin(top = 16, bottom = 6))
+        content.addView(label("L’INFORMATIQUE EST MA PASSION\nLE FUTUR NOUS SERA FAVORABLE\n\nSigné SOLITAIRE HACK 🇨🇮", 15f, WHITE).withMargin(bottom = 14))
+        content.addView(actionButton("WhatsApp · +225 01 00 15 05 93") {
+            val uri = Uri.parse("https://wa.me/2250100150593")
+            runCatching { startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+        }, fullWidth().also { it.bottomMargin = dp(8) })
+        content.addView(actionButton("Appeler · +225 01 00 15 05 93") {
+            runCatching { startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:+2250100150593"))) }
+        }, fullWidth().also { it.bottomMargin = dp(8) })
+        content.addView(actionButton("Appeler · +225 05 76 45 98 75") {
+            runCatching { startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:+2250576459875"))) }
+        }, fullWidth())
+        content.addView(secondaryButton("Vérifier l’API mobile") {
+            request("Vérification de l’API…", { api.get("/api/app/config") }) { result ->
+                val config = result.jsonOrNull()?.optJSONObject("config")
+                if (!result.ok || config == null) {
+                    Toast.makeText(this, result.errorMessage("API mobile indisponible."), Toast.LENGTH_LONG).show()
+                    return@request
+                }
+                val features = config.optJSONObject("features")
+                fun flag(name: String) = if (features?.optBoolean(name) == true) "oui" else "non"
+                AlertDialog.Builder(this)
+                    .setTitle("API mobile ORACXPRED")
+                    .setMessage("Version ${config.optString("version", "—")}\n" +
+                        "Notifications : ${flag("notifications")}\n" +
+                        "Suivi des matchs : ${flag("match_following")}\n" +
+                        "Historique des coupons : ${flag("coupon_history")}\n" +
+                        "Photo de profil : ${flag("profile_photo")}\n" +
+                        "Administration : ${flag("admin")}")
+                    .setPositiveButton("Fermer", null)
+                    .show()
+            }
+        }, fullWidth().also { it.topMargin = dp(8) })
+    }
+
+    private fun showNotifications() {
+        updateNavActive("notifications")
+        clearContent()
+        sectionTitle("Notifications", "Messages du compte et alertes de l’application")
+        if (!hasSession()) {
+            content.addView(messageCard("Connectez-vous pour consulter les notifications de votre compte et activer le suivi des matchs."), fullWidth().also { it.bottomMargin = dp(9) })
+            content.addView(actionButton("Se connecter") { showLogin("Connectez-vous pour consulter vos notifications.") }, fullWidth().also { it.bottomMargin = dp(8) })
+            content.addView(secondaryButton("Créer un compte") { showRegister() }, fullWidth())
+            return
+        }
+        content.addView(notificationSettingsCard(), fullWidth().also { it.bottomMargin = dp(12) })
+        content.addView(secondaryButton("Tout marquer comme lu") {
+            request("Mise à jour des notifications…", {
+                // Route JSON dédiée, avec repli sur l’ancienne route web.
+                val apiResult = api.post("/api/notifications/read-all", JSONObject())
+                if (apiResult.ok) apiResult else api.post("/notifications/read-all", JSONObject())
+            }) { showNotifications() }
+        }, fullWidth())
+        request("Chargement des notifications…", {
+            syncPushPreferences(NotificationStore(this))
+            // L’API mobile renvoie les événements du compte ; l’ancien flux
+            // reste disponible si le serveur n’est pas encore à jour.
+            val apiResult = api.get("/api/notifications/events?limit=50")
+            val apiJson = apiResult.jsonOrNull()
+            if (apiResult.ok && apiJson?.optBoolean("success") == true) {
+                ApiResult(true, apiResult.status, apiJson.toString())
+            } else api.get("/notifications/feed?page=1&per_page=50")
+        }) { result ->
+            val json = result.jsonOrNull()
+            if (!result.ok || json == null || !json.optBoolean("success")) {
+                content.addView(messageCard(result.errorMessage("Notifications indisponibles.")), fullWidth().also { it.topMargin = dp(10) })
+                return@request
+            }
+            val list = json.optJSONArray("events") ?: json.optJSONArray("notifications") ?: JSONArray()
+            var unread = json.optInt("unread_count", -1)
+            if (unread < 0) {
+                unread = 0
+                for (i in 0 until list.length()) {
+                    if (!(list.optJSONObject(i)?.optBoolean("is_read", true) ?: true)) unread++
+                }
+            }
+            content.addView(label("$unread non lue(s)", 12f, MUTED).withMargin(top = 10, bottom = 8))
+            if (list.length() == 0) content.addView(messageCard("Aucune notification."))
+            // L’API renvoie les événements du plus ancien au plus récent pour la
+            // synchronisation ; l’écran affiche les plus récents en premier.
+            for (i in list.length() - 1 downTo 0) {
+                val row = list.optJSONObject(i) ?: continue
+                val id = row.optInt("id")
+                val card = cardColumn()
+                card.addView(label(row.optString("title"), 15f, if (row.optBoolean("is_read")) MUTED else LIME, bold = true))
+                card.addView(label(row.optString("message"), 13f, WHITE).withMargin(top = 6))
+                card.addView(label(row.optString("created_at"), 10f, MUTED).withMargin(top = 6))
+                if (!row.optBoolean("is_read")) card.addView(secondaryButton("Marquer comme lu") {
+                    request("Mise à jour…", {
+                        // Route JSON dédiée, avec repli sur l’ancienne route web.
+                        val apiResult = api.post("/api/notifications/$id/read", JSONObject())
+                        if (apiResult.ok) apiResult else api.post("/notification/$id/read", JSONObject())
+                    }) { showNotifications() }
+                }, fullWidth().also { it.topMargin = dp(7) })
+                content.addView(card, fullWidth().also { it.bottomMargin = dp(8) })
+            }
+        }
+    }
+
+    private fun notificationSettingsCard(): View {
+        val enabled = NotificationHelper.notificationsEnabled(this)
+        val card = cardColumn()
+        card.addView(label(
+            if (enabled) "Alertes système activées" else "Alertes système désactivées",
+            15f,
+            if (enabled) SUCCESS else DANGER,
+            bold = true
+        ))
+        card.addView(label(
+            "Coup d’envoi des matchs suivis · résultats de coupons · crédits faibles · nouvelles analyses.",
+            12f,
+            MUTED
+        ).withMargin(top = 6))
+        card.addView(label(
+            if (enabled) "Les vérifications s’exécutent en arrière-plan avec WorkManager, même lorsque l’application est fermée."
+            else "Autorisez les notifications pour recevoir les alertes en arrière-plan sur cet appareil.",
+            11f,
+            MUTED
+        ).withMargin(top = 5))
+        val store = NotificationStore(this)
+        preferenceSwitches.clear()
+        card.addView(label("ALERTES PAR CATÉGORIE", 11f, LIME, bold = true).withMargin(top = 12))
+        listOf(
+            "kickoffs" to "Coup d’envoi des matchs suivis",
+            "coupon_results" to "Résultats de coupons",
+            "credits" to "Crédits faibles et modifications",
+            "analyses" to "Nouvelles analyses automatiques",
+            "announcements" to "Annonces générales"
+        ).forEach { (key, labelText) ->
+            val check = CheckBox(this).apply {
+                text = labelText
+                textSize = 13f
+                setTextColor(WHITE)
+                isChecked = store.pushPreference(key)
+                setOnCheckedChangeListener(preferenceListener(key, store))
+            }
+            preferenceSwitches[key] = check
+            card.addView(check, fullWidth())
+        }
+        card.addView(actionButton(if (enabled) "Gérer les alertes dans Android" else "Autoriser les notifications") {
+            if (enabled) NotificationHelper.openNotificationSettings(this)
+            else requestNotificationPermissionOrSettings()
+        }, fullWidth().also { it.topMargin = dp(9) })
+        card.addView(secondaryButton("Envoyer une alerte de test") {
+            if (!enabled) {
+                Toast.makeText(this, "Autorisez d’abord les notifications pour tester les alertes.", Toast.LENGTH_LONG).show()
+                requestNotificationPermissionOrSettings()
+            } else if (hasSession()) {
+                // Avec FCM, le push distant remplace l’alerte locale pour ne pas
+                // afficher deux notifications identiques.
+                executor.execute {
+                    DeviceRegistrar.register(this, api)
+                    val tested = DeviceRegistrar.test(this, api)
+                    val message = tested?.jsonOrNull()?.optString("message")
+                        ?.takeIf { it.isNotBlank() }
+                        ?: tested?.errorMessage("Test serveur indisponible.")
+                    mainHandler.post {
+                        if (!message.isNullOrBlank()) Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                    }
+                }
+            } else if (NotificationHelper.showTest(this)) {
+                Toast.makeText(this, "Alerte de test envoyée.", Toast.LENGTH_SHORT).show()
+            }
+        }, fullWidth().also { it.topMargin = dp(7) })
+        return card
+    }
+
+    private fun preferenceListener(key: String, store: NotificationStore) =
+        CompoundButton.OnCheckedChangeListener { _, checked ->
+            store.setPushPreference(key, checked)
+            if (hasSession()) {
+                executor.execute {
+                    runCatching { api.post("/api/push/preferences", store.pushPreferencesJson()) }
+                }
+            }
+        }
+
+    /** Récupère les préférences du compte et met les cases à jour sans recharger l'écran. */
+    private fun syncPushPreferences(store: NotificationStore) {
+        if (!hasSession()) return
+        val result = runCatching { api.get("/api/push/preferences") }.getOrNull() ?: return
+        val json = result.takeIf { it.ok }?.jsonOrNull() ?: return
+        val preferences = json.optJSONObject("preferences") ?: return
+        if (preferences.optBoolean("stored")) {
+            store.applyPushPreferences(preferences)
+            mainHandler.post { applyPreferenceSwitches(store) }
+        } else {
+            runCatching { api.post("/api/push/preferences", store.pushPreferencesJson()) }
+        }
+    }
+
+    private fun applyPreferenceSwitches(store: NotificationStore) {
+        preferenceSwitches.forEach { (key, box) ->
+            val value = store.pushPreference(key)
+            if (box.isChecked != value) {
+                box.setOnCheckedChangeListener(null)
+                box.isChecked = value
+                box.setOnCheckedChangeListener(preferenceListener(key, store))
+            }
+        }
+    }
+
+    private fun maybeRequestNotificationPermission() {
+        if (Build.VERSION.SDK_INT < 33) return
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        val store = NotificationStore(this)
+        if (store.permissionPrompted()) return
+        store.markPermissionPrompted()
+        AlertDialog.Builder(this)
+            .setTitle("Activer les alertes ORACXPRED")
+            .setMessage("Recevez le coup d’envoi des matchs suivis, les résultats de coupons, l’alerte de crédits faibles et les nouvelles analyses, même lorsque l’application est fermée.")
+            .setNegativeButton("Plus tard", null)
+            .setPositiveButton("Activer") { _, _ -> requestNotificationPermissionOrSettings() }
+            .show()
+    }
+
+    private fun requestNotificationPermissionOrSettings() {
+        if (Build.VERSION.SDK_INT < 33) {
+            NotificationHelper.openNotificationSettings(this)
+            return
+        }
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+            NotificationHelper.openNotificationSettings(this)
+            return
+        }
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS)
+    }
+
+    private fun showContest() {
+        updateNavActive("profile")
+        clearContent()
+        sectionTitle("Concours des moteurs", "Classement et duels réglés à partir des résultats")
+        request("Chargement du classement…", {
+            val board = api.get("/api/contest/leaderboard")
+            val duels = api.get("/api/contest/duels")
+            val stats = api.get("/api/contest/stats")
+            ApiResult(board.ok && duels.ok && stats.ok, board.status, JSONObject()
+                .put("leaderboard", board.jsonOrNull()?.optJSONArray("leaderboard") ?: JSONArray())
+                .put("duels", duels.jsonOrNull()?.optJSONArray("duels") ?: JSONArray())
+                .put("stats", stats.jsonOrNull()?.optJSONObject("stats") ?: JSONObject()).toString())
+        }) { result ->
+            val json = result.jsonOrNull()
+            if (!result.ok || json == null) { content.addView(messageCard("Le concours est momentanément indisponible.")); return@request }
+            val stats = json.optJSONObject("stats") ?: JSONObject()
+            val summary = cardColumn()
+            summary.addView(label("${stats.optInt("total_picks")} prédictions · ${stats.optInt("settled_picks")} réglées · ${stats.optInt("pending_picks")} en attente", 14f, WHITE, bold = true))
+            summary.addView(label("Taux de règlement ${String.format(java.util.Locale.US, "%.1f", stats.optDouble("settlement_rate"))}%", 12f, MUTED).withMargin(top = 6))
+            content.addView(summary, fullWidth().also { it.bottomMargin = dp(12) })
+            content.addView(label("CLASSEMENT", 12f, LIME, bold = true).withMargin(bottom = 7))
+            val board = json.optJSONArray("leaderboard") ?: JSONArray()
+            if (board.length() == 0) content.addView(messageCard("Le classement apparaîtra après le règlement des premières prédictions."))
+            for (i in 0 until board.length()) {
+                val item = board.optJSONObject(i) ?: continue
+                val card = cardColumn()
+                card.addView(label("${i + 1}. ${item.optString("engine_name")}", 15f, WHITE, bold = true))
+                card.addView(label("${item.optInt("total_won")} gagnées / ${item.optInt("total_lost")} perdues · ${String.format(java.util.Locale.US, "%.1f", item.optDouble("overall_win_rate"))}% · ${item.optInt("total_picks")} pronostics", 12f, MUTED).withMargin(top = 6))
+                if (item.optBoolean("is_top_performer")) card.addView(label(item.optString("badge_reason", "En tête"), 11f, LIME).withMargin(top = 5))
+                content.addView(card, fullWidth().also { it.bottomMargin = dp(8) })
+            }
+            content.addView(label("DUELS RÉCENTS", 12f, LIME, bold = true).withMargin(top = 10, bottom = 7))
+            val duels = json.optJSONArray("duels") ?: JSONArray()
+            if (duels.length() == 0) content.addView(messageCard("Aucun duel réglé pour le moment."))
+            for (i in 0 until duels.length()) {
+                val duel = duels.optJSONObject(i) ?: continue
+                val card = cardColumn()
+                card.addView(label("${duel.optString("engine_1")} vs ${duel.optString("engine_2")}", 14f, WHITE, bold = true))
+                card.addView(label("${duel.optString("engine_1_pick")} · ${duel.optString("engine_2_pick")} · Score ${duel.optString("actual_home_score")} : ${duel.optString("actual_away_score")}", 12f, MUTED).withMargin(top = 6))
+                content.addView(card, fullWidth().also { it.bottomMargin = dp(8) })
+            }
+        }
+    }
+
+    private fun showCollectedMatches() {
+        updateNavActive("profile")
+        clearContent()
+        sectionTitle("Matchs collectés", "Données importées pour l’analyse et le concours")
+        request("Chargement des matchs collectés…", { api.get("/api/matchs-collectes?limit=100") }) { result ->
+            val json = result.jsonOrNull()
+            if (!result.ok || json == null || !json.optBoolean("success")) { content.addView(messageCard(result.errorMessage("Liste indisponible."))); return@request }
+            val rows = json.optJSONArray("data") ?: JSONArray()
+            content.addView(label("${rows.length()} matchs dans cette page", 12f, MUTED).withMargin(bottom = 8))
+            if (rows.length() == 0) content.addView(messageCard("Aucun match collecté."))
+            for (i in 0 until rows.length()) {
+                val item = rows.optJSONObject(i) ?: continue
+                val card = cardColumn()
+                card.addView(label("${item.optString("equipe_domicile")} vs ${item.optString("equipe_exterieur")}", 14f, WHITE, bold = true))
+                card.addView(label("${item.optString("jeu")} · ${item.optString("statut")} · ${item.optString("source_donnees")}", 12f, MUTED).withMargin(top = 6))
+                card.addView(label("Score ${item.optString("score_domicile")} : ${item.optString("score_exterieur")}", 12f, MUTED).withMargin(top = 5))
+                content.addView(card, fullWidth().also { it.bottomMargin = dp(8) })
+            }
+        }
+    }
+
+    private fun showAdminCollectedMatches(game: String = "all", status: String = "all") {
+        clearContent()
+        sectionTitle("Modération des matchs collectés", "Filtres, validation des résultats, suppression, statistiques et export")
+        val gameFilter = spinner(listOf("all", "FIFA", "eFootball", "FC"), "Filtrer par jeu")
+        val statusFilter = spinner(listOf("all", "en_attente", "en_cours", "termine", "annule"), "Filtrer par statut")
+        gameFilter.setSelection((0 until gameFilter.count).firstOrNull { gameFilter.getItemAtPosition(it).toString() == game } ?: 0)
+        statusFilter.setSelection((0 until statusFilter.count).firstOrNull { statusFilter.getItemAtPosition(it).toString() == status } ?: 0)
+        val stackAdminFilters = resources.configuration.fontScale > 1.05f || resources.configuration.screenWidthDp < 380
+        val filters = LinearLayout(this).apply {
+            orientation = if (stackAdminFilters) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+            if (stackAdminFilters) {
+                addView(gameFilter, fullWidth().also { it.bottomMargin = dp(6) })
+                addView(statusFilter, fullWidth())
+            } else {
+                addView(gameFilter, LinearLayout.LayoutParams(0, dp(52), 1f))
+                addView(statusFilter, LinearLayout.LayoutParams(0, dp(52), 1f).apply { leftMargin = dp(7) })
+            }
+        }
+        content.addView(filters, fullWidth().also { it.bottomMargin = dp(8) })
+        content.addView(secondaryButton("Appliquer les filtres") { showAdminCollectedMatches(gameFilter.selectedItem.toString(), statusFilter.selectedItem.toString()) }, fullWidth().also { it.bottomMargin = dp(7) })
+        content.addView(secondaryButton("Exporter tous les matchs collectés en CSV") {
+            request("Export des matchs…", { api.get("/admin/matchs-collectes/export") }) { result ->
+                if (result.ok && result.body.isNotBlank()) createExport("matchs-collectes.csv", "text/csv", result.body)
+                else Toast.makeText(this, result.errorMessage("Export réservé à l’administration."), Toast.LENGTH_LONG).show()
+            }
+        }, fullWidth().also { it.bottomMargin = dp(7) })
+        content.addView(secondaryButton("Statistiques de collecte") {
+            request("Chargement des statistiques…", { api.get("/admin/matchs-collectes/stats") }) { result ->
+                val stats = result.jsonOrNull()?.optJSONObject("data")
+                if (stats == null) Toast.makeText(this, result.errorMessage("Statistiques réservées à l’administration."), Toast.LENGTH_LONG).show()
+                else AlertDialog.Builder(this).setTitle("Statistiques de collecte").setMessage("${stats.optInt("total_matches")} matchs · ${stats.optInt("last_24h")} dans les dernières 24 h\n" + (stats.optJSONObject("by_status")?.toString(2) ?: "Statuts indisponibles")).setPositiveButton("Fermer", null).show()
+            }
+        }, fullWidth().also { it.bottomMargin = dp(10) })
+        val query = buildList {
+            if (game != "all") add("jeu=${java.net.URLEncoder.encode(game, "UTF-8")}")
+            if (status != "all") add("statut=${java.net.URLEncoder.encode(status, "UTF-8")}")
+            add("limit=100")
+        }.joinToString("&")
+        request("Chargement des matchs collectés…", { api.get("/api/matchs-collectes?$query") }) { result ->
+            val json = result.jsonOrNull()
+            val rows = json?.optJSONArray("data")
+            if (!result.ok || json?.optBoolean("success") != true || rows == null) {
+                content.addView(messageCard(result.errorMessage("Liste indisponible.")), fullWidth().also { it.topMargin = dp(8) })
+                return@request
+            }
+            content.addView(label("${json.optInt("count")} match(s) · un refus d’accès indique que le compte n’est pas administrateur.", 11f, MUTED).withMargin(bottom = 8))
+            if (rows.length() == 0) content.addView(messageCard("Aucun match collecté pour ces filtres."))
+            for (i in 0 until rows.length()) {
+                val match = rows.optJSONObject(i) ?: continue
+                val id = match.optInt("id")
+                val card = cardColumn()
+                card.addView(label("${match.optString("equipe_domicile")} vs ${match.optString("equipe_exterieur")}", 14f, WHITE, bold = true))
+                card.addView(label("${match.optString("jeu")} · ${match.optString("statut")} · ${match.optString("source_donnees")}", 11f, MUTED).withMargin(top = 5))
+                card.addView(label("${match.optString("heure_debut")} · score ${match.optString("score_domicile", "—")} : ${match.optString("score_exterieur", "—")}", 11f, MUTED).withMargin(top = 4))
+                val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                actions.addView(secondaryButton("Détails") { AlertDialog.Builder(this@MainActivity).setTitle("Match collecté #$id").setMessage(match.toString(2)).setPositiveButton("Fermer", null).show() }, LinearLayout.LayoutParams(0, dp(46), 1f))
+                if (match.optString("statut") == "termine") actions.addView(actionButton("Valider") {
+                    AlertDialog.Builder(this@MainActivity).setTitle("Valider ce résultat ?").setMessage("Le match terminé sera marqué comme vérifié par l’administrateur.").setNegativeButton("Annuler", null).setPositiveButton("Valider") { _, _ ->
+                        request("Validation…", { api.postForm("/admin/matchs-collectes/validate/$id", emptyMap()) }) { answer -> Toast.makeText(this, answer.jsonOrNull()?.optString("message") ?: answer.errorMessage("Validation refusée."), Toast.LENGTH_LONG).show(); showAdminCollectedMatches(game, status) }
+                    }.show()
+                }, LinearLayout.LayoutParams(0, dp(46), 1f).apply { leftMargin = dp(5) })
+                actions.addView(dangerButton("Supprimer") {
+                    AlertDialog.Builder(this@MainActivity).setTitle("Supprimer ce match ?").setMessage("Cette suppression est définitive.").setNegativeButton("Annuler", null).setPositiveButton("Supprimer") { _, _ ->
+                        request("Suppression…", { api.delete("/admin/matchs-collectes/delete/$id") }) { answer -> Toast.makeText(this, answer.jsonOrNull()?.optString("message") ?: answer.errorMessage("Suppression refusée."), Toast.LENGTH_LONG).show(); showAdminCollectedMatches(game, status) }
+                    }.show()
+                }, LinearLayout.LayoutParams(0, dp(46), 1f).apply { leftMargin = dp(5) })
+                card.addView(actions, fullWidth().also { it.topMargin = dp(8) })
+                content.addView(card, fullWidth().also { it.bottomMargin = dp(8) })
+            }
+        }
+    }
+
+    private fun showAdminMenu() {
+        if (!isAdminAccount) { showMore(); return }
+        updateNavActive("profile")
+        clearContent()
+        sectionTitle("Administration", "Outils complets du site · accès contrôlé par le serveur")
+        val pages = listOf(
+            "Gestion des comptes et crédits" to "/admin/users",
+            "Tableau de bord serveur" to "/admin/dashboard",
+            "Journal d’activité" to "/admin/activity",
+            "Plans d’accès" to "/admin/plans",
+            "Gestion des prédictions" to "/admin/predictions",
+            "Notifications administrateur" to "/admin/notifications",
+            "Sauvegardes" to "/admin/backups",
+            "Modération des matchs collectés" to "/admin/matchs-collectes",
+            "Outils ORACXPRED" to "/admin/oracx-admin",
+            "Santé ORACXPRED/MASTER" to "/admin/oracxpred-health",
+            "Santé moteur hybride" to "/admin/hybrid-health",
+            "Tester ORACXPRED" to "/admin/test-oracxpred",
+            "Tester le sélecteur de marchés" to "/admin/test-smart-selector",
+            "Tester ORACXPRED/MASTER" to "/admin/test-hybrid-master",
+            "Tester le moteur hybride complet" to "/admin/test-hybrid-full",
+        )
+        pages.forEach { (title, path) -> content.addView(secondaryButton(title) {
+            if (path == "/admin/users") showAdminUsersNative() else openAdminPage(path)
+        }, fullWidth().also { it.bottomMargin = dp(7) }) }
+        content.addView(actionButton("Créer une notification globale") { createAdminNotification() }, fullWidth().also { it.topMargin = dp(8) })
+        content.addView(secondaryButton("Créer une sauvegarde") {
+            request("Création de la sauvegarde…", { api.post("/admin/backup/create", JSONObject()) }) { result ->
+                Toast.makeText(this, result.jsonOrNull()?.optString("backup_path") ?: result.errorMessage("Échec de la sauvegarde."), Toast.LENGTH_LONG).show()
+            }
+        }, fullWidth().also { it.topMargin = dp(7) })
+        content.addView(dangerButton("Nettoyer les données expirées") {
+            AlertDialog.Builder(this).setTitle("Confirmer le nettoyage")
+                .setMessage("Le serveur va supprimer les données expirées selon sa politique de rétention.")
+                .setNegativeButton("Annuler", null).setPositiveButton("Lancer") { _, _ ->
+                    request("Nettoyage…", { api.post("/admin/tasks/cleanup", JSONObject()) }) { result ->
+                        Toast.makeText(this, result.jsonOrNull()?.toString() ?: result.errorMessage("Nettoyage indisponible."), Toast.LENGTH_LONG).show()
+                    }
+                }.show()
+        }, fullWidth().also { it.topMargin = dp(7) })
+    }
+
+    private fun showAdminUsersNative() {
+        if (!hasSession()) { showLogin("Connectez-vous avec un compte administrateur."); return }
+        updateNavActive("profile")
+        request("Chargement des comptes…", {
+            // API JSON prioritaire : plus de lecture fragile du tableau HTML.
+            val apiResult = api.get("/api/admin/users?limit=100")
+            val apiJson = apiResult.jsonOrNull()
+            if (apiResult.ok && apiJson?.optBoolean("success") == true && apiJson.has("users")) {
+                ApiResult(true, apiResult.status, apiJson.toString())
+            } else api.get("/admin/dashboard")
+        }) { result ->
+            val json = result.jsonOrNull()
+            if (result.ok && json?.optBoolean("success") == true && json.has("users")) {
+                showAdminUsersJson(json.optJSONArray("users") ?: JSONArray())
+            } else {
+                showAdminUsersHtml(result)
+            }
+        }
+    }
+
+    private fun showAdminUsersJson(users: JSONArray) {
+        clearContent()
+        sectionTitle("Comptes et crédits", "Gestion native des utilisateurs ORACXPRED")
+        content.addView(actionButton("Retour à l’administration") { showAdminMenu() }, fullWidth().also { it.bottomMargin = dp(10) })
+        if (users.length() == 0) {
+            content.addView(messageCard("Aucun compte à afficher."))
+            return
+        }
+        for (index in 0 until users.length()) {
+            val user = users.optJSONObject(index) ?: continue
+            addAdminUserCard(user)
+        }
+    }
+
+    private fun addAdminUserCard(user: JSONObject) {
+        val userId = user.optInt("id", 0)
+        if (userId <= 0) return
+        val username = user.optString("username").takeIf { it.isNotBlank() } ?: "Compte #$userId"
+        val email = user.optString("email").takeIf { it.isNotBlank() && it != "null" }
+        val isAdmin = user.optBoolean("is_admin")
+        val isActive = user.optBoolean("is_active", true)
+        val isSelf = currentUserId == userId
+        val card = cardColumn()
+        card.addView(label("$username · #$userId", 16f, WHITE, bold = true))
+        fun detail(labelText: String, value: String) {
+            if (value.isNotBlank()) card.addView(label("$labelText : $value", 12f, MUTED).withMargin(top = 4))
+        }
+        detail("E-mail", email.orEmpty())
+        detail("Rôle", if (isAdmin) "Administrateur" else "Utilisateur")
+        detail("Statut", if (isActive) "Actif" else "Désactivé")
+        detail("Crédits disponibles", user.optInt("credits", 0).toString())
+        detail("Créé le", shortAdminDate(user.optString("created_at")))
+        detail("Dernière connexion", shortAdminDate(user.optString("last_login_at")))
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        if (!isAdmin) {
+            actions.addView(secondaryButton("+10 crédits") { updateAdminCredits(userId, 10) }, fullWidth().also { it.topMargin = dp(4) })
+            actions.addView(secondaryButton("+20 crédits") { updateAdminCredits(userId, 20) }, fullWidth().also { it.topMargin = dp(4) })
+            actions.addView(secondaryButton("Crédits personnalisés") { promptAdminCredits(userId, true) }, fullWidth().also { it.topMargin = dp(4) })
+            actions.addView(dangerButton("Retirer des crédits") { promptAdminCredits(userId, false) }, fullWidth().also { it.topMargin = dp(4) })
+            actions.addView(secondaryButton(if (isActive) "Désactiver le compte" else "Réactiver le compte") {
+                toggleAdminActive(userId)
+            }, fullWidth().also { it.topMargin = dp(4) })
+            actions.addView(secondaryButton("Réinitialiser l’essai") { resetAdminTrial(userId) }, fullWidth().also { it.topMargin = dp(4) })
+        }
+        if (!isSelf) {
+            actions.addView(secondaryButton(if (isAdmin) "Retirer le rôle admin" else "Rendre administrateur") {
+                toggleAdminRole(userId)
+            }, fullWidth().also { it.topMargin = dp(4) })
+            if (!isAdmin) actions.addView(dangerButton("Supprimer le compte") { confirmDeleteAdminUser(userId, username) }, fullWidth().also { it.topMargin = dp(4) })
+        }
+        card.addView(actions, fullWidth().also { it.topMargin = dp(7) })
+        content.addView(card, fullWidth().also { it.bottomMargin = dp(8) })
+    }
+
+    private fun updateAdminCredits(userId: Int, delta: Int) {
+        request("Mise à jour des crédits…", { api.post("/api/admin/users/$userId/credits", JSONObject().put("delta", delta)) }) { answer ->
+            Toast.makeText(this, answer.jsonOrNull()?.optString("error")?.takeIf(String::isNotBlank) ?: "Crédits mis à jour.", Toast.LENGTH_SHORT).show()
+            if (answer.ok) showAdminUsersNative()
+        }
+    }
+
+    private fun promptAdminCredits(userId: Int, add: Boolean) {
+        val input = inputField().apply {
+            hint = if (add) "Nombre de crédits à ajouter" else "Nombre de crédits à retirer"
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            setSingleLine(true)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(if (add) "Ajouter des crédits" else "Retirer des crédits")
+            .setView(input)
+            .setNegativeButton("Annuler", null)
+            .setPositiveButton("Valider") { _, _ ->
+                val amount = input.text.toString().trim().toIntOrNull()
+                if (amount == null || amount <= 0) {
+                    Toast.makeText(this, "Saisissez un nombre de crédits valide.", Toast.LENGTH_SHORT).show()
+                } else {
+                    updateAdminCredits(userId, if (add) amount else -amount)
+                }
+            }.show()
+    }
+
+    private fun toggleAdminActive(userId: Int) {
+        request("Mise à jour du compte…", { api.post("/api/admin/users/$userId/toggle-active", JSONObject()) }) { answer ->
+            Toast.makeText(this, answer.jsonOrNull()?.optString("error")?.takeIf(String::isNotBlank) ?: "Statut du compte mis à jour.", Toast.LENGTH_SHORT).show()
+            if (answer.ok) showAdminUsersNative()
+        }
+    }
+
+    private fun toggleAdminRole(userId: Int) {
+        request("Mise à jour du rôle…", { api.post("/api/admin/users/$userId/toggle-admin", JSONObject()) }) { answer ->
+            Toast.makeText(this, answer.jsonOrNull()?.optString("error")?.takeIf(String::isNotBlank) ?: "Rôle du compte mis à jour.", Toast.LENGTH_SHORT).show()
+            if (answer.ok) showAdminUsersNative()
+        }
+    }
+
+    private fun resetAdminTrial(userId: Int) {
+        request("Réinitialisation de l’essai…", { api.post("/api/admin/users/$userId/reset-trial", JSONObject()) }) { answer ->
+            Toast.makeText(this, answer.jsonOrNull()?.optString("error")?.takeIf(String::isNotBlank) ?: "Essai réinitialisé.", Toast.LENGTH_SHORT).show()
+            if (answer.ok) showAdminUsersNative()
+        }
+    }
+
+    private fun confirmDeleteAdminUser(userId: Int, username: String) {
+        AlertDialog.Builder(this)
+            .setTitle("Supprimer le compte")
+            .setMessage("Supprimer définitivement le compte « $username » ? Cette action est irréversible.")
+            .setNegativeButton("Annuler", null)
+            .setPositiveButton("Supprimer") { _, _ ->
+                request("Suppression du compte…", { api.delete("/api/admin/users/$userId") }) { answer ->
+                    Toast.makeText(this, answer.jsonOrNull()?.optString("error")?.takeIf(String::isNotBlank) ?: "Compte supprimé.", Toast.LENGTH_SHORT).show()
+                    if (answer.ok) showAdminUsersNative()
+                }
+            }.show()
+    }
+
+    private fun shortAdminDate(value: String): String {
+        if (value.isBlank() || value == "null") return "—"
+        return value.replace("T", " ").removeSuffix("Z").take(16)
+    }
+
+    private fun showAdminUsersHtml(result: ApiResult) {
+        val doc = org.jsoup.Jsoup.parse(result.body)
+        val allRows = doc.select("table tbody tr")
+        // Repli historique : le tableau complet est sur /admin/dashboard.
+        val rows = allRows.filter { it.selectFirst("form[action*='/admin/user/']") != null }
+            .ifEmpty { allRows }
+        clearContent()
+        sectionTitle("Comptes et crédits", "Gestion native des utilisateurs ORACXPRED")
+        content.addView(actionButton("Retour à l’administration") { showAdminMenu() }, fullWidth().also { it.bottomMargin = dp(10) })
+        if (!result.ok || rows.isEmpty()) {
+            content.addView(messageCard(result.errorMessage("Impossible de charger les comptes. Vérifiez que le compte est administrateur.")))
+            return
+        }
+        rows.forEach { row ->
+            val cells = row.select("td")
+            if (cells.isEmpty()) return@forEach
+            val texts = cells.map { it.text().trim() }
+            val card = cardColumn()
+            if (texts.size >= 8) {
+                // Tableau du dashboard : #id, avatar, pseudo, e-mail, rôle,
+                // crédits, création, dernière connexion, actions.
+                val accountId = texts[0].removePrefix("#").trim()
+                val username = texts.getOrNull(2).orEmpty().ifBlank { "Compte #$accountId" }
+                card.addView(label("$username · #$accountId", 16f, WHITE, bold = true))
+                fun detail(labelText: String, value: String) {
+                    if (value.isNotBlank()) card.addView(label("$labelText : $value", 12f, MUTED).withMargin(top = 4))
+                }
+                detail("E-mail", texts.getOrNull(3).orEmpty())
+                detail("Rôle", texts.getOrNull(4).orEmpty())
+                detail("Crédits disponibles", texts.getOrNull(5).orEmpty())
+                detail("Créé le", texts.getOrNull(6).orEmpty())
+                detail("Dernière connexion", texts.getOrNull(7).orEmpty())
+            } else {
+                card.addView(label(texts.firstOrNull().orEmpty(), 16f, WHITE, bold = true))
+                texts.drop(1).forEach { value ->
+                    if (value.isNotBlank()) card.addView(label(value, 12f, MUTED).withMargin(top = 4))
+                }
+            }
+            val userId = row.selectFirst("form[action*='/admin/user/']")?.attr("action")?.substringAfter("/admin/user/")?.substringBefore("/")?.toIntOrNull()
+            if (userId == null) { content.addView(card, fullWidth().also { it.bottomMargin = dp(8) }); return@forEach }
+            val actions = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            row.select("form").forEach { form ->
+                val action = form.attr("action")
+                val hidden = LinkedHashMap<String, String>()
+                form.select("input[type=hidden]").forEach { input ->
+                    val name = input.attr("name").trim()
+                    if (name.isNotBlank()) hidden[name] = input.attr("value")
+                }
+                val numeric = LinkedHashMap<String, EditText>()
+                form.select("input[type=number], input[type=text]").forEach { input ->
+                    val name = input.attr("name").trim()
+                    if (name.isNotBlank()) {
+                        val edit = inputField().apply {
+                            hint = input.attr("placeholder").ifBlank { name }
+                            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+                            setText(input.attr("value"))
+                            setSingleLine(true)
+                        }
+                        numeric[name] = edit
+                        actions.addView(edit, fullWidth().also { it.topMargin = dp(4) })
+                    }
+                }
+                val buttons = form.select("button, input[type=submit]")
+                if (buttons.isEmpty()) {
+                    actions.addView(actionButton("Action") {
+                        val values = LinkedHashMap(hidden)
+                        numeric.forEach { (name, edit) -> values[name] = edit.text.toString() }
+                        request("Mise à jour du compte…", { api.postForm(action, values) }) { answer ->
+                            Toast.makeText(this, answer.jsonOrNull()?.optString("error")?.takeIf(String::isNotBlank) ?: "Action enregistrée.", Toast.LENGTH_SHORT).show()
+                            showAdminUsersNative()
+                        }
+                    }, fullWidth().also { it.topMargin = dp(4) })
+                } else {
+                    buttons.forEach { button ->
+                        val labelText = button.text().trim().ifBlank { button.attr("value").ifBlank { "Action" } }
+                        val buttonName = button.attr("name").trim()
+                        val buttonValue = button.attr("value")
+                        val destructive = listOf("Désactiver", "Retirer", "Supprimer").any { labelText.contains(it, true) }
+                        val submitAction: () -> Unit = {
+                            val values = LinkedHashMap(hidden)
+                            numeric.forEach { (name, edit) -> values[name] = edit.text.toString() }
+                            if (buttonName.isNotBlank()) values[buttonName] = buttonValue
+                            val submit = { request("Mise à jour du compte…", { api.postForm(action, values) }) { answer ->
+                                Toast.makeText(this, answer.jsonOrNull()?.optString("error")?.takeIf(String::isNotBlank) ?: "Action enregistrée.", Toast.LENGTH_SHORT).show()
+                                showAdminUsersNative()
+                            } }
+                            if (destructive) AlertDialog.Builder(this).setTitle("Confirmer l’action").setMessage("Cette action modifie le compte sélectionné.").setNegativeButton("Annuler", null).setPositiveButton("Confirmer") { _, _ -> submit() }.show() else submit()
+                        }
+                        val actionView = if (destructive) dangerButton(labelText, submitAction) else secondaryButton(labelText, submitAction)
+                        actions.addView(actionView, fullWidth().also { it.topMargin = dp(4) })
+                    }
+                }
+            }
+            card.addView(actions, fullWidth().also { it.topMargin = dp(7) })
+            content.addView(card, fullWidth().also { it.bottomMargin = dp(8) })
+        }
+    }
+
+    private fun registerDevice() {
+        if (!hasSession()) return
+        DeviceRegistrar.refresh(this)
+        executor.execute { runCatching { DeviceRegistrar.register(this, api) } }
+    }
+
+    private fun refreshAccountRole(after: (() -> Unit)? = null) {
+        if (!hasSession()) { isAdminAccount = false; applyAuthNavigation(); after?.invoke(); return }
+        executor.execute {
+            // L’API JSON donne le rôle et le nom sans analyser le HTML.
+            val apiResult = runCatching { api.get("/api/profile") }.getOrNull()
+            val profile = apiResult?.takeIf { it.ok }?.jsonOrNull()?.optJSONObject("profile")
+            val admin = if (profile != null) {
+                profile.optBoolean("is_admin")
+            } else {
+                val result = runCatching { api.get("/profile") }.getOrNull()
+                result?.ok == true && runCatching {
+                    val document = org.jsoup.Jsoup.parse(result.body)
+                    // Repli pour les versions du serveur sans API JSON.
+                    document.selectFirst(".profile-role") != null ||
+                        document.select("span.role").any { it.text().contains("Administrateur", ignoreCase = true) } ||
+                        document.select(".stat").any { stat ->
+                            stat.selectFirst("strong")?.text()?.trim().equals("Admin", ignoreCase = true)
+                        }
+                }.getOrDefault(false)
+            }
+            val username = profile?.optString("username")?.takeIf { it.isNotBlank() }
+            val userId = profile?.optInt("id", 0)?.takeIf { it > 0 }
+            val expired = apiResult?.status == 401
+            mainHandler.post {
+                if (expired) {
+                    expireSession()
+                    after?.invoke()
+                    return@post
+                }
+                isAdminAccount = admin
+                if (userId != null) currentUserId = userId
+                if (admin) statusText.text = "Admin"
+                else if (username != null) statusText.text = username
+                applyAuthNavigation()
+                after?.invoke()
+            }
+        }
+    }
+
+    private fun openAdminPage(path: String) {
+        if (!hasSession()) { showLogin("Connectez-vous avec un compte administrateur."); return }
+        request("Vérification des droits…", {
+            // Vérification JSON prioritaire, avec repli sur le tableau HTML.
+            val apiResult = api.get("/api/admin/overview")
+            if (apiResult.ok && apiResult.jsonOrNull()?.optBoolean("success") == true) apiResult
+            else api.get("/admin/dashboard")
+        }) { result ->
+            val apiOk = result.ok && result.jsonOrNull()?.optBoolean("success") == true
+            val htmlOk = result.ok && !result.body.contains("Connexion administrateur", true) &&
+                !(result.body.contains("Se connecter", true) && !result.body.contains("admin-status", true))
+            if (!apiOk && !htmlOk) {
+                isAdminAccount = false
+                Toast.makeText(this, "Cette fonction nécessite un compte administrateur.", Toast.LENGTH_LONG).show()
+                showMore()
+                return@request
+            }
+            isAdminAccount = true
+            statusText.text = "Admin"
+            loadNativePortal(path, "Espace administrateur")
+        }
+    }
+
+    private fun showAdminWebPage(path: String) {
+        showSiteWebPage(path, "Espace administrateur", true)
+    }
+
+    private fun showSiteWebPage(path: String, pageTitle: String, admin: Boolean = false) {
+        clearContent()
+        sectionTitle(pageTitle, "Page ORACXPRED complète et interactive")
+        if (admin) content.addView(actionButton("Retour à tous les outils administrateur") { showAdminMenu() }, fullWidth().also { it.bottomMargin = dp(8) })
+        adminWebView?.destroy()
+        val web = WebView(this)
+        adminWebView = web
+        web.settings.javaScriptEnabled = true
+        web.settings.domStorageEnabled = true
+        web.settings.loadWithOverviewMode = true
+        web.settings.useWideViewPort = true
+        web.settings.builtInZoomControls = true
+        web.settings.displayZoomControls = false
+        web.settings.javaScriptCanOpenWindowsAutomatically = false
+        web.webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(webView: AndroidWebView, filePathCallback: ValueCallback<Array<Uri>>, params: WebChromeClient.FileChooserParams): Boolean {
+                pendingWebFileCallback?.onReceiveValue(null)
+                pendingWebFileCallback = filePathCallback
+                val accept = params.acceptTypes.filter(String::isNotBlank).firstOrNull() ?: "*/*"
+                val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = accept
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.mode == FileChooserParams.MODE_OPEN_MULTIPLE)
+                }
+                return runCatching { startActivityForResult(picker, REQUEST_WEB_FILE_PICKER); true }
+                    .getOrElse { pendingWebFileCallback = null; filePathCallback.onReceiveValue(null); false }
+            }
+        }
+        web.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean {
+                val target = request.url
+                if (target.host == Uri.parse(SERVER_ORIGIN).host) return false
+                if (target.scheme == "https" || target.scheme == "mailto" || target.scheme == "tel") {
+                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, target)) }
+                    return true
+                }
+                return true
+            }
+
+            override fun onPageFinished(view: WebView, url: String) {
+                if (admin && (url.contains("/admin/login") || url.endsWith("/login"))) {
+                    Toast.makeText(this@MainActivity, "Reconnectez-vous avec le compte administrateur.", Toast.LENGTH_LONG).show()
+                }
+                view.evaluateJavascript("(function(){var s=document.createElement('style');s.textContent='.app-mobile-nav{display:none!important} body{padding-bottom:16px!important}';document.head.appendChild(s)})()", null)
+                val route = Uri.parse(url).path.orEmpty()
+                when (route) {
+                    "/" -> updateNavActive("home")
+                    "/coupon" -> updateNavActive("coupon")
+                    "/suivi" -> updateNavActive("tracking")
+                    "/notifications", "/notifications/center" -> updateNavActive("notifications")
+                    "/subscription" -> updateNavActive("subscription")
+                    "/profile" -> updateNavActive("profile")
+                }
+                WebCookieManager.getInstance().flush()
+            }
+        }
+        web.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+            runCatching {
+                val download = android.app.DownloadManager.Request(Uri.parse(url)).apply {
+                    setMimeType(mimeType)
+                    setTitle(android.webkit.URLUtil.guessFileName(url, contentDisposition, mimeType))
+                    setDescription("Téléchargement depuis ORACXPRED")
+                    setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                    addRequestHeader("User-Agent", userAgent ?: "ORACXPRED-Android/1.2")
+                    WebCookieManager.getInstance().getCookie(url)?.let { addRequestHeader("Cookie", it) }
+                }
+                (getSystemService(Context.DOWNLOAD_SERVICE) as android.app.DownloadManager).enqueue(download)
+                Toast.makeText(this, "Téléchargement lancé dans le dossier Téléchargements.", Toast.LENGTH_SHORT).show()
+            }.onFailure { Toast.makeText(this, "Impossible de télécharger ce fichier.", Toast.LENGTH_LONG).show() }
+        }
+        val cookieJar = WebCookieManager.getInstance()
+        cookieJar.setAcceptCookie(true)
+        web.contentDescription = "Page $pageTitle"
+        val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val minimumWebHeight = if (landscape) dp(260) else dp(420)
+        val webHeight = (resources.displayMetrics.heightPixels - headerHeightPx - navHeightPx - dp(70))
+            .coerceAtLeast(minimumWebHeight)
+        content.addView(web, fullWidth().apply { height = webHeight })
+        val sessionCookies = cookies.cookieStore.getCookies().toList()
+        if (sessionCookies.isEmpty()) web.loadUrl(SERVER_ORIGIN + path)
+        else {
+            val remaining = java.util.concurrent.atomic.AtomicInteger(sessionCookies.size)
+            sessionCookies.forEach { cookie ->
+                val httpOnly = if (cookie.isHttpOnly) "; HttpOnly" else ""
+                cookieJar.setCookie(SERVER_ORIGIN, "${cookie.name}=${cookie.value}; Path=/; Secure; SameSite=Lax$httpOnly") {
+                    if (remaining.decrementAndGet() == 0) {
+                        cookieJar.flush()
+                        web.loadUrl(SERVER_ORIGIN + path)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun createAdminNotification() {
+        val title = inputField().apply { hint = "Titre" }
+        val message = inputField().apply { hint = "Message"; minLines = 3 }
+        val fields = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), 0, dp(20), 0); addView(title); addView(message) }
+        AlertDialog.Builder(this).setTitle("Notification globale").setView(fields)
+            .setNegativeButton("Annuler", null).setPositiveButton("Créer", null).create().also { dialog ->
+                dialog.setOnShowListener {
+                    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                        if (title.text.isBlank() || message.text.isBlank()) { title.error = "Titre requis"; return@setOnClickListener }
+                        val body = JSONObject().put("title", title.text.toString()).put("message", message.text.toString())
+                            .put("priority", "normal").put("type", "info").put("display_duration", 5000).put("is_global", true)
+                        request("Création de la notification…", { api.post("/admin/notification/create", body) }) { result ->
+                            Toast.makeText(this, result.jsonOrNull()?.optString("success")?.let { if (it == "true") "Notification créée." else null }
+                                ?: result.errorMessage("Création refusée ou accès administrateur requis."), Toast.LENGTH_LONG).show()
+                        }
+                        dialog.dismiss()
+                    }
+                }
+                dialog.show()
+            }
+    }
+
+    private fun logout() {
+        request("Déconnexion…", {
+            // Retire l’appareil du compte avant d’effacer la session.
+            runCatching { api.delete("/api/devices/${DeviceRegistrar.token(this)}") }
+            api.get("/logout")
+        }) {
+            clearLocalSession()
+            showLogin("Vous êtes déconnecté.")
+        }
+    }
+
+    /** Efface la session locale et remet l’interface dans son état invité. */
+    private fun clearLocalSession() {
+        NotificationScheduler.onLogout(this)
+        cookies.cookieStore.removeAll()
+        WebCookieManager.getInstance().removeAllCookies(null)
+        WebCookieManager.getInstance().flush()
+        getSharedPreferences("secure_login", MODE_PRIVATE).edit().remove("cookies").apply()
+        statusText.text = "Connexion requise"
+        isAdminAccount = false
+        currentUserId = null
+        profileAvatarUrl = null
+        profileDisplayName = ""
+        applyAuthNavigation()
+    }
+
+    /** Session refusée par le serveur : on repasse immédiatement en mode invité. */
+    private fun expireSession() {
+        if (!hasSession()) return
+        clearLocalSession()
+        Toast.makeText(this, "Votre session a expiré. Reconnectez-vous.", Toast.LENGTH_LONG).show()
+    }
+
+    private fun showAssistant(initialPrompt: String? = null) {
+        if (!hasSession()) { showLogin("Connectez-vous pour utiliser l’assistant."); return }
+        updateNavActive("profile")
+        clearContent()
+        sectionTitle("Assistant ORACXPRED", "Questions sur les matchs, les cotes et les fonctions du compte")
+        content.addView(label("Analyse indicative uniquement. Aucune réponse ne garantit un résultat.", 12f, MUTED).withMargin(bottom = 10))
+        val transcript = cardColumn()
+        for (i in 0 until assistantMessages.length()) {
+            val item = assistantMessages.optJSONObject(i) ?: continue
+            val fromUser = item.optString("role") == "user"
+            addAssistantBubble(transcript, fromUser, item.optString("content"))
+        }
+        if (assistantMessages.length() == 0) addAssistantBubble(transcript, false, "Bonjour. Je peux vous aider à comprendre les matchs, les cotes et les fonctionnalités de votre compte.")
+        content.addView(transcript, fullWidth().also { it.bottomMargin = dp(10) })
+        val input = inputField().apply {
+            hint = "Écrivez votre message…"
+            minLines = 2
+            maxLines = 5
+        }
+        content.addView(input, fullWidth().also { it.bottomMargin = dp(8) })
+        lateinit var sendButton: Button
+        sendButton = actionButton("Envoyer à l’assistant") {
+            val message = (initialPrompt ?: input.text.toString()).trim()
+            if (message.isBlank()) { input.error = "Écrivez un message"; return@actionButton }
+            assistantMessages.put(JSONObject().put("role", "user").put("content", message))
+            input.setText("")
+            input.hint = "Votre message a été envoyé…"
+            sendButton.isEnabled = false
+            sendButton.text = "L’assistant prépare sa réponse…"
+            addAssistantBubble(transcript, true, message)
+            val pending = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(12), dp(10), dp(12), dp(10)); background = softBox(12) }
+            pending.addView(ProgressBar(this).apply {
+                isIndeterminate = true
+                contentDescription = "Chargement de la réponse de l’assistant"
+            }, LinearLayout.LayoutParams(dp(18), dp(18)))
+            pending.addView(label("  L’assistant rédige sa réponse…", 12f, MUTED), LinearLayout.LayoutParams(0, -2, 1f))
+            pending.tag = "assistant-pending"
+            transcript.addView(pending, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(9) })
+            transcript.post { (content.parent as? ScrollView)?.fullScroll(View.FOCUS_DOWN) }
+            val window = JSONArray()
+            val start = maxOf(0, assistantMessages.length() - 12)
+            for (i in start until assistantMessages.length()) window.put(assistantMessages.optJSONObject(i))
+            request("L’assistant prépare sa réponse…", {
+                api.post("/api/assistant/chat", JSONObject().put("messages", window).put("page", "/"))
+            }) { result ->
+                val json = result.jsonOrNull()
+                if (!result.ok || json == null) {
+                    assistantMessages.put(JSONObject().put("role", "assistant").put("content", result.errorMessage("Assistant indisponible.")))
+                    showAssistant()
+                    return@request
+                }
+                assistantMessages.put(JSONObject().put("role", "assistant").put("content", json.optString("reply")))
+                val action = json.optJSONObject("action")
+                if (action?.optString("type") == "navigate") {
+                    val path = action.optString("path")
+                    assistantMessages.put(JSONObject().put("role", "assistant").put("content", "J’ouvre la page demandée."))
+                    navigateNative(path)
+                } else if (action?.optString("type") == "confirm") {
+                    showAssistant()
+                    AlertDialog.Builder(this)
+                        .setTitle("Confirmer l’action administrateur")
+                        .setMessage(action.optString("label", "Confirmer cette modification ?"))
+                        .setNegativeButton("Annuler", null)
+                        .setPositiveButton("Confirmer") { _, _ ->
+                            request("Exécution de l’action…", { api.post("/api/assistant/confirm", JSONObject().put("id", action.optString("id")).put("confirm", true)) }) { confirmation ->
+                                assistantMessages.put(JSONObject().put("role", "assistant").put("content", confirmation.jsonOrNull()?.optString("message") ?: confirmation.errorMessage("Action refusée.")))
+                                showAssistant()
+                            }
+                        }.show()
+                } else showAssistant()
+            }
+            if (initialPrompt != null) input.setText("")
+        }
+        content.addView(sendButton, fullWidth())
+        content.addView(secondaryButton("Effacer la conversation") { assistantMessages = JSONArray(); showAssistant() }, fullWidth().also { it.topMargin = dp(7) })
+        if (initialPrompt != null) input.setText(initialPrompt)
+    }
+
+    private fun addAssistantBubble(parent: LinearLayout, fromUser: Boolean, text: String) {
+        val bubble = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            background = GradientDrawable().apply {
+                setColor(if (fromUser) Color.rgb(238, 240, 255) else PANEL)
+                cornerRadius = dp(14).toFloat()
+                setStroke(dp(1), if (fromUser) Color.rgb(220, 223, 247) else LINE)
+            }
+        }
+        bubble.addView(label(if (fromUser) "VOUS" else "ORACXPRED · ASSISTANT", 9f, if (fromUser) ACCENT_DARK else LIME, bold = true))
+        bubble.addView(label(text, 13f, WHITE).apply { setLineSpacing(dp(2).toFloat(), 1.05f) }.withMargin(top = 4))
+        val row = LinearLayout(this).apply { gravity = if (fromUser) Gravity.RIGHT else Gravity.LEFT }
+        row.addView(bubble, LinearLayout.LayoutParams(-2, -2).apply { width = (resources.displayMetrics.widthPixels * .82f).toInt() })
+        parent.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+    }
+
+    private fun navigateNative(path: String) {
+        if (path.startsWith("https://", ignoreCase = true)) {
+            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(path))) }
+                .onFailure { Toast.makeText(this, "Aucune application ne peut ouvrir ce lien.", Toast.LENGTH_LONG).show() }
+            return
+        }
+        when {
+            path == "/" || path == "home" -> showMatches(true)
+            path == "/coupon" || path == "coupon" -> showCouponForm()
+            path == "/suivi" || path == "tracking" -> showTracking()
+            path == "/contest" -> showContest()
+            path == "/profile" || path == "profile" -> showMore()
+            path == "/subscription" || path == "subscription" -> openPortal("/subscription")
+            path == "history" || path == "/history" -> showHistory()
+            path == "notifications" || path == "/notifications" || path == "/notifications/center" -> showNotifications()
+            path.startsWith("/admin/") -> openAdminPage(path)
+            else -> openPortal(path)
+        }
+    }
+
+    private fun openPortal(path: String) {
+        val safePath = path.takeIf { it.startsWith("/") && !it.startsWith("//") } ?: "/"
+        updateNavActive(when (safePath) { "/subscription" -> "subscription"; "/profile" -> "profile"; else -> currentRoute })
+        loadNativePortal(safePath, "ORACXPRED")
+    }
+
+    private fun loadNativePortal(path: String, title: String) {
+        val generation = contentGeneration
+        request("Chargement de la page…", {
+            if (path == "/profile") {
+                val profileResult = api.get("/api/profile")
+                val profile = profileResult.jsonOrNull()?.optJSONObject("profile")
+                if (profileResult.ok && profile != null) {
+                    profileAvatarUrl = profile.optString("avatar_url").takeIf { it.isNotBlank() && it != "null" }
+                    profileDisplayName = profile.optString("username").ifBlank { profileDisplayName }
+                }
+            }
+            api.get(path)
+        }) { result ->
+            if (generation != contentGeneration) return@request
+            if (!result.ok) {
+                content.addView(messageCard(result.errorMessage("Cette page est momentanément indisponible.")))
+                return@request
+            }
+            val page = PortalPageParser.parse(result.body, path)
+            clearContent()
+            sectionTitle(title, page.summary.ifBlank { "Fonctions ORACXPRED disponibles dans l’application" })
+            renderPortalPage(path, page)
+        }
+    }
+
+    private fun renderPortalPage(path: String, page: PortalPage) {
+        clearContent()
+        sectionTitle(page.title, page.summary.ifBlank { "Fonctions du serveur ORACXPRED" })
+        if (path == "/profile") content.addView(profileHeaderCard(), fullWidth().also { it.bottomMargin = dp(10) })
+        if (path.startsWith("/admin/") && page.title.contains("connexion", true)) {
+            content.addView(actionButton("Se connecter") { showLogin("Connectez-vous avec un compte administrateur.") }, fullWidth())
+            return
+        }
+        page.sections.forEach { content.addView(label(it, 13f, LIME, bold = true).withMargin(top = 5, bottom = 5)) }
+        if (path == "/profile") {
+            content.addView(actionButton(profilePhotoUri?.lastPathSegment?.let { "Photo choisie · $it" } ?: "Choisir une photo de profil") {
+                val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "image/*"
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivityForResult(picker, REQUEST_PROFILE_IMAGE)
+            }, fullWidth().also { it.bottomMargin = dp(8) })
+        }
+        page.rows.forEach { values ->
+            val card = cardColumn()
+            values.take(8).forEachIndexed { index, value -> card.addView(label(if (index == 0) value else "• $value", if (index == 0) 13f else 11f, if (index == 0) WHITE else MUTED, bold = index == 0).withMargin(bottom = 4)) }
+            content.addView(card, fullWidth().also { it.bottomMargin = dp(7) })
+        }
+        page.links.forEach { link ->
+            content.addView(actionButton(link.label) { navigateNative(link.path) }, fullWidth().also { it.bottomMargin = dp(6) })
+        }
+        page.forms.forEach { form -> renderPortalForm(path, form) }
+        if (page.rows.isEmpty() && page.forms.isEmpty() && page.links.isEmpty() && page.summary.isBlank()) {
+            content.addView(messageCard("Aucun contenu disponible sur cette page."))
+        }
+    }
+
+    private fun renderPortalForm(currentPath: String, form: PortalForm) {
+        val box = cardColumn()
+        val controls = LinkedHashMap<String, View>()
+        form.fields.filter { it.type != "hidden" && it.type != "file" }.forEach { field ->
+            box.addView(fieldLabel(field.label))
+            when (field.type) {
+                "select" -> {
+                    val values = field.options.map { it.second }
+                    val widget = spinner(values.ifEmpty { listOf(field.value) }, field.label)
+                    val selected = field.options.indexOfFirst { it.first == field.value }
+                    if (selected >= 0) widget.setSelection(selected)
+                    controls[field.name] = widget
+                    box.addView(widget, fullWidth())
+                }
+                "checkbox", "radio" -> {
+                    val widget = CheckBox(this).apply { text = field.label; isChecked = field.checked; setTextColor(WHITE) }
+                    controls[field.name] = widget
+                    box.addView(widget, fullWidth())
+                }
+                else -> {
+                    val widget = inputField().apply {
+                        hint = field.label
+                        setText(field.value)
+                        inputType = when (field.type) {
+                            "number" -> android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+                            "email" -> android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+                            "password" -> android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+                            else -> android.text.InputType.TYPE_CLASS_TEXT
+                        }
+                    }
+                    controls[field.name] = widget
+                    box.addView(widget, fullWidth())
+                }
+            }
+        }
+        val safeAction = when {
+            form.action.startsWith("/") && !form.action.startsWith("//") -> form.action
+            else -> currentPath
+        }
+        form.buttons.take(8).forEach { button ->
+            box.addView(actionButton(button.label) {
+                val values = LinkedHashMap<String, String>()
+                form.fields.filter { it.type == "hidden" }.forEach { values[it.name] = it.value }
+                controls.forEach { (name, view) ->
+                    values[name] = when (view) {
+                        is EditText -> view.text.toString()
+                        is Spinner -> form.fields.firstOrNull { it.name == name }?.options?.getOrNull(view.selectedItemPosition)?.first.orEmpty()
+                        is CheckBox -> if (view.isChecked) "on" else ""
+                        else -> ""
+                    }
+                }
+                if (button.name.isNotBlank()) values[button.name] = button.value
+                val confirmNeeded = button.label.contains("supprimer", true) || button.label.contains("retirer", true) || button.label.contains("désactiver", true)
+                val submit = {
+                    request("Enregistrement…", {
+                        when (form.method) {
+                            "DELETE" -> api.delete(safeAction)
+                            "GET" -> api.get(safeAction + "?" + values.entries.joinToString("&") { "${java.net.URLEncoder.encode(it.key, "UTF-8")}=${java.net.URLEncoder.encode(it.value, "UTF-8")}" })
+                            else -> if (currentPath == "/profile" && profilePhotoUri != null) {
+                                val uri = profilePhotoUri!!
+                                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                                    ?: throw IllegalStateException("Impossible de lire la photo sélectionnée.")
+                                if (bytes.size > 5 * 1024 * 1024) throw IllegalStateException("La photo dépasse la limite de 5 Mo.")
+                                val mime = contentResolver.getType(uri) ?: "image/jpeg"
+                                api.postMultipart(safeAction, values, "profile_photo", uri.lastPathSegment ?: "profile.jpg", mime, bytes)
+                            } else api.postForm(safeAction, values)
+                        }
+                    }) { result ->
+                        val json = result.jsonOrNull()
+                        val message = json?.optString("error")?.takeIf(String::isNotBlank)
+                        if (!result.ok || (json?.has("success") == true && !json.optBoolean("success"))) {
+                            Toast.makeText(this, message ?: result.errorMessage("Action refusée par le serveur."), Toast.LENGTH_LONG).show()
+                        } else Toast.makeText(this, json?.optString("message")?.takeIf(String::isNotBlank) ?: "Action enregistrée.", Toast.LENGTH_SHORT).show()
+                        if (result.ok) profilePhotoUri = null
+                        if (result.ok && currentPath == "/profile") {
+                            profileAvatarUrl?.let { url ->
+                                logoCache.remove(url)
+                                logoFailed.remove(url)
+                                runCatching { logoDiskFile(url).delete() }
+                            }
+                        }
+                        openPortal(currentPath)
+                    }
+                }
+                if (confirmNeeded) AlertDialog.Builder(this).setTitle("Confirmer l’action")
+                    .setMessage("Cette action va modifier les données du compte ou du serveur.")
+                    .setNegativeButton("Annuler", null).setPositiveButton("Confirmer") { _, _ -> submit() }.show()
+                else submit()
+            }, fullWidth().also { it.topMargin = dp(6) })
+        }
+        content.addView(box, fullWidth().also { it.bottomMargin = dp(9) })
+    }
+
+    private fun createExport(filename: String, mime: String, contentText: String) {
+        pendingExport = filename to contentText
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = mime
+            putExtra(Intent.EXTRA_TITLE, filename)
+        }
+        @Suppress("DEPRECATION")
+        startActivityForResult(intent, REQUEST_EXPORT)
+    }
+
+    @Deprecated("Required to receive the Android document picker result")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_WEB_FILE_PICKER) {
+            val results = if (resultCode != RESULT_OK) null else WebChromeClient.FileChooserParams.parseResult(resultCode, data)
+            pendingWebFileCallback?.onReceiveValue(results)
+            pendingWebFileCallback = null
+            return
+        }
+        if (requestCode == REQUEST_PROFILE_IMAGE && resultCode == RESULT_OK && data?.data != null) {
+            profilePhotoUri = data.data
+            openPortal("/profile")
+            return
+        }
+        if (requestCode == REQUEST_PDF_EXPORT && resultCode == RESULT_OK && data?.data != null) {
+            val pdf = pendingPdfExport ?: return
+            runCatching { contentResolver.openOutputStream(data.data!!)?.use { it.write(pdf.second) } }
+                .onSuccess { Toast.makeText(this, "${pdf.first} enregistré.", Toast.LENGTH_LONG).show() }
+                .onFailure { Toast.makeText(this, "Impossible d’enregistrer le PDF.", Toast.LENGTH_LONG).show() }
+            pendingPdfExport = null
+            return
+        }
+        if (requestCode != REQUEST_EXPORT || resultCode != RESULT_OK || data?.data == null) return
+        val export = pendingExport ?: return
+        runCatching { contentResolver.openOutputStream(data.data!!)?.use { it.write(export.second.toByteArray(Charsets.UTF_8)) } }
+            .onSuccess { Toast.makeText(this, "${export.first} enregistré.", Toast.LENGTH_LONG).show() }
+            .onFailure { Toast.makeText(this, "Impossible d’enregistrer le fichier.", Toast.LENGTH_LONG).show() }
+        pendingExport = null
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+        if (requestCode == REQUEST_SAVE_GALLERY) {
+            val target = pendingGallerySave
+            pendingGallerySave = null
+            if (granted && target != null) saveImageToPhoneGallery(target)
+            else Toast.makeText(this, "Autorisez l’accès au stockage pour enregistrer l’image dans la galerie.", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (requestCode != REQUEST_NOTIFICATIONS) return
+        if (granted) {
+            NotificationScheduler.scheduleImmediate(this)
+            Toast.makeText(this, "Alertes activées. Les vérifications se feront en arrière-plan.", Toast.LENGTH_SHORT).show()
+            if (currentRoute == "notifications") showNotifications()
+        } else {
+            Toast.makeText(this, "Notifications désactivées. Vous pouvez les autoriser dans les réglages Android.", Toast.LENGTH_LONG).show()
+            if (Build.VERSION.SDK_INT >= 33 &&
+                !shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)) {
+                NotificationHelper.openNotificationSettings(this)
+            }
+        }
+    }
+
+    private fun showLogin(message: String? = null) {
+        clearContent()
+        sectionTitle("Connexion", "Connectez-vous à votre compte ORACXPRED")
+        if (message != null) content.addView(messageCard(message), fullWidth().also { it.bottomMargin = dp(10) })
+        val form = cardColumn()
+        form.addView(fieldLabel("Nom d’utilisateur"))
+        val username = inputField().apply {
+            hint = "Nom d’utilisateur"
+            setSingleLine(true)
+        }
+        form.addView(username, fullWidth())
+        form.addView(fieldLabel("Mot de passe"))
+        val password = inputField().apply {
+            hint = "Mot de passe"
+            setSingleLine(true)
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        form.addView(password, fullWidth())
+        content.addView(form, fullWidth().also { it.bottomMargin = dp(12) })
+        content.addView(actionButton("Se connecter") {
+            val user = username.text.toString().trim()
+            val pass = password.text.toString()
+            if (user.isBlank() || pass.isBlank()) {
+                Toast.makeText(this, "Saisissez vos identifiants.", Toast.LENGTH_SHORT).show()
+            } else {
+                request("Connexion en cours…", { api.login(user, pass) }) { result ->
+                    if (result.ok) {
+                        CookieVault(this).save(cookies, URL(SERVER_ORIGIN))
+                        statusText.text = user
+                        NotificationScheduler.onLogin(this)
+                        registerDevice()
+                        refreshAccountRole { showMatches(true) }
+                    } else {
+                        statusText.text = "Connexion requise"
+                        showLogin(result.errorMessage("Identifiants incorrects ou serveur indisponible."))
+                    }
+                }
+            }
+        }, fullWidth())
+        content.addView(secondaryButton("Créer un compte") { showRegister() }, fullWidth().also { it.topMargin = dp(8) })
+        content.addView(label("Les identifiants sont envoyés au serveur de production en HTTPS.", 12f, MUTED).withMargin(top = 12))
+    }
+
+    private fun showRegister() {
+        clearContent()
+        sectionTitle("Créer un compte", "Votre compte sera enregistré sur le serveur ORACXPRED")
+        val form = cardColumn()
+        fun input(hintText: String, password: Boolean = false): EditText = inputField().apply {
+            hint = hintText
+            setSingleLine(true)
+            if (password) inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        form.addView(fieldLabel("Nom d’utilisateur"))
+        val username = input("Nom d’utilisateur")
+        form.addView(username, fullWidth())
+        form.addView(fieldLabel("E-mail (facultatif)"))
+        val email = input("nom@exemple.com").apply { inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS }
+        form.addView(email, fullWidth())
+        form.addView(fieldLabel("Mot de passe"))
+        val password = input("Mot de passe", true)
+        form.addView(password, fullWidth())
+        form.addView(fieldLabel("Confirmer le mot de passe"))
+        val confirm = input("Répéter le mot de passe", true)
+        form.addView(confirm, fullWidth())
+        content.addView(form, fullWidth().also { it.bottomMargin = dp(12) })
+        content.addView(actionButton("Créer le compte") {
+            val user = username.text.toString().trim()
+            val pass = password.text.toString()
+            if (user.isBlank() || pass.isBlank() || pass != confirm.text.toString()) {
+                Toast.makeText(this, "Vérifiez le nom d’utilisateur et la confirmation du mot de passe.", Toast.LENGTH_LONG).show()
+                return@actionButton
+            }
+            request("Création du compte…", { api.register(user, email.text.toString().trim(), pass) }) { result ->
+                if (result.ok) {
+                    request("Connexion…", { api.login(user, pass) }) { login ->
+                        if (login.ok) {
+                            CookieVault(this).save(cookies, URL(SERVER_ORIGIN))
+                            statusText.text = user
+                            NotificationScheduler.onLogin(this)
+                            registerDevice()
+                            refreshAccountRole { showMatches(true) }
+                        } else showLogin("Compte créé. Connectez-vous avec vos nouveaux identifiants.")
+                    }
+                } else {
+                    showRegister()
+                    content.addView(messageCard(result.errorMessage("Impossible de créer le compte. Vérifiez les champs.")), fullWidth().also { it.topMargin = dp(10) })
+                }
+            }
+        }, fullWidth())
+        content.addView(secondaryButton("Retour à la connexion") { showLogin() }, fullWidth().also { it.topMargin = dp(8) })
+    }
+
+    private fun hasSession(): Boolean = cookies.cookieStore.getCookies().any { it.name == "persistent_session_token" || it.name == "session" }
+
+    private fun request(message: String, task: () -> ApiResult, done: (ApiResult) -> Unit) {
+        showBusy(message)
+        executor.execute {
+            val result = runCatching(task).getOrElse { ApiResult(false, 0, "", it.message ?: "Erreur réseau") }
+            mainHandler.post {
+                hideBusy()
+                // Un 401 signifie que le cookie ne vaut plus rien côté serveur :
+                // on nettoie la session pour ne pas laisser les boutons de compte.
+                if (result.status == 401 && hasSession()) expireSession()
+                done(result)
+            }
+        }
+    }
+
+    private fun showBusy(message: String) {
+        busyOverlay?.let { (it.parent as? ViewGroup)?.removeView(it) }
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun hideBusy() { busyOverlay = null }
+    private fun clearContent() {
+        contentGeneration++
+        content.removeAllViews()
+    }
+
+    private fun configureSystemBars() {
+        window.statusBarColor = Color.WHITE
+        // Avant Android 8.0, les icônes de navigation ne peuvent pas être assombries :
+        // on garde donc une barre foncée pour rester lisible.
+        window.navigationBarColor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Color.WHITE else Color.rgb(39, 49, 73)
+        if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.decorView.windowInsetsController?.setSystemBarsAppearance(
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
+                (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR else 0)
+        }
+    }
+
+    private fun pillBackground(color: Int): GradientDrawable = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = dp(30).toFloat()
+    }
+
+    private fun roundedFill(color: Int, radius: Int): GradientDrawable = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = dp(radius).toFloat()
+    }
+
+    private fun softBox(radius: Int): GradientDrawable = GradientDrawable().apply {
+        setColor(SOFT)
+        cornerRadius = dp(radius).toFloat()
+        setStroke(dp(1), LINE)
+    }
+
+    private fun profileHeaderCard(compact: Boolean = false): View {
+        val card = cardColumn()
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        row.addView(avatarView(profileAvatarUrl, profileDisplayName, 64), LinearLayout.LayoutParams(dp(64), dp(64)))
+        val details = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), 0, 0, 0)
+        }
+        if (compact) {
+            details.addView(label("Photo de profil", 14f, WHITE, bold = true))
+            details.addView(label(
+                if (profileAvatarUrl.isNullOrBlank()) "Ajoutez une photo depuis Mon profil" else "Synchronisée avec votre compte",
+                11f,
+                MUTED
+            ).withMargin(top = 4))
+        } else {
+            details.addView(label(profileDisplayName.ifBlank { "Mon profil" }, 17f, WHITE, bold = true))
+            details.addView(label(
+                if (profileAvatarUrl.isNullOrBlank()) "Aucune photo de profil synchronisée" else "Photo de profil synchronisée",
+                11f,
+                MUTED
+            ).withMargin(top = 4))
+        }
+        row.addView(details, LinearLayout.LayoutParams(0, -2, 1f))
+        card.addView(row)
+        return card
+    }
+
+    private fun avatarView(url: String?, name: String, sizeDp: Int): View {
+        val frame = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(SOFT_PURPLE)
+                setStroke(dp(1), LINE)
+            }
+            clipToOutline = true
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setOval(0, 0, view.width, view.height)
+                }
+            }
+        }
+        frame.addView(TextView(this).apply {
+            text = name.trim().take(1).uppercase().ifBlank { "?" }
+            textSize = sizeDp * 0.38f
+            setTextColor(ACCENT_DARK)
+            gravity = Gravity.CENTER
+            typeface = Typeface.DEFAULT_BOLD
+        }, FrameLayout.LayoutParams(-1, -1))
+        if (!url.isNullOrBlank()) {
+            val image = ImageView(this).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                contentDescription = "Photo de profil"
+            }
+            frame.addView(image, FrameLayout.LayoutParams(-1, -1))
+            loadLogo(url, image)
+        }
+        return frame
+    }
+
+    private fun inputField(): EditText = EditText(this).apply {
+        setTextColor(WHITE)
+        setHintTextColor(INPUT_HINT)
+        textSize = 14f
+        setPadding(dp(12), dp(10), dp(12), dp(10))
+        background = softBox(11)
+        minHeight = dp(48)
+    }
+
+    private fun primaryButtonBackground(): android.graphics.drawable.StateListDrawable {
+        val enabled = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(GRADIENT_START, GRADIENT_END)).apply {
+            cornerRadius = dp(12).toFloat()
+        }
+        val disabled = GradientDrawable().apply {
+            setColor(Color.rgb(226, 229, 239))
+            cornerRadius = dp(12).toFloat()
+        }
+        return android.graphics.drawable.StateListDrawable().apply {
+            addState(intArrayOf(-android.R.attr.state_enabled), disabled)
+            addState(intArrayOf(), enabled)
+        }
+    }
+
+    private fun sectionTitle(title: String, subtitle: String) {
+        val titleView = label(title, 24f, WHITE, bold = true).apply {
+            letterSpacing = -0.02f
+            if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
+        }
+        content.addView(titleView)
+        content.addView(label(subtitle, 13f, MUTED).withMargin(top = 5, bottom = 16))
+    }
+
+    private fun cardColumn(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(16), dp(15), dp(16), dp(15))
+        background = GradientDrawable().apply {
+            setColor(PANEL)
+            cornerRadius = dp(18).toFloat()
+            setStroke(dp(1), LINE)
+        }
+        elevation = dp(2).toFloat()
+    }
+
+    private fun messageCard(text: String): View = cardColumn().apply { addView(label(text, 14f, WHITE)) }
+
+    private fun fieldLabel(text: String): TextView = label(text, 12f, MUTED, bold = true).withMargin(top = 12, bottom = 6)
+
+    private fun spinner(items: List<String>, title: String = "Choisir une option"): Spinner = BottomSheetSpinner(this, items, title).apply {
+        val arrow = resources.getDrawable(android.R.drawable.arrow_down_float, theme).mutate().apply {
+            setTint(MUTED)
+        }
+        val layer = android.graphics.drawable.LayerDrawable(arrayOf(softBox(11), arrow))
+        layer.setLayerGravity(1, Gravity.END or Gravity.CENTER_VERTICAL)
+        layer.setLayerInset(1, 0, 0, dp(12), 0)
+        background = layer
+        setPadding(dp(10), 0, dp(32), 0)
+        minimumHeight = dp(52)
+        dropDownVerticalOffset = dp(2)
+    }
+
+    private fun actionButton(text: String, action: () -> Unit): Button = Button(this).apply {
+        this.text = text
+        isAllCaps = false
+        textSize = 14f
+        maxLines = 3
+        gravity = Gravity.CENTER
+        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+        setTextColor(android.content.res.ColorStateList(
+            arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
+            intArrayOf(MUTED, Color.WHITE)
+        ))
+        minHeight = dp(48)
+        minimumHeight = dp(48)
+        setPadding(dp(16), dp(10), dp(16), dp(10))
+        background = primaryButtonBackground()
+        elevation = dp(1).toFloat()
+        stateListAnimator = null
+        isFocusable = true
+        setOnClickListener { action() }
+    }
+
+    private fun secondaryButton(text: String, action: () -> Unit): Button = actionButton(text, action).apply {
+        setTextColor(ACCENT_DARK)
+        background = GradientDrawable().apply {
+            setColor(SOFT_PURPLE)
+            cornerRadius = dp(12).toFloat()
+            setStroke(dp(1), LINE)
+        }
+        elevation = 0f
+    }
+
+    private fun dangerButton(text: String, action: () -> Unit): Button = secondaryButton(text, action).apply {
+        setTextColor(DANGER)
+        background = GradientDrawable().apply {
+            setColor(Color.rgb(255, 242, 243))
+            cornerRadius = dp(12).toFloat()
+            setStroke(dp(1), Color.rgb(246, 205, 210))
+        }
+    }
+
+    private fun label(text: String, size: Float, color: Int, bold: Boolean = false): TextView = TextView(this).apply {
+        this.text = text
+        textSize = size
+        setTextColor(color)
+        typeface = Typeface.create(if (bold) "sans-serif-medium" else "sans-serif", if (bold) Typeface.BOLD else Typeface.NORMAL)
+    }
+
+    private fun TextView.withMargin(top: Int = 0, bottom: Int = 0): TextView = apply {
+        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(top); bottomMargin = dp(bottom) }
+    }
+
+    private fun fullWidth(): LinearLayout.LayoutParams = LinearLayout.LayoutParams(-1, -2)
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private val isWideLayout: Boolean
+        get() = resources.configuration.screenWidthDp >= 700
+
+    private fun contentSidePadding(): Int {
+        val widthDp = resources.configuration.screenWidthDp
+        val base = if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) 16 else 18
+        val maxContentDp = if (widthDp >= 1000) 900 else 820
+        val extra = ((widthDp - maxContentDp) / 2).coerceAtLeast(0)
+        return dp(base + extra)
+    }
+
+    private fun responsiveHeight(base: Int, extraAtDoubleScale: Int): Int {
+        val scale = resources.configuration.fontScale.coerceIn(1f, 2.2f)
+        return dp((base + (scale - 1f) * extraAtDoubleScale).toInt())
+    }
+
+    private fun kickoff(seconds: Long): String = if (seconds <= 0) "Heure indisponible" else runCatching {
+        java.text.SimpleDateFormat("dd/MM · HH:mm", java.util.Locale.getDefault()).apply {
+            timeZone = java.util.TimeZone.getTimeZone("UTC")
+        }.format(java.util.Date(seconds * 1000)) + " UTC"
+    }.getOrDefault("Heure indisponible")
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val route = intent.getStringExtra(EXTRA_NOTIFICATION_ROUTE) ?: return
+        intent.removeExtra(EXTRA_NOTIFICATION_ROUTE)
+        navigateNative(route)
+    }
+
+    override fun onPause() {
+        // Le worker restaure ces cookies chiffrés pour interroger le serveur en
+        // arrière-plan, sans conserver le mot de passe.
+        runCatching { CookieVault(this).save(cookies, URL(SERVER_ORIGIN)) }
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        adminWebView?.stopLoading()
+        adminWebView?.destroy()
+        adminWebView = null
+        executor.shutdownNow()
+        logoExecutor.shutdownNow()
+        super.onDestroy()
+    }
+
+    @Deprecated("Use the system back dispatcher")
+    override fun onBackPressed() {
+        val web = adminWebView
+        if (web != null && web.parent === content && web.canGoBack()) web.goBack()
+        else showMatches(load = true)
+    }
+
+    /** Icônes de navigation dessinées localement, dans le style filaire du site. */
+    private inner class NavIconView(context: Context, private val route: String) : View(context) {
+        var iconColor: Int = MUTED
+            set(value) { field = value; invalidate() }
+
+        private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val side = minOf(width, height).toFloat()
+            if (side <= 0f) return
+            canvas.save()
+            canvas.scale(side / 24f, side / 24f)
+            stroke.color = iconColor
+            stroke.strokeWidth = 1.8f
+            when (route) {
+                "home" -> {
+                    val box = RectF()
+                    listOf(3f to 3f, 14f to 3f, 14f to 14f, 3f to 14f).forEach { (x, y) ->
+                        box.set(x, y, x + 7f, y + 7f)
+                        canvas.drawRoundRect(box, 2f, 2f, stroke)
+                    }
+                }
+                "tracking" -> {
+                    val path = Path().apply {
+                        moveTo(4f, 19f); lineTo(4f, 5f)
+                        moveTo(4f, 19f); lineTo(20f, 19f)
+                        moveTo(8f, 15f); lineTo(11f, 11f); lineTo(14f, 13f); lineTo(19f, 6f)
+                    }
+                    canvas.drawPath(path, stroke)
+                }
+                "coupon" -> {
+                    val path = Path().apply {
+                        moveTo(5f, 4f); lineTo(19f, 4f); lineTo(19f, 20f); lineTo(5f, 20f); close()
+                        moveTo(5f, 7f); lineTo(19f, 7f)
+                        moveTo(9f, 11f); lineTo(16f, 11f)
+                        moveTo(9f, 15f); lineTo(15f, 15f)
+                    }
+                    canvas.drawPath(path, stroke)
+                }
+                "notifications" -> {
+                    val path = Path().apply {
+                        moveTo(18f, 8f)
+                        cubicTo(18f, 4.7f, 15.3f, 2f, 12f, 2f)
+                        cubicTo(8.7f, 2f, 6f, 4.7f, 6f, 8f)
+                        cubicTo(6f, 15f, 3f, 15f, 3f, 17f)
+                        lineTo(21f, 17f)
+                        cubicTo(21f, 15f, 18f, 15f, 18f, 8f)
+                        moveTo(10f, 21f); lineTo(14f, 21f)
+                    }
+                    canvas.drawPath(path, stroke)
+                }
+                "subscription" -> {
+                    canvas.drawRoundRect(3f, 5f, 21f, 19f, 2.5f, 2.5f, stroke)
+                    canvas.drawLine(3f, 9f, 21f, 9f, stroke)
+                    canvas.drawLine(6.5f, 14.5f, 11f, 14.5f, stroke)
+                }
+                "profile" -> {
+                    canvas.drawCircle(12f, 8f, 3.8f, stroke)
+                    val path = Path().apply {
+                        moveTo(4.5f, 21f)
+                        cubicTo(4.5f, 15.5f, 8.5f, 13.5f, 12f, 13.5f)
+                        cubicTo(15.5f, 13.5f, 19.5f, 15.5f, 19.5f, 21f)
+                    }
+                    canvas.drawPath(path, stroke)
+                }
+            }
+            canvas.restore()
+        }
+    }
+}
+
+internal data class ApiResult(
+    val ok: Boolean,
+    val status: Int,
+    val body: String,
+    val error: String? = null,
+    val location: String? = null,
+) {
+    fun jsonOrNull(): JSONObject? = runCatching { JSONObject(body) }.getOrNull()
+    fun errorMessage(fallback: String): String = jsonOrNull()?.optString("error")?.takeIf { it.isNotBlank() && it != "null" } ?: error ?: fallback
+}
+
+internal class ApiClient(private val cookies: CookieManager) {
+    private companion object {
+        const val CONNECT_TIMEOUT_MS = 20_000
+        const val READ_TIMEOUT_MS = 30_000
+        const val LONG_READ_TIMEOUT_MS = 140_000
+        const val MAX_ATTEMPTS = 2
+        const val RETRY_DELAY_MS = 300L
+    }
+
+    fun get(path: String): ApiResult = execute("GET", path, null)
+    fun post(path: String, json: JSONObject): ApiResult = execute("POST", path, json.toString().toByteArray(StandardCharsets.UTF_8), "application/json")
+    fun patch(path: String, json: JSONObject): ApiResult = execute("PATCH", path, json.toString().toByteArray(StandardCharsets.UTF_8), "application/json")
+    fun delete(path: String): ApiResult = execute("DELETE", path, null)
+    fun postForm(path: String, values: Map<String, String>): ApiResult {
+        val body = values.entries.joinToString("&") { "${encode(it.key)}=${encode(it.value)}" }.toByteArray(StandardCharsets.UTF_8)
+        return execute("POST", path, body, "application/x-www-form-urlencoded")
+    }
+    fun postMultipart(path: String, values: Map<String, String>, fileField: String, filename: String, mime: String, file: ByteArray): ApiResult {
+        val boundary = "oracxpred-${System.nanoTime()}"
+        val output = ByteArrayOutputStream()
+        values.forEach { (name, value) ->
+            output.write("--$boundary\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$value\r\n".toByteArray(StandardCharsets.UTF_8))
+        }
+        output.write("--$boundary\r\nContent-Disposition: form-data; name=\"$fileField\"; filename=\"${filename.replace("\"", "")}".toByteArray(StandardCharsets.UTF_8))
+        output.write("\"\r\nContent-Type: $mime\r\n\r\n".toByteArray(StandardCharsets.UTF_8))
+        output.write(file)
+        output.write("\r\n--$boundary--\r\n".toByteArray(StandardCharsets.UTF_8))
+        return execute("POST", path, output.toByteArray(), "multipart/form-data; boundary=$boundary")
+    }
+
+    fun login(username: String, password: String): ApiResult {
+        val form = "username=${encode(username)}&password=${encode(password)}".toByteArray(StandardCharsets.UTF_8)
+        val result = execute("POST", "/login", form, "application/x-www-form-urlencoded", followRedirects = false)
+        if (result.status in 200..399) {
+            val verification = get("/api/tracking/data?limit=1")
+            if (verification.jsonOrNull()?.optBoolean("success") == true) {
+                return ApiResult(true, result.status, "{}", location = result.location)
+            }
+        }
+        return ApiResult(false, result.status, result.body, result.error ?: "Connexion refusée. Vérifiez vos identifiants.")
+    }
+
+    fun register(username: String, email: String, password: String): ApiResult {
+        val form = "username=${encode(username)}&email=${encode(email)}&password=${encode(password)}&confirm_password=${encode(password)}"
+            .toByteArray(StandardCharsets.UTF_8)
+        val result = execute("POST", "/register", form, "application/x-www-form-urlencoded", followRedirects = false)
+        val bouncedBack = result.location?.contains("/register") == true
+        return if (result.ok || (result.status in 300..399 && !bouncedBack)) {
+            ApiResult(true, result.status, "{}", location = result.location)
+        } else {
+            ApiResult(
+                false,
+                result.status,
+                result.body,
+                result.error ?: "Le nom d’utilisateur ou l’adresse e-mail existe déjà, ou les champs sont invalides."
+            )
+        }
+    }
+
+    private fun execute(
+        method: String,
+        path: String,
+        body: ByteArray?,
+        contentType: String? = null,
+        followRedirects: Boolean = true
+    ): ApiResult {
+        val attempts = if (method == "GET") MAX_ATTEMPTS else 1
+        var last = ApiResult(false, 0, "", "Impossible de joindre le serveur.")
+        for (attempt in 1..attempts) {
+            last = executeOnce(method, path, body, contentType, followRedirects)
+            // Network failures and 5xx are retried; any 4xx is a definitive answer.
+            if (last.status != 0 && last.status < 500) return last
+            if (attempt < attempts) runCatching { Thread.sleep(RETRY_DELAY_MS * attempt) }
+        }
+        return last
+    }
+
+    private fun executeOnce(
+        method: String,
+        path: String,
+        body: ByteArray?,
+        contentType: String?,
+        followRedirects: Boolean
+    ): ApiResult {
+        val url = URL(SERVER_ORIGIN.trimEnd('/') + path)
+        val connection = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = method
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = if (path == "/api/coupon/generate" || path.startsWith("/match/")) {
+                LONG_READ_TIMEOUT_MS
+            } else {
+                READ_TIMEOUT_MS
+            }
+            instanceFollowRedirects = followRedirects
+            useCaches = false
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("Accept-Language", "fr")
+            setRequestProperty("User-Agent", "ORACXPRED-Android/1.0")
+            if (contentType != null) setRequestProperty("Content-Type", contentType)
+            if (body != null) doOutput = true
+        }
+        return try {
+            if (body != null) connection.outputStream.use { it.write(body) }
+            val code = connection.responseCode
+            val stream = if (code >= 400) connection.errorStream else connection.inputStream
+            val response = stream?.use { input ->
+                val out = ByteArrayOutputStream()
+                input.copyTo(out)
+                out.toString("UTF-8")
+            }.orEmpty()
+            ApiResult(code in 200..299, code, response, location = connection.getHeaderField("Location"))
+        } catch (e: Exception) {
+            ApiResult(false, 0, "", networkMessage(e))
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun networkMessage(error: Throwable): String = when (error) {
+        is UnknownHostException -> "Serveur introuvable. Vérifiez votre connexion Internet."
+        is SocketTimeoutException -> "Le serveur met trop de temps à répondre. Réessayez."
+        is SSLException -> "Connexion sécurisée impossible. Vérifiez la date et l’heure de l’appareil."
+        is ConnectException -> "Connexion au serveur impossible. Réessayez dans un instant."
+        else -> error.message?.takeIf { it.isNotBlank() } ?: "Impossible de joindre le serveur."
+    }
+
+    private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8")
+}
+
+internal class CookieVault(context: Context) {
+    private val prefs = context.getSharedPreferences("secure_login", Context.MODE_PRIVATE)
+    private val keyAlias = "oracxpred_cookie_key"
+
+    fun save(manager: CookieManager, origin: URL) {
+        val value = manager.cookieStore.get(origin.toURI())
+            .filter { it.name == "persistent_session_token" || it.name == "session" }
+            .joinToString("\n") { it.toString() }
+        if (value.isBlank()) return
+        runCatching {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, key())
+            val encrypted = cipher.doFinal(value.toByteArray(StandardCharsets.UTF_8))
+            val packed = cipher.iv + encrypted
+            prefs.edit().putString("cookies", Base64.encodeToString(packed, Base64.NO_WRAP)).apply()
+        }
+    }
+
+    fun restore(manager: CookieManager, origin: URL) {
+        val packed = runCatching { Base64.decode(prefs.getString("cookies", null), Base64.NO_WRAP) }.getOrNull() ?: return
+        runCatching {
+            val iv = packed.copyOfRange(0, 12)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, iv))
+            val clear = cipher.doFinal(packed.copyOfRange(12, packed.size)).toString(StandardCharsets.UTF_8)
+            clear.split('\n').filter(String::isNotBlank).forEach { cookie ->
+                runCatching { HttpCookie.parse(cookie).firstOrNull()?.let { manager.cookieStore.add(origin.toURI(), it) } }
+            }
+        }.onFailure { prefs.edit().remove("cookies").apply() }
+    }
+
+    private fun key(): SecretKey {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (store.getKey(keyAlias, null) as? SecretKey)?.let { return it }
+        val generator = KeyGenerator.getInstance("AES", "AndroidKeyStore")
+        generator.init(android.security.keystore.KeyGenParameterSpec.Builder(
+            keyAlias,
+            android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or android.security.keystore.KeyProperties.PURPOSE_DECRYPT
+        ).setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setRandomizedEncryptionRequired(true)
+            .build())
+        return generator.generateKey()
+    }
+}
