@@ -104,6 +104,17 @@ from cron_routes import register_cron_routes
 register_cron_routes(app)
 app.config["SQLALCHEMY_DATABASE_URI"] = os.getenv("DATABASE_URL", "sqlite:///oracxpred.db")
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
+if not app.config["SQLALCHEMY_DATABASE_URI"].startswith("sqlite"):
+    # Le pooler Supabase en mode session plafonne le projet entier à 15
+    # connexions : un pool par défaut (5 + 10) suffit à le saturer dès qu'une
+    # deuxième instance démarre, et le serveur refuse alors de démarrer.
+    app.config["SQLALCHEMY_ENGINE_OPTIONS"] = {
+        "pool_size": 2,
+        "max_overflow": 3,
+        "pool_timeout": 10,
+        "pool_recycle": 280,
+        "pool_pre_ping": True,
+    }
 
 def get_stable_session_secret():
     """Use the configured secret, or create a stable local key for Flask sessions."""
@@ -818,7 +829,20 @@ try:
     # api_routes ajoute la table des appareils Android après l'initialisation
     # historique des modèles : cette seconde passe crée uniquement les tables absentes.
     with app.app_context():
-        db.create_all()
+        for attempt in range(3):
+            try:
+                db.create_all()
+                break
+            except Exception as exc:
+                # Un pooler saturé fait échouer cette passe alors que les
+                # tables existent déjà : mieux vaut démarrer que boucler.
+                print(f"⚠️ Création des tables impossible ({attempt + 1}/3): {exc}")
+                db.session.remove()
+                db.engine.dispose()
+                if attempt == 2:
+                    break
+                import time
+                time.sleep(3 * (attempt + 1))
     # Limites ciblées : elles protègent l'authentification et les écritures
     # administrateur sans bloquer les pages publiques ni leurs rafraîchissements.
     for endpoint, rate in (("user.user_login", "5 per minute"),
