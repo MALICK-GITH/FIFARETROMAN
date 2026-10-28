@@ -26,7 +26,7 @@ from coupon_template import COUPON_TEMPLATE
 from download_template import DOWNLOAD_TEMPLATE
 from tracking_service import (market_key_for, refresh_saved_results,
                               save_coupon as save_tracked_coupon, side_for, sync_tracking, tracking_data,
-                              followed_matches_data)
+                              followed_matches_data, announce_coupon_created)
 from tracking_template import TRACKING_TEMPLATE
 from contest_template import CONTEST_TEMPLATE
 from engine_contest import EngineContestService
@@ -1603,6 +1603,13 @@ def api_generate_coupon():
             return jsonify(success=False,
                            error="La confirmation n’a pas pu être enregistrée. Réessayez."), 409
         record_prediction_consultations(user.id, [pick.get("match_id") for pick in confirmed_picks])
+        try:
+            announce_coupon_created(
+                user.id, saved_coupon, confirmed_picks,
+                pending.get("market_label") or "Automatique",
+                pending.get("risk_threshold"))
+        except Exception:
+            app.logger.exception("Push de confirmation du coupon impossible")
         total_odds = (math.prod(_valid_decimal_odds(pick.get("book_odds")) for pick in confirmed_picks)
                       if all(_valid_decimal_odds(pick.get("book_odds")) for pick in confirmed_picks)
                       else None)
@@ -1927,6 +1934,7 @@ def api_generate_coupon():
             "analyzed": analyzed_count, "access_state": access_state,
             "market": market, "auto_type": auto_type,
             "market_label": auto_type if market == "Auto" else market,
+            "risk_threshold": round(minimum_probability * 100),
         }
         db.session.add(PendingCoupon(token=confirmation_token, user_id=user.id,
                                      payload=json.dumps(pending_payload, ensure_ascii=False)))
@@ -1951,6 +1959,13 @@ def api_generate_coupon():
             saved_coupon = None
         if saved_coupon:
             record_prediction_consultations(user.id, [pick.get("match_id") for pick in picks])
+            try:
+                announce_coupon_created(
+                    user.id, saved_coupon, picks,
+                    auto_type if market == "Auto" else market,
+                    round(minimum_probability * 100))
+            except Exception:
+                app.logger.exception("Push de confirmation du coupon impossible")
     return jsonify(success=True, picks=picks, providers=providers, feed=feed_metadata,
                    engine=engine_trace,
                    market_diagnostics=market_diagnostics,

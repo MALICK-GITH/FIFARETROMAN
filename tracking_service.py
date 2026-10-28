@@ -147,6 +147,26 @@ def settle_pick(market_key, side, line, home_score, away_score):
     return "void"
 
 
+def _selection_label(pick):
+    label = str(pick.selection or "").strip()
+    home, away = str(pick.home or "–"), str(pick.away or "–")
+    score = (f" {pick.home_score}-{pick.away_score}"
+             if pick.home_score is not None and pick.away_score is not None else "")
+    return f"{home} – {away}" + (f" ({label})" if label else "") + score
+
+
+def _lost_selection_summary(picks, limit=2):
+    lost = [pick for pick in picks if pick.status == "lost"]
+    if not lost:
+        return ""
+    shown = " · ".join(_selection_label(pick) for pick in lost[:limit])
+    extra = len(lost) - limit
+    if extra > 0:
+        shown += f" · +{extra} autre(s)"
+    prefix = "Sélection perdue : " if len(lost) == 1 else "Sélections perdues : "
+    return f"{prefix}{shown}. "
+
+
 def _settle_saved_rows(pending_pushes=None):
     now = _utcnow()
     # Les résultats décidés sont immuables : une omission temporaire du flux
@@ -167,7 +187,20 @@ def _settle_saved_rows(pending_pushes=None):
         if not result.finished:
             age = (now - result.last_seen_at).total_seconds() if result.last_seen_at else float("inf")
             since_kickoff = (now - result.kickoff).total_seconds() if result.kickoff else 0
-            if pick.status != "unknown" and age >= 8 * 60 and since_kickoff >= 30 * 60:
+            has_stored_score = result.home_score is not None and result.away_score is not None
+            if has_stored_score and age >= 15 * 60 and since_kickoff >= 45 * 60:
+                # Le match a quitté le flux sans marqueur final : son dernier
+                # score complet est retenu pour clore la sélection.
+                status = settle_pick(pick.market_key, pick.side, pick.line,
+                                     result.home_score, result.away_score)
+                result.finished = True
+                if (pick.status, pick.home_score, pick.away_score) != (status, result.home_score, result.away_score):
+                    pick.status = status
+                    pick.home_score = result.home_score
+                    pick.away_score = result.away_score
+                    pick.settled_at = now
+                    settled += 1
+            elif pick.status != "unknown" and age >= 8 * 60 and since_kickoff >= 30 * 60:
                 # Dernier score incomplet : le marquer à vérifier, jamais comme final.
                 pick.status, pick.settled_at = "unknown", now
             continue
@@ -181,23 +214,10 @@ def _settle_saved_rows(pending_pushes=None):
             pick.settled_at = now
             settled += 1
 
-    # An unresolved selection must not leave an unusable coupon in the user's
-    # history. Remove the whole coupon and all its legs; keep global match
-    # results/observations intact for individual match tracking and other users.
-    unknown_rows = TrackedPrediction.query.filter_by(status="unknown").all()
-    unknown_coupon_ids = {row.coupon_id for row in unknown_rows if row.coupon_id is not None}
-    for row in unknown_rows:
-        if row.coupon_id is None:
-            db.session.delete(row)
-    if unknown_coupon_ids:
-        coupons = TrackingCoupon.query.filter(TrackingCoupon.id.in_(unknown_coupon_ids)).all()
-        for coupon in coupons:
-            TrackedPrediction.query.filter_by(coupon_id=coupon.id).delete(synchronize_session=False)
-            db.session.delete(coupon)
-
     for coupon in TrackingCoupon.query.all():
         previous_status = coupon.status
-        statuses = [pick.status for pick in coupon.picks.all()]
+        coupon_picks = list(coupon.picks.all())
+        statuses = [pick.status for pick in coupon_picks]
         if statuses and all(status == "won" for status in statuses):
             coupon.status = "won"
         elif "lost" in statuses:
@@ -214,7 +234,11 @@ def _settle_saved_rows(pending_pushes=None):
                 and previous_status not in ("won", "lost", "void")):
             status_labels = {"won": "gagné", "lost": "perdu", "void": "remboursé / nul"}
             title = f"Coupon {coupon.code} : {status_labels[coupon.status]}"
+            # La première sélection perdue suffit à faire perdre le coupon :
+            # le message nomme donc le pari fautif plutôt que de compter les échecs.
+            lost_detail = _lost_selection_summary(coupon_picks) if coupon.status == "lost" else ""
             message = (f"Votre coupon {coupon.code} est {status_labels[coupon.status]}. "
+                       f"{lost_detail}"
                        f"Bilan : {statuses.count('won')} gagné(s), {statuses.count('lost')} perdu(s), "
                        f"{statuses.count('void')} nul(s). Consultez le détail de chaque match dans l’historique.")
             duplicate = Notification.query.filter_by(
@@ -251,6 +275,62 @@ def notify_settled_coupons(items):
             continue
 
 
+def announce_coupon_created(user_id, coupon, picks, market_label="Automatique", risk_threshold=None):
+    """Confirme le coupon enregistré avec les options retenues par le système.
+
+    Le push n'est émis que si le compte possède un appareil FCM actif ; le
+    centre d'alertes ne reçoit une ligne que dans ce cas pour éviter de doublonner
+    ce que l'historique affiche déjà.
+    """
+    if not user_id or coupon is None:
+        return None
+    from push_notifications import send_push_to_user
+
+    legs = []
+    for pick in picks or []:
+        if not isinstance(pick, dict):
+            continue
+        home = str(pick.get("home") or "–").strip()
+        away = str(pick.get("away") or "–").strip()
+        label = str(pick.get("display_selection") or pick.get("selection") or "").strip()
+        if label.lower() in {home.lower(), away.lower()}:
+            label = ""  # un pari 1X2 répète déjà le nom de l'équipe
+        legs.append(f"{home} – {away}" + (f" · {label}" if label else ""))
+    count = coupon.match_count or len(legs)
+    summary = [f"{count} sélection" + ("s" if count > 1 else ""), str(market_label or "Automatique")]
+    try:
+        if risk_threshold:
+            summary.append(f"seuil ≥{int(round(float(risk_threshold)))} %")
+    except (TypeError, ValueError):
+        pass
+    if coupon.total_odds:
+        summary.append("cote " + f"{coupon.total_odds:.2f}".replace(".", ","))
+    message = " · ".join(summary)
+    if legs:
+        message += "\n" + " · ".join(legs[:3])
+        if len(legs) > 3:
+            message += f" · +{len(legs) - 3} autre(s)"
+    title = f"Coupon {coupon.code} enregistré"
+    push = send_push_to_user(
+        user_id, title, message[:900], route="history", channel="coupon",
+        message_id=f"coupon-created-{coupon.code}",
+        dedupe_key=f"coupon:{coupon.code}:created")
+    if not push.get("attempted"):
+        return push
+    duplicate = Notification.query.filter_by(
+        user_id=user_id, title=title, notification_type="coupon_created").first()
+    if duplicate is None:
+        db.session.add(Notification(
+            user_id=user_id, is_global=False, title=title, message=message,
+            notification_type="coupon_created", priority="normal", display_duration=6000,
+            is_read=False, created_by=user_id))
+        try:
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+    return push
+
+
 def _record_match_results(fixtures, observed_at=None, source="888Starz"):
     """Persist the latest score/status snapshot without deleting old results."""
     now = observed_at.replace(tzinfo=None) if observed_at and observed_at.tzinfo else (observed_at or _utcnow())
@@ -267,10 +347,11 @@ def _record_match_results(fixtures, observed_at=None, source="888Starz"):
         home_score, away_score = _match_score(match)
         finished_hint = _finished_hint(match)
         has_current_score = home_score is not None and away_score is not None
-        # A terminal flag alone is not enough to settle a coupon: some feed
-        # updates briefly omit the final score while retaining an older live
-        # score. Keep that event pending until a complete score is confirmed.
-        finished = bool(has_current_score and (row.finished or finished_hint))
+        has_stored_score = row.home_score is not None and row.away_score is not None
+        # Un drapeau de fin arrive parfois sans score complet dans la même
+        # réponse. Le dernier score complet stocké fait alors foi : attendre une
+        # mise à jour qui n'arrive jamais laissait la sélection en attente.
+        finished = bool((has_current_score or has_stored_score) and (row.finished or finished_hint))
         snapshot_home = home_score if home_score is not None else row.home_score
         snapshot_away = away_score if away_score is not None else row.away_score
         now_epoch = now.replace(tzinfo=dt.timezone.utc).timestamp()
