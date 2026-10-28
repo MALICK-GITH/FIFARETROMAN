@@ -1434,7 +1434,10 @@ class MainActivity : Activity() {
             return
         }
         val picks = json.optJSONArray("picks") ?: JSONArray()
-        if (picks.length() == 0) content.addView(messageCard(json.optString("message", "Aucune sélection disponible.")))
+        if (picks.length() == 0) {
+            content.addView(messageCard(json.optString("message", "Aucune sélection disponible.")))
+            addCouponRetryActions()
+        }
         for (i in 0 until picks.length()) {
             val pick = picks.optJSONObject(i) ?: continue
             val card = cardColumn()
@@ -1503,6 +1506,28 @@ class MainActivity : Activity() {
             content.addView(label("Détails de génération · moteur demandé ${trace.optString("requested_engine", "—")} · moteur(s) réel(s) ${trace.optJSONArray("actual_engines")?.let { arr -> (0 until arr.length()).joinToString(", ") { arr.optString(it) } }.orEmpty().ifBlank { "—" }} · repli ${if (trace.optBoolean("fallback_used")) "oui" else "non"}", 10f, MUTED).withMargin(bottom = 8))
         }
         content.addView(actionButton("Nouveau coupon") { showCouponForm() }, fullWidth())
+    }
+
+    private fun addCouponRetryActions() {
+        val levels = listOf(70 to "Super Safe", 55 to "Safe", 40 to "Agressif")
+        val current = lastCouponSettings.optInt("risk_threshold", 55)
+        val next = levels.map { it.first }.filter { it < current }.maxOrNull()
+        if (next != null) {
+            val name = levels.first { it.first == next }.second
+            content.addView(actionButton("Élargir le risque · $name (≥$next%)") {
+                val payload = JSONObject(lastCouponSettings.toString()).put("risk_threshold", next)
+                lastCouponSettings = JSONObject(payload.toString())
+                generateCoupon(payload)
+            }, fullWidth().also { it.topMargin = dp(7) })
+        }
+        val count = lastCouponSettings.optInt("count", 1)
+        if (count > 1) {
+            content.addView(secondaryButton("Tenter avec ${count - 1} match" + if (count > 2) "s" else "") {
+                val payload = JSONObject(lastCouponSettings.toString()).put("count", count - 1)
+                lastCouponSettings = JSONObject(payload.toString())
+                generateCoupon(payload)
+            }, fullWidth().also { it.topMargin = dp(7) })
+        }
     }
 
     private fun saveCouponImage(coupon: JSONObject, prefix: String = "coupon") {

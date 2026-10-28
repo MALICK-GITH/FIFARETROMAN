@@ -146,6 +146,30 @@ COUPON_TEMPLATE = r'''<!doctype html>
     if(data.trial_prediction){result.append(makeNode('div','generated-body','Votre prédiction d’essai sera utilisée à la validation. Aucun crédit payant ne sera débité.'))}
     else{result.append(makeNode('div','generated-body','La validation débitera '+count+' prédiction(s). Solde actuel : '+data.credits_remaining+' prédiction(s). Aucun débit avant votre confirmation.'))}
   }
+  function appendCouponRetry(result){
+    const levels=[70,55,40];
+    const names={70:'Super Safe',55:'Safe',40:'Agressif'};
+    const actions=makeNode('div','image-tools');actions.style.marginTop='12px';
+    const next=levels.find(level=>level<state.threshold);
+    if(next){
+      const relax=makeNode('button','','Élargir le risque · '+names[next]+' (≥'+next+'%)');relax.type='button';
+      relax.addEventListener('click',()=>{
+        const target=[...document.querySelectorAll('.risk')].find(button=>Number(button.dataset.threshold)===next);
+        if(target)target.click();
+        $('#generate-coupon').click();
+      });
+      actions.append(relax);
+    }
+    if(state.count>1){
+      const fewer=makeNode('button','chip','Tenter avec '+(state.count-1)+' match'+(state.count>2?'s':''));fewer.type='button';
+      fewer.addEventListener('click',()=>{
+        const slider=$('#match-count');slider.value=String(state.count-1);slider.dispatchEvent(new Event('input'));
+        $('#generate-coupon').click();
+      });
+      actions.append(fewer);
+    }
+    if(actions.childElementCount)result.append(actions);
+  }
   function showCoupon(data){
     const result=$('#generated-result');result.replaceChildren();result.classList.add('show');
     result.append(makeNode('div','generated-title',data.confirmation_required?'Vérifiez avant de révéler le coupon':((data.picks||[]).length?'✦ Coupon généré avec les APIs de prédiction':'Aucun choix disponible')));
@@ -170,7 +194,7 @@ COUPON_TEMPLATE = r'''<!doctype html>
       const imageTools=makeNode('div','image-tools');const createImage=makeNode('button','','Créer l’image du coupon');createImage.type='button';const download=makeNode('a','','Télécharger le PNG');download.hidden=true;download.setAttribute('download','coupon-luna.png');imageTools.append(createImage,download);result.append(imageTools);
       const image=makeNode('img','coupon-image-preview');image.alt='Image du coupon généré';image.hidden=true;result.append(image);let imageUrl=null;
       createImage.addEventListener('click',async()=>{createImage.disabled=true;createImage.textContent='Création de l’image…';try{const blob=await drawCouponImage(data);if(!blob)throw new Error('Création PNG indisponible');if(imageUrl)URL.revokeObjectURL(imageUrl);imageUrl=URL.createObjectURL(blob);image.src=imageUrl;image.hidden=false;download.href=imageUrl;download.hidden=false;createImage.textContent='Image du coupon créée ✓';download.focus()}catch(error){createImage.textContent='Réessayer la création du PNG';$('#copy-toast').textContent=error.message;$('#copy-toast').classList.add('show')}finally{createImage.disabled=false}});
-    }else{result.append(makeNode('div','generated-error',data.message||'Aucun pari ne correspond aux critères choisis.'))}
+    }else{result.append(makeNode('div','generated-error',data.message||'Aucun pari ne correspond aux critères choisis.'));appendCouponRetry(result)}
     appendCouponDiagnostics(result,data);
     const copy=makeNode('button','chip','Copier le coupon');copy.type='button';copy.style.marginTop='12px';copy.disabled=!picks.length;copy.addEventListener('click',async()=>{const recap=picks.map(p=>p.home+' - '+p.away+' : '+p.market+' / '+p.selection+' ('+p.probability+'%)').join('\n');try{await navigator.clipboard.writeText(recap);$('#copy-toast').textContent='Coupon copié dans le presse-papiers ✓'}catch(error){$('#copy-toast').textContent='Copie indisponible sur ce navigateur'}$('#copy-toast').classList.add('show')});result.append(copy);refreshCredits();result.scrollIntoView({behavior:'smooth',block:'nearest'});
   }
