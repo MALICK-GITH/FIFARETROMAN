@@ -1,0 +1,199 @@
+"""Mapping between the 888Starz competition labels and each provider's catalog.
+
+The feed labels a few FC 26 competitions in French (« FC 26. Championship
+d'Angleterre ») while the providers publish them in English (« FC 26. England
+Championship »). Sent with the raw label, those providers silently answer with a
+league-agnostic fallback model. This module resolves, once per league, the label
+each provider recognises and tells which providers can actually serve it.
+"""
+
+import re
+import threading
+import time
+import unicodedata
+from concurrent.futures import ThreadPoolExecutor
+
+import requests
+
+
+CATALOG_TTL_SECONDS = 6 * 60 * 60
+CATALOG_FAILURE_TTL_SECONDS = 5 * 60
+CATALOG_TIMEOUT_SECONDS = 8
+
+SCORE_LEAGUES_URL = "https://score-league-api.lovable.app/api/public/leagues"
+GURU_LEAGUES_URL = "https://ai-fifa-guru.lovable.app/api/public/leagues"
+FURY_LEAGUES_URL = "https://fury-insight-api.lovable.app/api/public/v1/leagues"
+
+# Le flux conserve les noms français des saisons FC 25 et antérieures, alors que
+# les saisons FC 26 sont nommées en anglais par tous les catalogues.
+_TRANSLATIONS = (
+    ("championnat d'angleterre", "England Championship"),
+    ("championship d'angleterre", "England Championship"),
+    ("championnat d'allemagne", "Germany Championship"),
+    ("championship d'allemagne", "Germany Championship"),
+    ("championnat d'espagne", "Spain Championship"),
+    ("championship d'espagne", "Spain Championship"),
+    ("championnat d'italie", "Italy Championship"),
+    ("championship d'italie", "Italy Championship"),
+    ("championnat du monde", "World Championship"),
+    ("championship du monde", "World Championship"),
+    ("ligue des champions", "Champions League"),
+    ("ligue europeenne", "Europa League"),
+    ("ligue de conference", "Conference League"),
+    ("superligue", "Superleague"),
+)
+
+# Seuls ces modèles publient un catalogue de ligues qui fait foi : les autres
+# sont interrogés puis validés sur leur propre réponse.
+_GATED_PROVIDERS = ("Score League IA", "FIFA Guru")
+
+_CATALOG_LOCK = threading.Lock()
+_CATALOGS = {}
+
+
+def _key(value):
+    normalized = unicodedata.normalize("NFKD", str(value or ""))
+    plain = "".join(char for char in normalized if not unicodedata.combining(char))
+    # « FIFA23 » et « FIFA 23 » désignent la même ligue chez les modèles.
+    plain = re.sub(r"(?<=[a-z])(?=\d)|(?<=\d)(?=[a-z])", " ", plain.lower())
+    return re.sub(r"[^a-z0-9]+", " ", plain).strip()
+
+
+_TRANSLATION_BY_KEY = {_key(french): english for french, english in _TRANSLATIONS}
+
+
+def _translate(label):
+    parts = [part.strip() for part in str(label or "").split(".") if part.strip()]
+    translated = [_TRANSLATION_BY_KEY.get(_key(part), part) for part in parts]
+    return ". ".join(translated)
+
+
+def _score_names(payload):
+    return [row.get("league") for row in payload.get("leagues") or []
+            if isinstance(row, dict) and row.get("league")]
+
+
+def _guru_names(payload):
+    return [row.get("name") for row in payload.get("leagues") or []
+            if isinstance(row, dict) and row.get("name")]
+
+
+def _fury_names(payload):
+    """Rebuild the competition strings the feed uses from FURY training profiles."""
+    names = []
+    for row in payload.get("leagues") or []:
+        if not isinstance(row, dict):
+            continue
+        game, league, fmt = row.get("game"), row.get("league"), row.get("format")
+        if not game or not league:
+            continue
+        names.append(f"{game}. {league}")
+        if fmt and _key(fmt) not in {_key(league), "standard", "simulation"}:
+            names.append(f"{game}. {fmt}. {league}")
+    return names
+
+
+_CATALOG_SOURCES = {
+    "Score League IA": (SCORE_LEAGUES_URL, _score_names),
+    "FIFA Guru": (GURU_LEAGUES_URL, _guru_names),
+    "FURY X1": (FURY_LEAGUES_URL, _fury_names),
+}
+
+
+def _fetch_catalog(url, extractor):
+    response = requests.get(url, timeout=CATALOG_TIMEOUT_SECONDS)
+    response.raise_for_status()
+    return extractor(response.json())
+
+
+def _catalogs():
+    """Return (provider -> {normalized label: published label}, unavailable providers).
+
+    Catalogs are refreshed every 6 h; a failed fetch is retried after 5 min.
+    """
+    now = time.monotonic()
+    with _CATALOG_LOCK:
+        cached = _CATALOGS.get("value")
+        if cached and now - cached[0] < cached[1]:
+            return cached[2], cached[3]
+        catalogs, unavailable = {}, set()
+        ttl = CATALOG_TTL_SECONDS
+        with ThreadPoolExecutor(max_workers=len(_CATALOG_SOURCES)) as pool:
+            futures = {provider: pool.submit(_fetch_catalog, url, extractor)
+                       for provider, (url, extractor) in _CATALOG_SOURCES.items()}
+            for provider, future in futures.items():
+                try:
+                    names = future.result()
+                except Exception:
+                    names = []
+                labels = {_key(name): name for name in names if name}
+                if labels:
+                    catalogs[provider] = labels
+                else:
+                    unavailable.add(provider)
+                    # Un catalogue indisponible ne doit pas bloquer l'analyse :
+                    # il est retenté plus tôt et le fournisseur est interrogé
+                    # avec le libellé canonique, la reconnaissance tranchant.
+                    ttl = CATALOG_FAILURE_TTL_SECONDS
+        _CATALOGS["value"] = (now, ttl, catalogs, unavailable)
+        return catalogs, unavailable
+
+
+def canonical_league(feed_league):
+    """Return the label published by the providers' catalogs for a feed label."""
+    catalogs, _unavailable = _catalogs()
+    published = {}
+    for labels in catalogs.values():
+        published.update(labels)
+    for candidate in _candidates(feed_league):
+        label = published.get(_key(candidate))
+        if label:
+            return label
+    return str(feed_league or "").strip()
+
+
+def _candidates(feed_league):
+    """Feed label, its translation, and the same for an already mapped label."""
+    feed_league = str(feed_league or "").strip()
+    seen, candidates = set(), []
+    for label in (feed_league, _translate(feed_league)):
+        if label and label not in seen:
+            seen.add(label)
+            candidates.append(label)
+    for label in list(candidates):
+        translated = _translate(label)
+        if translated and translated not in seen:
+            seen.add(translated)
+            candidates.append(translated)
+    return candidates
+
+
+def league_plan(feed_league):
+    """Describe which providers can serve this league and with which label."""
+    feed_league = str(feed_league or "").strip()
+    catalogs, unavailable = _catalogs()
+    canonical = canonical_league(feed_league)
+    providers = {}
+    skipped = {}
+    for provider in _GATED_PROVIDERS:
+        if provider in unavailable:
+            providers[provider] = canonical
+            continue
+        catalog = catalogs.get(provider) or {}
+        candidates = _candidates(feed_league) + [canonical]
+        label = next((catalog[_key(candidate)] for candidate in candidates
+                      if _key(candidate) in catalog), None)
+        providers[provider] = label
+        if not label:
+            skipped[provider] = f"Ligue absente du catalogue {provider}"
+    # Sans catalogue public exploitable, ces modèles sont interrogés puis validés
+    # sur leur propre réponse (équipes reconnues, ligue reconnue).
+    for provider in ("Patterno", "ParityAI", "FURY X1"):
+        providers.setdefault(provider, canonical)
+    return {
+        "league": feed_league,
+        "canonical": canonical,
+        "known": any(providers.get(provider) for provider in _GATED_PROVIDERS),
+        "providers": providers,
+        "skipped": skipped,
+    }

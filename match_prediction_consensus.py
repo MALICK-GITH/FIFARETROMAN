@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 import requests
 from dotenv import load_dotenv
 from patterno_api import match_context as patterno_match_context, predict_match as patterno_predict
+from league_model_map import league_plan
 
 load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 
@@ -217,13 +218,18 @@ def fixture_recognition(provider, data):
     if provider == "ParityAI":
         prediction = data.get("prediction") or {}
         matched = prediction.get("matched") or data.get("matched") or {}
-        if matched.get("home") and matched.get("away"):
+        if matched.get("home") and matched.get("away") and matched.get("league"):
             return True, ""
-        return False, "ParityAI : équipe(s) non reconnue(s), prédiction générique ignorée"
+        return False, "ParityAI : équipe(s) ou ligue non reconnue(s), prédiction générique ignorée"
     if provider == "FURY X1":
         recognition = data.get("recognition") or {}
         home = recognition.get("homeTeam") or {}
         away = recognition.get("awayTeam") or {}
+        quality = data.get("dataQuality") if isinstance(data.get("dataQuality"), dict) else {}
+        # `formatMatch: fallback` signifie que FURY a utilisé un modèle standard
+        # à la place du modèle de la ligue : la prédiction ne décrit pas le match.
+        if quality.get("formatMatch") not in (None, "exact"):
+            return False, "FURY X1 : modèle de ligue indisponible, prédiction générique ignorée"
         if home.get("resolved") and away.get("resolved"):
             return True, ""
         return False, "FURY X1 : équipe(s) non reconnue(s), prédiction générique ignorée"
@@ -607,39 +613,50 @@ def analyze_match(match, include_patterno_context=False):
         return result
     teams = {"home": match.get("O1", ""), "away": match.get("O2", ""),
              "league": match.get("L") or match.get("LE") or ""}
+    # Chaque modèle publie ses ligues sous son propre libellé : sans le mapping,
+    # une ligue FC 26 nommée en français tombe sur son modèle global.
+    plan = league_plan(teams["league"])
+    labels = plan["providers"]
     provider_results = {}
     jobs = {}
 
-    jobs["Patterno"] = lambda: patterno_predict(teams["home"], teams["away"])
-    jobs["Score League IA"] = lambda: _post_json(
-        SCORE_LEAGUE_URL,
-        {"league": teams["league"], "home": teams["home"], "away": teams["away"],
-         "lines": [1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9.5]},
-    )
-    guru_event = {key: match[key] for key in ("I", "S", "O1", "O2", "L", "E", "AE")
-                  if key in match}
-    jobs["FIFA Guru"] = lambda: _post_json(
-        GURU_URL, {"Id": 0, "Success": True, "Value": [guru_event], "explain": False},
-    )
-    jobs["ParityAI"] = lambda: _post_json(
-        PARITY_URL,
-        {"league": teams["league"], "home": teams["home"], "away": teams["away"]},
-    )
-    fury_event = {key: match[key] for key in
-                  ("I", "S", "O1", "O2", "O1I", "O2I", "O1IMG", "O2IMG", "SI", "L", "LI", "CN", "CE", "E", "AE")
-                  if key in match}
-    if not isinstance(fury_event.get("E"), list) or not fury_event["E"]:
-        fury_event["E"] = [
-            {**odd, "G": odd.get("G", group.get("G"))}
-            for group in (fury_event.get("AE") or []) if isinstance(group, dict)
-            for odd in (group.get("ME") or []) if isinstance(odd, dict)
-        ]
-    fury_headers = {"Content-Type": "application/json", "Accept": "application/json"}
-    jobs["FURY X1"] = lambda: _post_json(
-        FURY_X1_URL,
-        {"source": "external_platform", "match": fury_event},
-        fury_headers,
-    )
+    if labels.get("Patterno"):
+        jobs["Patterno"] = lambda: patterno_predict(teams["home"], teams["away"])
+    if labels.get("Score League IA"):
+        jobs["Score League IA"] = lambda: _post_json(
+            SCORE_LEAGUE_URL,
+            {"league": labels["Score League IA"], "home": teams["home"], "away": teams["away"],
+             "lines": [1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9.5]},
+        )
+    if labels.get("FIFA Guru"):
+        guru_event = {key: match[key] for key in ("I", "S", "O1", "O2", "L", "E", "AE")
+                      if key in match}
+        guru_event["L"] = labels["FIFA Guru"]
+        jobs["FIFA Guru"] = lambda: _post_json(
+            GURU_URL, {"Id": 0, "Success": True, "Value": [guru_event], "explain": False},
+        )
+    if labels.get("ParityAI"):
+        jobs["ParityAI"] = lambda: _post_json(
+            PARITY_URL,
+            {"league": labels["ParityAI"], "home": teams["home"], "away": teams["away"]},
+        )
+    if labels.get("FURY X1"):
+        fury_event = {key: match[key] for key in
+                      ("I", "S", "O1", "O2", "O1I", "O2I", "O1IMG", "O2IMG", "SI", "L", "LI", "CN", "CE", "E", "AE")
+                      if key in match}
+        fury_event["L"] = labels["FURY X1"]
+        if not isinstance(fury_event.get("E"), list) or not fury_event["E"]:
+            fury_event["E"] = [
+                {**odd, "G": odd.get("G", group.get("G"))}
+                for group in (fury_event.get("AE") or []) if isinstance(group, dict)
+                for odd in (group.get("ME") or []) if isinstance(odd, dict)
+            ]
+        fury_headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        jobs["FURY X1"] = lambda: _post_json(
+            FURY_X1_URL,
+            {"source": "external_platform", "match": fury_event},
+            fury_headers,
+        )
 
     with ThreadPoolExecutor(max_workers=5) as executor:
         futures = {executor.submit(call): name for name, call in jobs.items()}
@@ -664,7 +681,8 @@ def analyze_match(match, include_patterno_context=False):
     provider_views = []
     expected_goals = []
     for name in ("Patterno", "Score League IA", "FIFA Guru", "ParityAI", "FURY X1"):
-        item = provider_results.get(name, {"ok": False, "reason": "Fournisseur indisponible"})
+        item = provider_results.get(name) or {
+            "ok": False, "reason": plan["skipped"].get(name, "Fournisseur indisponible")}
         view = {"name": name, "ok": item["ok"], "reason": item.get("reason", "")}
         if item["ok"]:
             data = item["data"]
@@ -774,6 +792,7 @@ def analyze_match(match, include_patterno_context=False):
               "market_probabilities": market_probabilities,
               "expected_goals": expected_goals, "providers_ok": sum(p["ok"] for p in provider_views),
               "providers_recognized": sum(1 for p in provider_views if p.get("recognized")),
+              "league_models": plan,
               "providers_total": len(provider_views), "minimum_odds": MIN_FAIR_ODDS,
               "has_consensus": any(item["provider_count"] >= 2 for item in recommendations),
               "patterno_context": patterno_context if include_patterno_context else None,

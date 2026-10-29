@@ -966,39 +966,39 @@ class OracxpredSystem:
         # L'appelant transmet des noms d'équipes, pas des slugs : Patterno exige
         # la forme normalisée de son catalogue pour reconnaître l'affiche.
         from patterno_api import team_slug
+        from league_model_map import league_plan
+
+        # Chaque fournisseur reçoit l'intitulé publié par son catalogue pour cette
+        # ligue : avec le libellé brut du flux, il répond un modèle global.
+        plan = league_plan(league)
+        labels = plan["providers"]
+        match_league = plan["canonical"] or league
 
         def fetch_patterno():
             return self.clients.query_patterno(team_slug(home_slug), team_slug(away_slug))
-        
-        def fetch_score_league():
-            return self.clients.query_score_league(league, home, away, [1.5, 2.5, 3.5, 7.5, 8.5])
-        
-        def fetch_ai_fifa_guru():
-            return self.clients.query_ai_fifa_guru(league, home, away)
-        
-        def fetch_parity_ai():
-            return self.clients.query_parity_ai(league, home, away)
-        
-        def fetch_fury_x1():
-            return self.clients.query_fury_x1(league, home, away)
 
-        def fetch_score_league_enhanced():
-            return self.clients.query_score_league_enhanced(league, home, away)
+        fetchers = {"patterno": fetch_patterno}
+        if labels.get("Score League IA"):
+            fetchers["score_league"] = lambda: self.clients.query_score_league(
+                labels["Score League IA"], home, away, [1.5, 2.5, 3.5, 7.5, 8.5])
+        if labels.get("FIFA Guru"):
+            fetchers["ai_fifa_guru"] = lambda: self.clients.query_ai_fifa_guru(
+                labels["FIFA Guru"], home, away)
+        if labels.get("ParityAI"):
+            fetchers["parity_ai"] = lambda: self.clients.query_parity_ai(
+                labels["ParityAI"], home, away)
+        if labels.get("FURY X1"):
+            fetchers["fury_x1"] = lambda: self.clients.query_fury_x1(
+                labels["FURY X1"], home, away)
+        fetchers["oracxpred_master"] = lambda: self.clients.query_oracxpred_master(
+            match_league, home, away, simulated_odds)
 
-        def fetch_oracxpred_master():
-            return self.clients.query_oracxpred_master(league, home, away, simulated_odds)
+        for provider in plan["skipped"]:
+            logger.info("Provider skipped (%s): %s", provider, plan["skipped"][provider])
 
-        with ThreadPoolExecutor(max_workers=7) as executor:
-            futures = {
-                executor.submit(fetch_patterno): "patterno",
-                executor.submit(fetch_score_league): "score_league",
-                executor.submit(fetch_ai_fifa_guru): "ai_fifa_guru",
-                executor.submit(fetch_parity_ai): "parity_ai",
-                executor.submit(fetch_fury_x1): "fury_x1",
-                executor.submit(fetch_score_league_enhanced): "score_league_enhanced",
-                executor.submit(fetch_oracxpred_master): "oracxpred_master"
-            }
-            
+        with ThreadPoolExecutor(max_workers=len(fetchers)) as executor:
+            futures = {executor.submit(fetcher): name for name, fetcher in fetchers.items()}
+
             raw_data = {}
             for future in as_completed(futures):
                 name = futures[future]
@@ -1021,10 +1021,6 @@ class OracxpredSystem:
             if not recognized:
                 logger.warning("Provider ignored (%s): %s", provider, reason)
                 raw_data[key] = None
-        # `score_league_enhanced` interroge exactement la même API que
-        # `score_league` : la compter comme une seconde source fabriquerait un
-        # quorum à partir d'un seul modèle.
-        raw_data["score_league_enhanced"] = None
 
         all_norm: List[NormalizedPrediction] = []
         if raw_data.get("patterno"):
@@ -1037,8 +1033,6 @@ class OracxpredSystem:
             all_norm.extend(self.normalizer.parse_parity_ai(raw_data["parity_ai"]))
         if raw_data.get("fury_x1"):
             all_norm.extend(self.normalizer.parse_fury_x1(raw_data["fury_x1"]))
-        if raw_data.get("score_league_enhanced"):
-            all_norm.extend(self.normalizer.parse_score_league_enhanced(raw_data["score_league_enhanced"]))
         if raw_data.get("oracxpred_master"):
             all_norm.extend(self.normalizer.parse_oracxpred_master(raw_data["oracxpred_master"]))
 
@@ -1070,7 +1064,8 @@ class OracxpredSystem:
             "consensus": consensus_results,
             "providers": [{"name": name, "ok": True} for name in contributing_provider_names],
             "providers_with_data": len(contributing_provider_names),
-            "providers_total": 7,
+            "providers_total": len(fetchers),
+            "league_models": plan,
             "processing_time_ms": elapsed
         }
 
