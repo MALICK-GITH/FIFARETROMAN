@@ -301,7 +301,16 @@ class MainActivity : Activity() {
         val identity = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         identity.addView(label("ORACXPRED", 19f, LIME, bold = true).apply { letterSpacing = 0.02f })
         identity.addView(label("PRONOSTICS FOOTBALL", 9f, MUTED, bold = true).apply { letterSpacing = 0.08f })
-        header.addView(identity, LinearLayout.LayoutParams(0, -2, 1f))
+        val brand = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        brand.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_brand_mark)
+            contentDescription = null
+        }, LinearLayout.LayoutParams(dp(30), dp(30)).apply { rightMargin = dp(9) })
+        brand.addView(identity, LinearLayout.LayoutParams(0, -2, 1f))
+        header.addView(brand, LinearLayout.LayoutParams(0, -2, 1f))
         statusText = label("Connexion requise", 11f, ACCENT_DARK, bold = true).apply {
             gravity = Gravity.CENTER
             setPadding(dp(10), dp(6), dp(10), dp(6))
