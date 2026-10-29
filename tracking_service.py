@@ -168,21 +168,20 @@ def _lost_selection_summary(picks, limit=2):
 
 
 def _settlement_windows(league):
-    """Fenêtres de clôture d'un match sans marqueur final, selon son format.
+    """Fenêtres de clôture d'un match sans marqueur final, selon son cycle.
 
-    Les durées observées séparent trois familles : les tirs au but (~1,5 min),
-    le petit format 3x3 à 5x5 (~10 min) et le 11 contre 11 (~16 min, jusqu'à
-    53 min). Un seuil unique fermait donc les pénalties avec 40 minutes de
-    retard. La fenêtre d'absence reste le vrai garde-fou — un match vivant
-    continue d'être vu à chaque synchronisation — et le délai depuis le coup
-    d'envoi évite de clore sur un score de mi-temps.
+    Les médianes mesurées suivent trois cycles : tir au but ~2 min (cycle de
+    5), petit format 3x3 à 5x5 ~11 min (cycle de 10), 11 contre 11 ~18 min
+    (cycle de 20). La fenêtre d'absence reste le vrai garde-fou — un match
+    vivant continue d'être vu à chaque synchronisation — et le délai depuis le
+    coup d'envoi évite de clore sur un score de mi-temps.
     """
     name = str(league or "").lower()
     if "penalty" in name:
-        return 5 * 60, 10 * 60
+        return 4 * 60, 7 * 60
     if any(marker in name for marker in ("3x3", "4x4", "5x5")):
-        return 10 * 60, 20 * 60
-    return 15 * 60, 30 * 60
+        return 6 * 60, 13 * 60
+    return 8 * 60, 22 * 60
 
 
 def _settle_saved_rows(pending_pushes=None):
