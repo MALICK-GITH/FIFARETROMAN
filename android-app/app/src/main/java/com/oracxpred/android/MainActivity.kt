@@ -3,6 +3,7 @@ package com.oracxpred.android
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.Dialog
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -20,8 +21,11 @@ import android.provider.MediaStore
 import android.util.Base64
 import android.util.LruCache
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.ViewOutlineProvider
@@ -40,6 +44,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.ColorDrawable
 import java.io.File
 import java.io.FileOutputStream
 import org.json.JSONArray
@@ -78,6 +83,20 @@ private const val UPDATE_SNOOZE_MS = 3L * 24 * 60 * 60 * 1000
 // Fraîcheur des réponses gardées en mémoire : assez courte pour rester juste,
 // assez longue pour absorber les allers-retours entre écrans.
 private const val FEED_CACHE_MS = 45_000L
+// Taille d'un lot de matchs : le flux s'allonge au fil du défilement, sans
+// bouton de pagination visible.
+private const val FEED_PAGE_SIZE = 20
+// Distance au bas de la liste sous laquelle le lot suivant est ajouté, pour
+// qu'il soit déjà là quand l'utilisateur arrive en fin de liste.
+private const val FEED_PRELOAD_DP = 320
+// Rafraîchissement silencieux du flux tant que l'utilisateur regarde la
+// première page sans filtre : un re-rendu invisible puisqu'il est en haut.
+private const val FEED_AUTO_REFRESH_MS = 60_000L
+// Part du tirage au-delà de laquelle relâcher déclenche l'actualisation
+// (soit ~43 dp de doigt : un geste court et franc).
+private const val PULL_TRIGGER_FRACTION = 0.45f
+// Statuts réellement produits par matchStatus(), dans l'ordre du panneau.
+private val FEED_STATUSES = listOf("Tous les statuts", "En direct", "À venir", "Terminés")
 private const val ACCOUNT_CACHE_MS = 15_000L
 private const val PROFILE_CACHE_MS = 60_000L
 private const val MATCH_PAGE_CACHE_MS = 30_000L
@@ -260,6 +279,29 @@ class MainActivity : Activity() {
     private var headerHeightPx = 0
     private var navHeightPx = 0
     private var updateDialog: AlertDialog? = null
+    private var navBar: LinearLayout? = null
+    private var feedScroll: PullRefreshScrollView? = null
+    private var pullHint: TextView? = null
+    private var feedStatusLabel: TextView? = null
+    private var feedAutoAllowed: (() -> Boolean)? = null
+    private var feedSilentInFlight = false
+    private var feedAtTop = true
+    private var feedPulling = false
+    // Nombre de lots affichés et taille du flux filtré courant : le défilement
+    // ajoute un lot dès qu'on approche du bas.
+    private var feedChunks = 1
+    private var feedFilteredCount = 0
+    private var feedRenderList: (() -> Unit)? = null
+    // Filtres appliqués au flux : null / 0 / ensemble vide signifient « tous ».
+    private var feedSportFilter: String? = null
+    private var feedStatusFilter = 0
+    private var feedLeagueFilter: Set<String> = emptySet()
+    private var feedLeagueLogos: Map<String, String> = emptyMap()
+    private var feedFilterButton: LinearLayout? = null
+    private var feedFilterBadge: TextView? = null
+    private var pullBusy = false
+    private val feedRefreshHandler = Handler(Looper.getMainLooper())
+    private var feedAutoRunnable: Runnable? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -380,13 +422,48 @@ class MainActivity : Activity() {
         header.addView(statusText, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(10) })
         root.addView(header, LinearLayout.LayoutParams(-1, headerHeightPx))
 
-        val scroll = ScrollView(this).apply { setFillViewport(true); clipToPadding = false }
+        val scroll = PullRefreshScrollView(this).apply {
+            setFillViewport(true)
+            clipToPadding = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            onPull = { fraction ->
+                // L'auto-actualisation doit se taire pendant qu'un doigt tire.
+                feedPulling = fraction > 0f
+                showPullHint(fraction)
+            }
+            onRefresh = {
+                if (currentRoute == "home") {
+                    // La pastille reste affichée jusqu'à l'arrivée des données.
+                    pullBusy = true
+                    pullHint?.text = "Actualisation…"
+                    pullHint?.alpha = 1f
+                    showMatches(load = true, force = true, silent = true)
+                }
+            }
+            setOnScrollChangeListener { view, _, top, _, _ ->
+                feedAtTop = top == 0
+                maybeLoadMoreFeed(view)
+            }
+        }
+        feedScroll = scroll
         content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(sidePadding, dp(if (landscape) 14 else 20), sidePadding, dp(if (landscape) 18 else 28))
         }
         scroll.addView(content)
-        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        // L'indicateur de tirage flotte au-dessus du contenu, pour rester
+        // visible quel que soit l'écran affiché.
+        val scrollHost = FrameLayout(this)
+        scrollHost.addView(scroll, FrameLayout.LayoutParams(-1, -1))
+        val hint = label("", 11f, ACCENT_DARK, bold = true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(7), dp(12), dp(7))
+            background = pillBackground(SOFT_PURPLE)
+            alpha = 0f
+        }
+        pullHint = hint
+        scrollHost.addView(hint, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(8) })
+        root.addView(scrollHost, LinearLayout.LayoutParams(-1, 0, 1f))
 
         val nav = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -417,6 +494,7 @@ class MainActivity : Activity() {
             navItems[route] = button
             nav.addView(button, LinearLayout.LayoutParams(0, navItemHeight, 1f))
         }
+        navBar = nav
         val navWidth = dp(minOf(resources.configuration.screenWidthDp - 20, 720).coerceAtLeast(280))
         val navWrap = FrameLayout(this).apply {
             setPadding(dp(10), dp(4), dp(10), dp(8))
@@ -436,9 +514,8 @@ class MainActivity : Activity() {
 
     private fun updateNavActive(route: String) {
         currentRoute = route
-        val nav = (content.parent as? ScrollView)?.parent as? LinearLayout
-        val wrap = nav?.getChildAt(nav.childCount - 1) as? FrameLayout
-        val bar = wrap?.getChildAt(0) as? LinearLayout ?: return
+        feedScroll?.pullEnabled = route == "home"
+        val bar = navBar ?: return
         for (i in 0 until bar.childCount) {
             val item = bar.getChildAt(i) as? LinearLayout ?: continue
             val active = item.tag == route
@@ -448,10 +525,10 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun showMatches(load: Boolean, force: Boolean = false) {
+    private fun showMatches(load: Boolean, force: Boolean = false, silent: Boolean = false) {
         updateNavActive("home")
-        clearContent()
-        sectionTitle("Matchs en direct", "Flux de matchs de la plateforme")
+        if (!silent) clearContent()
+        showPullHint(0f)
         if (!load) return
         // Un flux lu récemment s'affiche immédiatement : revenir en arrière ne
         // redemande plus le réseau.
@@ -460,6 +537,11 @@ class MainActivity : Activity() {
             renderFeed(cached, feedCacheStale)
             return
         }
+        if (silent) {
+            refreshFeedSilently()
+            return
+        }
+        sectionTitle("Matchs en direct", "Flux de matchs de la plateforme")
         content.addView(label("Chargement du flux…", 14f, MUTED).withMargin(top = 14))
         val generation = contentGeneration
         request("Chargement des matchs…", { api.get("/api/feed") }) { result ->
@@ -480,59 +562,138 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Recharge le flux sans écran d'attente : le geste de tirage et le
+     *  rafraîchissement automatique reprennent le contenu affiché. */
+    private fun refreshFeedSilently() {
+        if (feedSilentInFlight) {
+            pullBusy = false
+            showPullHint(0f)
+            return
+        }
+        feedSilentInFlight = true
+        feedStatusLabel?.text = "Actualisation…"
+        val generation = contentGeneration
+        executor.execute {
+            val result = runCatching { api.get("/api/feed") }
+                .getOrElse { ApiResult(false, 0, "", it.message ?: "Erreur réseau") }
+            mainHandler.post {
+                feedSilentInFlight = false
+                if (generation != contentGeneration) return@post
+                if (result.status == 401 && hasSession()) {
+                    expireSession()
+                    return@post
+                }
+                val json = result.jsonOrNull()
+                if (!result.ok || json == null || !json.optBoolean("Success")) {
+                    // Une actualisation qui échoue en silence donne l'impression
+                    // que le geste n'a rien déclenché.
+                    pullBusy = false
+                    showPullHint(0f)
+                    flashPullHint("Actualisation impossible")
+                    feedStatusLabel?.text = feedUpdatedLabel(feedCacheStale, feedCache?.length() ?: 0)
+                    return@post
+                }
+                val matches = json.optJSONArray("Value") ?: JSONArray()
+                feedCache = matches
+                feedCacheAt = System.currentTimeMillis()
+                feedCacheStale = json.optBoolean("stale")
+                renderFeed(matches, feedCacheStale)
+            }
+        }
+    }
+
+    /** Pastille affichée pendant le tirage, puis pendant le chargement. */
+    private fun showPullHint(fraction: Float) {
+        val hint = pullHint ?: return
+        if (fraction <= 0f) {
+            if (!pullBusy) hint.alpha = 0f
+            return
+        }
+        // Visible dès les premiers pixels : sans ce plancher, le geste semble
+        // ne rien faire tant qu'on n'a pas tiré la moitié de l'écran.
+        hint.alpha = 0.45f + 0.55f * fraction.coerceIn(0f, 1f)
+        hint.text = if (fraction >= PULL_TRIGGER_FRACTION) "Relâchez pour actualiser" else "Tirez pour actualiser"
+    }
+
+    /** Message bref sur la pastille, pour les issues sans nouveau contenu. */
+    private fun flashPullHint(text: String) {
+        val hint = pullHint ?: return
+        hint.text = text
+        hint.alpha = 1f
+        feedRefreshHandler.postDelayed({ if (!pullBusy && hint.text == text) hint.alpha = 0f }, 1800)
+    }
+
+    private fun scheduleFeedAutoRefresh() {
+        feedAutoRunnable?.let { feedRefreshHandler.removeCallbacks(it) }
+        val generation = contentGeneration
+        val runnable = object : Runnable {
+            override fun run() {
+                if (generation != contentGeneration || currentRoute != "home") return
+                if (feedAutoAllowed?.invoke() == true) {
+                    showMatches(load = true, force = true, silent = true)
+                    return
+                }
+                feedRefreshHandler.postDelayed(this, FEED_AUTO_REFRESH_MS)
+            }
+        }
+        feedAutoRunnable = runnable
+        feedRefreshHandler.postDelayed(runnable, FEED_AUTO_REFRESH_MS)
+    }
+
+    private fun feedUpdatedLabel(stale: Boolean, count: Int): String {
+        val time = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(feedCacheAt))
+        return if (stale) "Flux en cache · actualisé à $time" else "$count matchs · actualisé à $time"
+    }
+
     private fun renderFeed(matches: JSONArray, stale: Boolean) {
         clearContent()
+        pullBusy = false
+        feedPulling = false
+        feedChunks = 1
+        showPullHint(0f)
+        // La liste est reconstruite : on la remet en tête plutôt que de laisser
+        // le ScrollView conserver un décalage hérité du contenu précédent.
+        feedScroll?.scrollTo(0, 0)
+        feedAtTop = true
         sectionTitle("Matchs en direct", "Flux de matchs de la plateforme")
         currentMatches = matches
         preloadVisibleLogos(matches)
         val toolbar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        toolbar.addView(label(if (stale) "Flux temporairement en cache" else "${matches.length()} matchs reçus", 12f, MUTED), LinearLayout.LayoutParams(0, -2, 1f))
-        if (isAdminAccount) toolbar.addView(secondaryButton("Admin") { showAdminMenu() }, LinearLayout.LayoutParams(-2, dp(46)).apply { rightMargin = dp(8) })
-        toolbar.addView(secondaryButton("Actualiser") { showMatches(true, force = true) }, LinearLayout.LayoutParams(-2, dp(46)))
+        // Plus de bouton : on tire la liste vers le bas, ou elle se rafraîchit
+        // seule quand elle est en vue par défaut. L'heure témoigne du passage.
+        feedStatusLabel = label(feedUpdatedLabel(stale, matches.length()), 12f, MUTED)
+        toolbar.addView(feedStatusLabel, LinearLayout.LayoutParams(0, -2, 1f))
+        if (isAdminAccount) toolbar.addView(secondaryButton("Admin") { showAdminMenu() }, LinearLayout.LayoutParams(-2, dp(46)))
         content.addView(toolbar, fullWidth().also { it.bottomMargin = dp(12) })
         val leagues = (0 until matches.length()).mapNotNull { matches.optJSONObject(it)?.let(::leagueOf) }.distinct().sorted()
         val sports = (0 until matches.length()).mapNotNull { matches.optJSONObject(it)?.let(::sportOf) }.distinct().sorted()
-        val filters = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_VERTICAL }
-        val firstFilterRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        val sportFilter = spinner(listOf("Tous les sports") + sports, "Filtrer par sport")
-        val statusFilter = spinner(listOf("Tous les statuts", "À venir", "En direct", "Terminés"), "Filtrer par statut")
-        val leagueFilter = spinner(listOf("Toutes les ligues") + leagues, "Filtrer par ligue")
-        // Avec une police système agrandie, deux menus côte à côte deviennent
-        // illisibles : on les empile pour conserver les libellés complets.
-        val stackFilters = resources.configuration.fontScale > 1.05f || resources.configuration.screenWidthDp < 380
-        if (stackFilters) {
-            filters.addView(sportFilter, fullWidth().also { it.bottomMargin = dp(5) })
-            filters.addView(statusFilter, fullWidth().also { it.bottomMargin = dp(5) })
-        } else {
-            firstFilterRow.addView(sportFilter, LinearLayout.LayoutParams(0, dp(52), 1f))
-            firstFilterRow.addView(statusFilter, LinearLayout.LayoutParams(0, dp(52), 1f).apply { leftMargin = dp(6) })
-            filters.addView(firstFilterRow, fullWidth())
+        val logos = LinkedHashMap<String, String>()
+        for (i in 0 until matches.length()) {
+            val match = matches.optJSONObject(i) ?: continue
+            val league = leagueOf(match)
+            if (league !in logos) logos[league] = feedLogoUrl(match, "CHIMG", "LI", "logo_leagues")
         }
-        filters.addView(leagueFilter, fullWidth().also { it.topMargin = dp(5) })
-        content.addView(filters, fullWidth().also { it.topMargin = dp(10); it.bottomMargin = dp(8) })
+        feedLeagueLogos = logos
+        content.addView(filterButton { openFilterSheet(sports, leagues) }, fullWidth().also { it.topMargin = dp(10); it.bottomMargin = dp(8) })
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         content.addView(list, fullWidth())
-        var matchPage = 1
-        val matchesPerPage = 20
         fun renderFiltered() {
             list.removeAllViews()
-            val selectedSport = sportFilter.selectedItem?.toString()
-            val selectedLeague = leagueFilter.selectedItem?.toString()
-            val selectedStatus = statusFilter.selectedItemPosition
             val filtered = ArrayList<JSONObject>()
             for (i in 0 until matches.length()) {
                 val match = matches.optJSONObject(i) ?: continue
-                if (selectedSport != "Tous les sports" && sportOf(match) != selectedSport) continue
-                if (selectedLeague != "Toutes les ligues" && leagueOf(match) != selectedLeague) continue
+                if (feedSportFilter != null && sportOf(match) != feedSportFilter) continue
+                if (feedLeagueFilter.isNotEmpty() && leagueOf(match) !in feedLeagueFilter) continue
                 val status = matchStatus(match)
-                if (selectedStatus == 1 && status != "À venir") continue
-                if (selectedStatus == 2 && status != "En direct") continue
-                if (selectedStatus == 3 && status != "Terminé") continue
+                when (feedStatusFilter) {
+                    1 -> if (status != "En direct") continue
+                    2 -> if (status != "À venir") continue
+                    3 -> if (status != "Terminé") continue
+                }
                 filtered.add(match)
             }
-            val pageCount = maxOf(1, (filtered.size + matchesPerPage - 1) / matchesPerPage)
-            matchPage = matchPage.coerceIn(1, pageCount)
-            val pageItems = filtered.drop((matchPage - 1) * matchesPerPage).take(matchesPerPage)
+            feedFilteredCount = filtered.size
+            val pageItems = filtered.take(feedChunks * FEED_PAGE_SIZE)
             if (isWideLayout && resources.configuration.fontScale <= 1.3f) {
                 pageItems.chunked(2).forEach { pair ->
                     val row = LinearLayout(this@MainActivity).apply {
@@ -554,22 +715,384 @@ class MainActivity : Activity() {
                 }
             }
             if (filtered.isEmpty()) list.addView(messageCard("Aucun match ne correspond aux filtres."))
-            else {
-                val pager = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
-                pager.addView(secondaryButton("Précédent") { matchPage--; renderFiltered() }.apply { isEnabled = matchPage > 1 }, LinearLayout.LayoutParams(0, dp(46), 1f))
-                pager.addView(label("Page $matchPage / $pageCount", 12f, MUTED).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(dp(110), dp(46)))
-                pager.addView(secondaryButton("Suivant") { matchPage++; renderFiltered() }.apply { isEnabled = matchPage < pageCount }, LinearLayout.LayoutParams(0, dp(46), 1f))
-                list.addView(pager, fullWidth().also { it.topMargin = dp(3) })
+        }
+        feedRenderList = { renderFiltered() }
+        renderFiltered()
+        // Le re-rendu automatique ne doit jamais effacer un filtre ou une
+        // position de lecture : il n'a lieu qu'en vue par défaut, en haut, et
+        // tant que la liste n'a pas été allongée par le défilement.
+        feedAutoAllowed = {
+            matches.length() > 0 && feedAtTop && !feedPulling &&
+                feedSportFilter == null && feedStatusFilter == 0 && feedLeagueFilter.isEmpty() &&
+                feedChunks == 1
+        }
+        scheduleFeedAutoRefresh()
+    }
+
+    /** Allonge la liste quand le bas approche : le lot suivant est déjà rendu
+     *  au moment où l'utilisateur l'atteint, sans bouton ni attente. */
+    private fun maybeLoadMoreFeed(scroll: View) {
+        if (currentRoute != "home") return
+        if (feedChunks * FEED_PAGE_SIZE >= feedFilteredCount) return
+        val child = (scroll as ViewGroup).getChildAt(0) ?: return
+        val remaining = child.height - scroll.height - scroll.scrollY
+        if (remaining > dp(FEED_PRELOAD_DP)) return
+        feedChunks++
+        feedRenderList?.invoke()
+    }
+
+    /** Commande unique qui remplace les trois menus de filtre empilés. */
+    private fun filterButton(onOpen: () -> Unit): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), 0, dp(12), 0)
+            minimumHeight = dp(52)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onOpen() }
+        }
+        row.addView(iconView(R.drawable.ic_filter, 18, ACCENT_DARK), LinearLayout.LayoutParams(dp(18), dp(18)))
+        row.addView(label("Filtrer les matchs", 14f, ACCENT_DARK, bold = true).apply {
+            setPadding(dp(9), 0, dp(6), 0)
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        val badge = label("", 11f, PANEL, bold = true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+            background = pillBackground(LIME)
+            visibility = View.GONE
+        }
+        row.addView(badge, LinearLayout.LayoutParams(-2, -2))
+        row.addView(
+            iconView(R.drawable.ic_chevron, 16, MUTED).apply { rotation = 90f },
+            LinearLayout.LayoutParams(dp(16), dp(16)).apply { leftMargin = dp(6) }
+        )
+        feedFilterButton = row
+        feedFilterBadge = badge
+        updateFilterButton()
+        return row
+    }
+
+    private fun activeFilterCount(): Int =
+        (if (feedSportFilter != null) 1 else 0) +
+            (if (feedStatusFilter != 0) 1 else 0) +
+            (if (feedLeagueFilter.isNotEmpty()) 1 else 0)
+
+    private fun updateFilterButton() {
+        val active = activeFilterCount()
+        feedFilterBadge?.apply {
+            text = active.toString()
+            visibility = if (active > 0) View.VISIBLE else View.GONE
+        }
+        feedFilterButton?.apply {
+            background = softBox(13).apply { if (active > 0) setStroke(dp(1), LIME) }
+            contentDescription =
+                if (active > 0) "Filtrer les matchs, $active filtre actif" else "Filtrer les matchs"
+        }
+    }
+
+    private fun filterChip(text: String, selected: Boolean, onClick: () -> Unit): TextView =
+        label(text, 13f, if (selected) PANEL else WHITE, bold = selected).apply {
+            setPadding(dp(13), dp(8), dp(13), dp(8))
+            background = if (selected) pillBackground(LIME) else GradientDrawable().apply {
+                setColor(SOFT)
+                cornerRadius = dp(30).toFloat()
+                setStroke(dp(1), LINE)
+            }
+            isClickable = true
+            isFocusable = true
+            contentDescription = if (selected) "$text, sélectionné" else text
+            setOnClickListener { onClick() }
+            layoutParams = ViewGroup.MarginLayoutParams(-2, -2).apply {
+                topMargin = dp(4)
+                rightMargin = dp(7)
+                bottomMargin = dp(4)
             }
         }
-        val filterListener = object : android.widget.AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) { matchPage = 1; renderFiltered() }
-            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
+
+    /** Ligne de ligue : logo de compétition, nom et indicateur de sélection. */
+    private fun leagueRow(
+        name: String,
+        logoUrl: String?,
+        selected: Boolean,
+        iconRes: Int,
+        onClick: () -> Unit
+    ): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(46)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            tag = name
+            isClickable = true
+            isFocusable = true
+            contentDescription = name + if (selected) ", sélectionnée" else ""
+            background = if (selected) GradientDrawable().apply {
+                setColor(SOFT_PURPLE)
+                cornerRadius = dp(12).toFloat()
+                setStroke(dp(1), LINE)
+            } else null
+            setOnClickListener { onClick() }
         }
-        sportFilter.onItemSelectedListener = filterListener
-        leagueFilter.onItemSelectedListener = filterListener
-        statusFilter.onItemSelectedListener = filterListener
-        renderFiltered()
+        val logo = if (logoUrl.isNullOrBlank()) iconView(iconRes, 18, MUTED) else logoView(logoUrl, name, 22)
+        row.addView(logo, LinearLayout.LayoutParams(dp(22), dp(22)))
+        row.addView(label(name, 13f, WHITE, bold = selected).apply {
+            setPadding(dp(10), 0, dp(8), 0)
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        val check = TextView(this).apply {
+            text = if (selected) "✓" else ""
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTextColor(PANEL)
+            contentDescription = if (selected) "Sélectionnée" else "Non sélectionnée"
+            background = if (selected) roundedFill(LIME, 11) else GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.TRANSPARENT)
+                setStroke(dp(1), LINE)
+            }
+        }
+        row.addView(check, LinearLayout.LayoutParams(dp(22), dp(22)))
+        return row
+    }
+
+    private fun openFilterSheet(sports: List<String>, leagues: List<String>) {
+        var draftSport = feedSportFilter
+        var draftStatus = feedStatusFilter
+        val draftLeagues = feedLeagueFilter.toMutableSet()
+        var query = ""
+
+        fun countFor(): Int {
+            var count = 0
+            for (i in 0 until currentMatches.length()) {
+                val match = currentMatches.optJSONObject(i) ?: continue
+                if (draftSport != null && sportOf(match) != draftSport) continue
+                if (draftLeagues.isNotEmpty() && leagueOf(match) !in draftLeagues) continue
+                val status = matchStatus(match)
+                when (draftStatus) {
+                    1 -> if (status != "En direct") continue
+                    2 -> if (status != "À venir") continue
+                    3 -> if (status != "Terminé") continue
+                }
+                count++
+            }
+            return count
+        }
+
+        val dialog = SheetDialog()
+        val sheet = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(10), dp(18), dp(14))
+            background = GradientDrawable().apply {
+                setColor(PANEL)
+                val radius = dp(26).toFloat()
+                cornerRadii = floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f)
+            }
+        }
+        dialog.sheetView = sheet
+        sheet.addView(View(this).apply { background = pillBackground(LINE) }, LinearLayout.LayoutParams(dp(44), dp(4)).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            bottomMargin = dp(12)
+        })
+        val heading = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        heading.addView(label("Filtrer les matchs", 19f, WHITE, bold = true).apply {
+            if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        heading.addView(label("Fermer", 12f, MUTED, bold = true).apply {
+            setPadding(dp(12), dp(8), 0, dp(8))
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Fermer les filtres sans appliquer"
+            setOnClickListener { dialog.dismiss() }
+        }, LinearLayout.LayoutParams(-2, -2))
+        sheet.addView(heading)
+        sheet.addView(label("Sports, statuts et ligues", 12f, MUTED).withMargin(top = 3, bottom = 10))
+
+        val applyButton = actionButton("Afficher les matchs") {
+            feedSportFilter = draftSport
+            feedStatusFilter = draftStatus
+            feedLeagueFilter = draftLeagues.toSet()
+            feedChunks = 1
+            updateFilterButton()
+            feedScroll?.scrollTo(0, 0)
+            feedRenderList?.invoke()
+            dialog.dismiss()
+        }
+        fun updateApply() {
+            val count = countFor()
+            applyButton.text = if (count == 0) "Aucun match" else "Afficher les matchs ($count)"
+            applyButton.alpha = if (count == 0) 0.65f else 1f
+        }
+
+        fun sectionLabel(text: String): TextView = label(text, 11f, MUTED, bold = true).apply {
+            letterSpacing = 0.09f
+            setPadding(0, dp(10), 0, dp(4))
+        }
+
+        // Sports
+        val sportChips = FlowRow(this)
+        fun rebuildSports() {
+            sportChips.removeAllViews()
+            (listOf<String?>(null) + sports).forEach { sport ->
+                val selected = draftSport == sport
+                sportChips.addView(filterChip(sport ?: "Tous les sports", selected) {
+                    draftSport = sport
+                    rebuildSports()
+                    updateApply()
+                })
+            }
+        }
+
+        // Statuts
+        val statusChips = FlowRow(this)
+        fun rebuildStatuses() {
+            statusChips.removeAllViews()
+            FEED_STATUSES.forEachIndexed { index, status ->
+                statusChips.addView(filterChip(status, draftStatus == index) {
+                    draftStatus = index
+                    rebuildStatuses()
+                    updateApply()
+                })
+            }
+        }
+
+        // Ligues : recherche, « toutes » puis une ligne par compétition du flux.
+        val search = EditText(this).apply {
+            hint = "Rechercher une ligue"
+            textSize = 13f
+            setTextColor(WHITE)
+            setHintTextColor(INPUT_HINT)
+            maxLines = 1
+            background = softBox(12)
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+            contentDescription = "Rechercher une ligue"
+            setOnEditorActionListener { _, _, _ ->
+                (getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+                    .hideSoftInputFromWindow(windowToken, 0)
+                true
+            }
+        }
+        val leagueRows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        fun rebuildLeagues() {
+            leagueRows.removeAllViews()
+            val all = draftLeagues.isEmpty()
+            leagueRows.addView(leagueRow("Toutes les ligues", null, all, R.drawable.ic_layers) {
+                draftLeagues.clear()
+                rebuildLeagues()
+                updateApply()
+            }.apply { tag = null }, fullWidth())
+            leagues.forEach { league ->
+                val selected = league in draftLeagues
+                val row = leagueRow(league, feedLeagueLogos[league], selected, R.drawable.ic_trophy) {
+                    if (selected) draftLeagues.remove(league) else draftLeagues.add(league)
+                    rebuildLeagues()
+                    updateApply()
+                }
+                row.visibility = if (query.isBlank() || league.contains(query, ignoreCase = true)) View.VISIBLE else View.GONE
+                leagueRows.addView(row, fullWidth())
+            }
+        }
+        search.addTextChangedListener(object : android.text.TextWatcher {
+            override fun afterTextChanged(s: android.text.Editable?) {
+                query = s?.toString()?.trim().orEmpty()
+                for (i in 0 until leagueRows.childCount) {
+                    val row = leagueRows.getChildAt(i)
+                    val name = row.tag as? String
+                    // « Toutes les ligues » reste visible : c'est le retour au flux complet.
+                    row.visibility = if (name == null || query.isBlank() || name.contains(query, ignoreCase = true)) {
+                        View.VISIBLE
+                    } else {
+                        View.GONE
+                    }
+                }
+            }
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+        })
+
+        // Seule la liste des ligues défile : les sections et la recherche
+        // restent visibles pendant la saisie.
+        sheet.addView(sectionLabel("SPORT"))
+        sheet.addView(sportChips, fullWidth())
+        sheet.addView(sectionLabel("STATUT"))
+        sheet.addView(statusChips, fullWidth())
+        sheet.addView(sectionLabel("LIGUES"))
+        sheet.addView(search, fullWidth().also { it.bottomMargin = dp(6) })
+
+        val leagueScroll = ScrollView(this).apply {
+            clipToPadding = false
+            addView(leagueRows, LinearLayout.LayoutParams(-1, -2))
+        }
+        sheet.addView(leagueScroll, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(2) })
+
+        val footer = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        footer.addView(secondaryButton("Réinitialiser") {
+            draftSport = null
+            draftStatus = 0
+            draftLeagues.clear()
+            rebuildSports()
+            rebuildStatuses()
+            rebuildLeagues()
+            updateApply()
+        }, LinearLayout.LayoutParams(0, dp(50), 1f))
+        footer.addView(applyButton, LinearLayout.LayoutParams(0, dp(50), 1.8f).apply { leftMargin = dp(8) })
+        sheet.addView(footer, fullWidth().also { it.topMargin = dp(12) })
+
+        dialog.setContentView(sheet)
+        rebuildSports()
+        rebuildStatuses()
+        rebuildLeagues()
+        updateApply()
+        dialog.show()
+    }
+
+    /** Bottom sheet animée : glissement depuis le bas à l'ouverture comme à la
+     *  fermeture, coins supérieurs arrondis, fond transparent. */
+    private inner class SheetDialog : Dialog(this, R.style.Theme_ORACXPRED_BottomSheet) {
+        var sheetView: View? = null
+        private var closing = false
+
+        override fun show() {
+            super.show()
+            // Panneau volontairement haut : la liste des ligues profite de
+            // l'espace restant, les petites tailles d'écran la font défiler.
+            val height = (resources.displayMetrics.heightPixels * 0.92f).toInt()
+            window?.apply {
+                setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+                setLayout(ViewGroup.LayoutParams.MATCH_PARENT, height)
+                setGravity(Gravity.BOTTOM)
+                addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                setDimAmount(0.45f)
+                // Le clavier ne doit pas masquer « Afficher les matchs ».
+                setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            }
+            val view = sheetView ?: return
+            view.post {
+                view.translationY = view.height.toFloat()
+                view.animate().translationY(0f).setDuration(230)
+                    .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+            }
+        }
+
+        override fun dismiss() {
+            val view = sheetView
+            if (view == null || closing || !isShowing) {
+                finishDismiss()
+                return
+            }
+            closing = true
+            view.animate().translationY(view.height.toFloat()).setDuration(170)
+                .withEndAction { finishDismiss() }.start()
+            // Filet de sécurité si la vue est détachée avant la fin de l'animation.
+            view.postDelayed({ finishDismiss() }, 260)
+        }
+
+        fun finishDismiss() {
+            closing = false
+            runCatching { super.dismiss() }
+        }
     }
 
     private fun matchCard(match: JSONObject): View {
@@ -4547,7 +5070,15 @@ class MainActivity : Activity() {
         navigateNative(route)
     }
 
+    override fun onResume() {
+        super.onResume()
+        // Le flux reprend son rafraîchissement automatique au retour au premier plan.
+        if (currentRoute == "home") scheduleFeedAutoRefresh()
+    }
+
     override fun onPause() {
+        // Aucun appel réseau pendant que l'écran est en arrière-plan.
+        feedAutoRunnable?.let { feedRefreshHandler.removeCallbacks(it) }
         // Le worker restaure ces cookies chiffrés pour interroger le serveur en
         // arrière-plan, sans conserver le mot de passe.
         runCatching { CookieVault(this).save(cookies, URL(SERVER_ORIGIN)) }
@@ -4555,6 +5086,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        feedAutoRunnable?.let { feedRefreshHandler.removeCallbacks(it) }
         adminWebView?.stopLoading()
         adminWebView?.destroy()
         adminWebView = null
@@ -4670,10 +5202,135 @@ internal data class ApiResult(
     fun errorMessage(fallback: String): String = jsonOrNull()?.optString("error")?.takeIf { it.isNotBlank() && it != "null" } ?: error ?: fallback
 }
 
+/** Rangée de puces qui passe à la ligne quand la largeur manque, sans
+ *  dépendance externe. Les enfants doivent porter des MarginLayoutParams. */
+private class FlowRow(context: Context) : ViewGroup(context) {
+    override fun generateDefaultLayoutParams(): LayoutParams =
+        MarginLayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
+
+    override fun generateLayoutParams(attrs: android.util.AttributeSet?): LayoutParams =
+        MarginLayoutParams(context, attrs)
+
+    override fun checkLayoutParams(p: LayoutParams?): Boolean = p is MarginLayoutParams
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val width = MeasureSpec.getSize(widthMeasureSpec)
+        val available = (width - paddingLeft - paddingRight).coerceAtLeast(0)
+        var lineWidth = 0
+        var lineHeight = 0
+        var total = 0
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            if (child.visibility == GONE) continue
+            measureChild(child, MeasureSpec.makeMeasureSpec(available, MeasureSpec.AT_MOST), heightMeasureSpec)
+            val lp = child.layoutParams as MarginLayoutParams
+            val w = child.measuredWidth + lp.leftMargin + lp.rightMargin
+            val h = child.measuredHeight + lp.topMargin + lp.bottomMargin
+            if (lineWidth > 0 && lineWidth + w > available) {
+                total += lineHeight
+                lineWidth = 0
+                lineHeight = 0
+            }
+            lineWidth += w
+            lineHeight = maxOf(lineHeight, h)
+        }
+        total += lineHeight
+        setMeasuredDimension(width, total + paddingTop + paddingBottom)
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        val available = (width - paddingLeft - paddingRight).coerceAtLeast(0)
+        var x = paddingLeft
+        var y = paddingTop
+        var lineHeight = 0
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            if (child.visibility == GONE) continue
+            val lp = child.layoutParams as MarginLayoutParams
+            val w = child.measuredWidth + lp.leftMargin + lp.rightMargin
+            val h = child.measuredHeight + lp.topMargin + lp.bottomMargin
+            if (x > paddingLeft && x - paddingLeft + w > available) {
+                x = paddingLeft
+                y += lineHeight
+                lineHeight = 0
+            }
+            child.layout(x + lp.leftMargin, y + lp.topMargin, x + lp.leftMargin + child.measuredWidth, y + lp.topMargin + child.measuredHeight)
+            x += w
+            lineHeight = maxOf(lineHeight, h)
+        }
+    }
+}
+
 /**
  * Jeton d'annulation partagé entre l'écran et la requête HTTP en cours :
  * annuler déconnecte la connexion bloquée, ce qui libère le thread aussitôt.
  */
+/** ScrollView qui actualise quand on tire son contenu vers le bas.
+ *  Écrit à la main plutôt que via SwipeRefreshLayout pour ne pas ajouter
+ *  de dépendance à l'APK. */
+private class PullRefreshScrollView(context: Context) : ScrollView(context) {
+    var onPull: ((Float) -> Unit)? = null
+    var onRefresh: (() -> Unit)? = null
+    /** Le geste n'a de sens que sur l'écran qui sait quoi recharger. */
+    var pullEnabled = false
+    private val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private var startY = 0f
+    private var armed = false
+    private var pulling = false
+    private var distance = 0f
+    private val maxPull: Float get() = resources.displayMetrics.density * 96f
+
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean =
+        track(ev) || super.onInterceptTouchEvent(ev)
+
+    override fun onTouchEvent(ev: MotionEvent): Boolean =
+        track(ev) || super.onTouchEvent(ev)
+
+    /** Suit le geste dans les deux chemins de distribution : quand aucun enfant
+     *  n'a pris le DOWN, ScrollView ne rappelle plus onInterceptTouchEvent et
+     *  les MOVE arrivent directement ici. */
+    private fun track(ev: MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                startY = ev.y
+                armed = pullEnabled && !canScrollVertically(-1)
+                pulling = false
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (!pulling) {
+                    if (!armed || ev.y - startY <= slop) return false
+                    pulling = true
+                    startY = ev.y
+                    distance = 0f
+                    // Un tirage interrompt l'inertie d'un défilement qui se termine.
+                    fling(0)
+                }
+                // Le contenu suit le doigt 1:1 pour que le geste réponde au
+                // premier centimètre, pas au tiers de l'écran.
+                distance = (ev.y - startY).coerceIn(0f, maxPull)
+                getChildAt(0)?.translationY = distance
+                onPull?.invoke((distance / maxPull).coerceIn(0f, 1f))
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (!pulling) {
+                    armed = false
+                    return false
+                }
+                pulling = false
+                armed = false
+                val trigger = distance >= maxPull * PULL_TRIGGER_FRACTION
+                getChildAt(0)?.animate()?.translationY(0f)?.setDuration(170)?.start()
+                distance = 0f
+                onPull?.invoke(0f)
+                if (trigger) onRefresh?.invoke()
+                return true
+            }
+        }
+        return false
+    }
+}
+
 internal class CancelToken {
     @Volatile var cancelled = false
         private set
