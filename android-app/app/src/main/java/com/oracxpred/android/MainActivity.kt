@@ -2956,9 +2956,14 @@ class MainActivity : Activity() {
         content.addView(card, fullWidth().also { it.bottomMargin = dp(8) })
     }
 
+    private fun adminToast(answer: ApiResult, success: String) {
+        val message = if (answer.ok) success else answer.errorMessage("Action impossible (HTTP ${answer.status}).")
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    }
+
     private fun updateAdminCredits(userId: Int, delta: Int) {
         request("Mise à jour des crédits…", { api.post("/api/admin/users/$userId/credits", JSONObject().put("delta", delta)) }) { answer ->
-            Toast.makeText(this, answer.jsonOrNull()?.optString("error")?.takeIf(String::isNotBlank) ?: "Crédits mis à jour.", Toast.LENGTH_SHORT).show()
+            adminToast(answer, "Crédits mis à jour.")
             if (answer.ok) showAdminUsersNative()
         }
     }
@@ -2985,21 +2990,21 @@ class MainActivity : Activity() {
 
     private fun toggleAdminActive(userId: Int) {
         request("Mise à jour du compte…", { api.post("/api/admin/users/$userId/toggle-active", JSONObject()) }) { answer ->
-            Toast.makeText(this, answer.jsonOrNull()?.optString("error")?.takeIf(String::isNotBlank) ?: "Statut du compte mis à jour.", Toast.LENGTH_SHORT).show()
+            adminToast(answer, "Statut du compte mis à jour.")
             if (answer.ok) showAdminUsersNative()
         }
     }
 
     private fun toggleAdminRole(userId: Int) {
         request("Mise à jour du rôle…", { api.post("/api/admin/users/$userId/toggle-admin", JSONObject()) }) { answer ->
-            Toast.makeText(this, answer.jsonOrNull()?.optString("error")?.takeIf(String::isNotBlank) ?: "Rôle du compte mis à jour.", Toast.LENGTH_SHORT).show()
+            adminToast(answer, "Rôle du compte mis à jour.")
             if (answer.ok) showAdminUsersNative()
         }
     }
 
     private fun resetAdminTrial(userId: Int) {
         request("Réinitialisation de l’essai…", { api.post("/api/admin/users/$userId/reset-trial", JSONObject()) }) { answer ->
-            Toast.makeText(this, answer.jsonOrNull()?.optString("error")?.takeIf(String::isNotBlank) ?: "Essai réinitialisé.", Toast.LENGTH_SHORT).show()
+            adminToast(answer, "Essai réinitialisé.")
             if (answer.ok) showAdminUsersNative()
         }
     }
@@ -3011,7 +3016,7 @@ class MainActivity : Activity() {
             .setNegativeButton("Annuler", null)
             .setPositiveButton("Supprimer") { _, _ ->
                 request("Suppression du compte…", { api.delete("/api/admin/users/$userId") }) { answer ->
-                    Toast.makeText(this, answer.jsonOrNull()?.optString("error")?.takeIf(String::isNotBlank) ?: "Compte supprimé.", Toast.LENGTH_SHORT).show()
+                    adminToast(answer, "Compte supprimé définitivement.")
                     if (answer.ok) showAdminUsersNative()
                 }
             }.show()

@@ -73,6 +73,7 @@ from oracxpred_utils import (
     get_user_from_session_token, ensure_user_unique_id, check_and_expire_subscriptions,
     cleanup_expired_sessions
 )
+from user_purge import UserPurgeError, purge_user
 from app_version import ANDROID_APP_VERSION
 import uuid
 import html
@@ -2297,14 +2298,17 @@ def admin_delete_user(user_id):
     user = User.query.get_or_404(user_id)
     admin_user = User.query.get(session.get('user_id'))
     if user.is_admin:
-        return redirect(url_for('admin_dashboard'))
+        return redirect(url_for('admin.admin_users', error='admin'))
 
     username = user.username
-    db.session.delete(user)
-    db.session.commit()
-    log_action('admin_action', f"Utilisateur supprimé: {username}", 
-               admin_id=admin_user.id if admin_user else None, user_id=user_id, severity='warning')
-    return redirect(url_for('admin_dashboard'))
+    try:
+        purge_user(user, fallback_admin_id=admin_user.id if admin_user else None)
+    except UserPurgeError as exc:
+        print(f"❌ Suppression de {username} impossible : {exc}")
+        return redirect(url_for('admin.admin_users', error='purge'))
+    log_action('admin_action', f"Compte supprimé définitivement: {username}",
+               admin_id=admin_user.id if admin_user else None, severity='warning')
+    return redirect(url_for('admin.admin_users', deleted='1'))
 
 
 @app.route('/admin/user/<int:user_id>/toggle_admin', methods=['POST'])

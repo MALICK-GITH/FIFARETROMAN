@@ -14,6 +14,7 @@ from models import (
 )
 from oracxpred_utils import read_profile_photo, delete_profile_photo
 from prediction_manager import log_action
+from user_purge import UserPurgeError, purge_user
 from app_version import ANDROID_APP_VERSION, ANDROID_APP_VERSION_CODE
 
 api_bp = Blueprint('mobile_api', __name__)
@@ -294,14 +295,19 @@ def admin_reset_trial_api(user_id):
 @api_bp.route('/api/admin/users/<int:user_id>', methods=['DELETE'])
 @_api_admin_required
 def admin_delete_user_api(user_id):
-    user, admin = User.query.get_or_404(user_id), _current_user()
+    user, admin = db.session.get(User, user_id), _current_user()
+    if not user:
+        return jsonify(success=False, error='Compte introuvable.'), 404
     if user.is_admin or user.id == admin.id:
         return jsonify(success=False, error='Ce compte ne peut pas être supprimé.'), 403
     username = user.username
-    db.session.delete(user)
-    db.session.commit()
-    log_action('admin_action', f'Compte supprimé: {username}', user_id=user_id, admin_id=admin.id, severity='warning')
-    return jsonify(success=True)
+    try:
+        purge_user(user, fallback_admin_id=admin.id)
+    except UserPurgeError as exc:
+        return jsonify(success=False, error=str(exc)), 409
+    log_action('admin_action', f'Compte supprimé définitivement: {username}',
+               admin_id=admin.id, severity='warning')
+    return jsonify(success=True, username=username)
 
 
 @api_bp.route('/api/admin/activity')

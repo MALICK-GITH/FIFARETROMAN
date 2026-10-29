@@ -22,6 +22,7 @@ from oracxpred_utils import (
     ensure_user_unique_id, check_and_expire_subscriptions, delete_persistent_session
 )
 from prediction_manager import log_action
+from user_purge import UserPurgeError, purge_user
 
 admin_bp = Blueprint('admin', __name__, url_prefix='/admin')
 
@@ -104,14 +105,14 @@ def require_admin(f):
     @wraps(f)
     def decorated_function(*args, **kwargs):
         user_id = session.get('user_id')
+        user = None
         if user_id:
             try:
                 user = User.query.get(user_id)
-                if user and user.is_admin and user.is_active:
-                    return f(*args, **kwargs)
             except Exception as e:
                 print(f"❌ Erreur lors de la vérification admin: {e}")
-        
+        if user and user.is_admin and user.is_active:
+            return f(*args, **kwargs)
         return redirect(url_for('user.user_login'))
     return decorated_function
 
@@ -211,8 +212,8 @@ def admin_dashboard():
 ADMIN_USERS_TEMPLATE = """<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Comptes · Admin</title>
 <style>*{box-sizing:border-box}body{font:15px system-ui;background:#0b1220;color:#e5e7eb;margin:0;padding:24px}main{max-width:1200px;margin:auto;min-width:0}h1{line-height:1.15}a{color:#a3e635}.table-wrap{width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}table{width:100%;border-collapse:collapse;background:#111b2e;border-radius:12px;overflow:hidden}th,td{text-align:left;padding:12px;border-bottom:1px solid #263449;vertical-align:top}th{color:#a3e635}form{display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap;margin:3px}button,select,input{max-width:100%;padding:9px;border-radius:7px;border:1px solid #40516b;background:#1d2b40;color:#fff;cursor:pointer;min-height:40px}.danger{color:#fecaca}small{color:#aab6c8}.actions{min-width:260px}@media(max-width:760px){body{padding:14px 10px}h1{font-size:24px}.table-wrap{overflow:visible}table,tbody{display:block;width:100%;min-width:0}thead{display:none}tbody tr{display:grid;grid-template-columns:1fr 1fr;gap:0 12px;margin:0 0 12px;padding:12px;border:1px solid #263449;border-radius:14px;background:#111b2e}td{display:block;min-width:0;padding:9px 2px;border-bottom:1px solid #263449;overflow-wrap:anywhere}td:first-child,.actions{grid-column:1/-1}.actions{min-width:0;border:0;padding-top:12px}form{display:flex;width:100%;align-items:stretch}form input[type=number]{flex:1;min-width:100px}form button{flex:1;white-space:normal}td:nth-child(2),td:nth-child(3),td:nth-child(4),td:nth-child(5){font-size:13px} }</style></head><body><main>
 <p><a href="/admin/dashboard">← Administration</a> · <a href="/admin/activity">Journal des actions admin ↗</a></p><h1>Gestion des comptes</h1><p>Chaque nouveau compte reçoit une prédiction d’essai. Forfaits : 10 PREDICTIONS à 750 FCFA · 20 PREDICTIONS à 1500 FCFA. Les offres personnalisées se discutent sur WhatsApp.</p>
-<div class="table-wrap"><table><thead><tr><th>Compte</th><th>Rôle</th><th>État</th><th>Essai gratuit</th><th>Crédits disponibles</th><th>Actions admin</th></tr></thead><tbody>
-{% for user in users %}<tr><td><b>{{ user.username }}</b><br><small>{{ user.email or '—' }} · créé le {{ user.created_at.strftime('%d/%m/%Y') if user.created_at else '—' }}</small></td>
+{% if request.args.get('deleted') == '1' %}<p style="background:#14432a;border:1px solid #2f7d4f;padding:10px 14px;border-radius:8px">✅ Compte supprimé définitivement.</p>{% elif request.args.get('error') == 'admin' %}<p style="background:#3f2a14;border:1px solid #a16207;padding:10px 14px;border-radius:8px">⚠️ Un compte administrateur ne peut pas être supprimé.</p>{% elif request.args.get('error') == 'purge' %}<p style="background:#421b1b;border:1px solid #b91c1c;padding:10px 14px;border-radius:8px">⚠️ Suppression impossible : des données liées bloquent encore ce compte.</p>{% elif request.args.get('error') == 'missing' %}<p style="background:#3f2a14;border:1px solid #a16207;padding:10px 14px;border-radius:8px">⚠️ Ce compte n'existe plus.</p>{% endif %}
+<div class="table-wrap"><table><thead><tr><th>Compte</th><th>Rôle</th><th>État</th><th>Essai gratuit</th><th>Crédits disponibles</th><th>Actions admin</th></tr></thead><tbody>{% for user in users %}<tr><td><b>{{ user.username }}</b><br><small>{{ user.email or '—' }} · créé le {{ user.created_at.strftime('%d/%m/%Y') if user.created_at else '—' }}</small></td>
 <td>{{ 'Administrateur' if user.is_admin else 'Utilisateur' }}</td><td>{{ 'Actif' if user.is_active else 'Désactivé' }}</td>
 <td>{% if user.id in used_trial_ids %}Utilisée{% else %}Disponible{% endif %}</td>
 <td>{{ credit_balances.get(user.id, 0) }}</td><td class="actions">
@@ -221,7 +222,8 @@ ADMIN_USERS_TEMPLATE = """<!doctype html><html lang="fr"><head><meta charset="ut
 <form method="post" action="/admin/user/{{ user.id }}/add-prediction-credits"><input type="hidden" name="return_to" value="/admin/users"><input type="number" name="custom_credits" min="1" max="1000" placeholder="Crédits personnalisés" required><button class="admin-action--custom">Ajouter après accord</button></form>
 <form method="post" action="/admin/user/{{ user.id }}/remove-prediction-credits"><input type="hidden" name="return_to" value="/admin/users"><input type="number" name="credits" min="1" max="1000" placeholder="Crédits à retirer" required><button class="danger" onclick="return confirm('Retirer ces crédits ?')">Retirer</button></form>
 <form method="post" action="/admin/user/{{ user.id }}/reset-free-prediction"><button class="admin-action--trial">Réinitialiser l’essai</button></form>
-<form method="post" action="/admin/user/{{ user.id }}/toggle_admin"><button class="admin-action--role">Promouvoir admin</button></form>{% endif %}</td></tr>{% endfor %}
+<form method="post" action="/admin/user/{{ user.id }}/toggle_admin"><button class="admin-action--role">Promouvoir admin</button></form>
+<form method="post" action="/admin/user/{{ user.id }}/delete" onsubmit="return confirm('Supprimer définitivement {{ user.username }} et toutes ses données ?')"><input type="hidden" name="return_to" value="/admin/users"><button class="danger" style="background:#7f1d1d;border-color:#b91c1c">Supprimer</button></form>{% endif %}</td></tr>{% endfor %}
 </tbody></table></div></main></body></html>"""
 
 
@@ -235,6 +237,36 @@ def admin_users():
     credit_balances = {balance.user_id: balance.credits for balance in PredictionCreditBalance.query.all()}
     return render_template_string(template, users=users, used_trial_ids=used_trial_ids,
                                   credit_balances=credit_balances)
+
+
+def _admin_return_path(value):
+    """N'accepter qu'un retour interne aux pages d'administration."""
+    value = str(value or "")
+    if value.startswith('/admin/') and not value.startswith('/admin//') and '\\' not in value:
+        return value
+    return '/admin/users'
+
+
+@admin_bp.route('/user/<int:user_id>/delete', methods=['POST'])
+@require_admin
+def admin_delete_user(user_id):
+    """Suppression définitive d'un compte et de toutes ses données liées."""
+    admin_id = session.get('user_id')
+    return_to = _admin_return_path(request.form.get('return_to'))
+    user = db.session.get(User, user_id)
+    if not user:
+        return redirect(f"{return_to}?error=missing")
+    if user.is_admin or user.id == admin_id:
+        return redirect(f"{return_to}?error=admin")
+    username = user.username
+    try:
+        purge_user(user, fallback_admin_id=admin_id)
+    except UserPurgeError as exc:
+        print(f"❌ Suppression de {username} impossible : {exc}")
+        return redirect(f"{return_to}?error=purge")
+    log_action('admin_action', f"Compte supprimé définitivement: {username}",
+               admin_id=admin_id, severity='warning')
+    return redirect(f"{return_to}?deleted=1")
 
 
 @admin_bp.route('/user/<int:user_id>/add-prediction-credits', methods=['POST'])
@@ -883,8 +915,8 @@ def admin_matchs_collectes():
                 <a href="/admin/matchs-collectes">🎮 Matchs Collectés</a>
                 <a href="/admin/users">👥 Utilisateurs</a>
                 <a href="/admin/predictions">🔮 Prédictions</a>
-                <a href="/admin/logs">📊 Logs</a>
-                <a href="/admin/settings">⚙️ Paramètres</a>
+                <a href="/admin/activity">📜 Journal</a>
+                <a href="/admin/push">📡 Push</a>
                 <a href="/logout" style="margin-left: auto; background: #dc3545; color: white;">🚪 Déconnexion</a>
             </div>
             
@@ -1216,7 +1248,6 @@ def admin_matchs_stats():
 
 # Templates d'administration chargés depuis fifa1.py
 ADMIN_DASHBOARD_TEMPLATE = None
-ADMIN_USERS_TEMPLATE = None
 ADMIN_PLANS_TEMPLATE = None
 ADMIN_PREDICTIONS_TEMPLATE = None
 ADMIN_NOTIFICATIONS_TEMPLATE = None
