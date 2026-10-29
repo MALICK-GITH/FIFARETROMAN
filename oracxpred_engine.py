@@ -963,8 +963,12 @@ class OracxpredSystem:
         t0 = time.time()
         
         # 1. Fetch raw data en parallèle
+        # L'appelant transmet des noms d'équipes, pas des slugs : Patterno exige
+        # la forme normalisée de son catalogue pour reconnaître l'affiche.
+        from patterno_api import team_slug
+
         def fetch_patterno():
-            return self.clients.query_patterno(home_slug, away_slug)
+            return self.clients.query_patterno(team_slug(home_slug), team_slug(away_slug))
         
         def fetch_score_league():
             return self.clients.query_score_league(league, home, away, [1.5, 2.5, 3.5, 7.5, 8.5])
@@ -1005,6 +1009,23 @@ class OracxpredSystem:
                     raw_data[name] = None
 
         # 2. Normalize predictions
+        # Ignore les réponses génériques : un fournisseur qui n'a pas reconnu
+        # l'affiche renvoie une distribution de repli sans rapport avec le match.
+        from match_prediction_consensus import fixture_recognition
+        for key, provider in (("patterno", "Patterno"), ("score_league", "Score League IA"),
+                              ("ai_fifa_guru", "FIFA Guru"), ("parity_ai", "ParityAI"),
+                              ("fury_x1", "FURY X1")):
+            if not raw_data.get(key):
+                continue
+            recognized, reason = fixture_recognition(provider, raw_data[key])
+            if not recognized:
+                logger.warning("Provider ignored (%s): %s", provider, reason)
+                raw_data[key] = None
+        # `score_league_enhanced` interroge exactement la même API que
+        # `score_league` : la compter comme une seconde source fabriquerait un
+        # quorum à partir d'un seul modèle.
+        raw_data["score_league_enhanced"] = None
+
         all_norm: List[NormalizedPrediction] = []
         if raw_data.get("patterno"):
             all_norm.extend(self.normalizer.parse_patterno(raw_data["patterno"]))

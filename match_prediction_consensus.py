@@ -178,6 +178,70 @@ def _normalize_complete_distributions(markets):
                     entry["probability"] /= total
 
 
+def _positive_int(value):
+    try:
+        return max(0, int(float(value)))
+    except (TypeError, ValueError):
+        return 0
+
+
+def fixture_recognition(provider, data):
+    """Tell whether a provider resolved the fixture it answered about.
+
+    Every public endpoint answers even when it does not know the teams: it then
+    returns a league-agnostic fallback distribution, identical from one match to
+    the next. Such an answer is not a prediction about the requested match, so it
+    must never take part in the coupon quorum.
+    """
+    data = data if isinstance(data, dict) else {}
+    if provider == "Patterno":
+        prediction = data.get("prediction") or {}
+        if _positive_int(prediction.get("sample")) > 0:
+            return True, ""
+        return False, "Patterno : aucun historique pour ces équipes, prédiction générique ignorée"
+    if provider == "Score League IA":
+        known = data.get("knownTeams") or {}
+        if known.get("home") and known.get("away"):
+            return True, ""
+        return False, "Score League : équipe(s) non reconnue(s), prédiction générique ignorée"
+    if provider == "FIFA Guru":
+        predictions = data.get("predictions")
+        prediction = predictions[0] if isinstance(predictions, list) and predictions else {}
+        teams = (prediction.get("teams") if isinstance(prediction, dict) else None) or data.get("teams") or {}
+        home = teams.get("home") or {}
+        away = teams.get("away") or {}
+        if (home.get("matched") and away.get("matched")
+                and _positive_int(home.get("samples")) > 0 and _positive_int(away.get("samples")) > 0):
+            return True, ""
+        return False, "FIFA Guru : équipe(s) non reconnue(s), prédiction générique ignorée"
+    if provider == "ParityAI":
+        prediction = data.get("prediction") or {}
+        matched = prediction.get("matched") or data.get("matched") or {}
+        if matched.get("home") and matched.get("away"):
+            return True, ""
+        return False, "ParityAI : équipe(s) non reconnue(s), prédiction générique ignorée"
+    if provider == "FURY X1":
+        recognition = data.get("recognition") or {}
+        home = recognition.get("homeTeam") or {}
+        away = recognition.get("awayTeam") or {}
+        if home.get("resolved") and away.get("resolved"):
+            return True, ""
+        return False, "FURY X1 : équipe(s) non reconnue(s), prédiction générique ignorée"
+    return True, ""
+
+
+def _drop_provider(markets, provider):
+    """Remove every market entry contributed by a provider."""
+    for key in list(markets):
+        outcomes = markets[key]
+        for selection in list(outcomes):
+            outcomes[selection].pop(provider, None)
+            if not outcomes[selection]:
+                del outcomes[selection]
+        if not outcomes:
+            del markets[key]
+
+
 def _consume_patterno(data, markets):
     prediction = data.get("prediction") or {}
     if not prediction:
@@ -610,10 +674,15 @@ def analyze_match(match, include_patterno_context=False):
             else:
                 try:
                     details = consumers[name](data, markets)
-                    view.update(details)
-                    expected = details.get("expected") or {}
-                    if expected.get("home") is not None and expected.get("away") is not None:
-                        expected_goals.append((float(expected["home"]), float(expected["away"])))
+                    recognized, reason = fixture_recognition(name, data)
+                    if not recognized:
+                        _drop_provider(markets, name)
+                        view.update(ok=False, recognized=False, reason=reason)
+                    else:
+                        view.update(details, recognized=True)
+                        expected = details.get("expected") or {}
+                        if expected.get("home") is not None and expected.get("away") is not None:
+                            expected_goals.append((float(expected["home"]), float(expected["away"])))
                 except Exception as exc:
                     view.update(ok=False, reason=str(exc)[:180])
         provider_views.append(view)
@@ -704,6 +773,7 @@ def analyze_match(match, include_patterno_context=False):
     result = {"providers": provider_views, "recommendations": recommendations,
               "market_probabilities": market_probabilities,
               "expected_goals": expected_goals, "providers_ok": sum(p["ok"] for p in provider_views),
+              "providers_recognized": sum(1 for p in provider_views if p.get("recognized")),
               "providers_total": len(provider_views), "minimum_odds": MIN_FAIR_ODDS,
               "has_consensus": any(item["provider_count"] >= 2 for item in recommendations),
               "patterno_context": patterno_context if include_patterno_context else None,
