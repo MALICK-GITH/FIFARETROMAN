@@ -167,6 +167,24 @@ def _lost_selection_summary(picks, limit=2):
     return f"{prefix}{shown}. "
 
 
+def _settlement_windows(league):
+    """Fenêtres de clôture d'un match sans marqueur final, selon son format.
+
+    Les durées observées séparent trois familles : les tirs au but (~1,5 min),
+    le petit format 3x3 à 5x5 (~10 min) et le 11 contre 11 (~16 min, jusqu'à
+    53 min). Un seuil unique fermait donc les pénalties avec 40 minutes de
+    retard. La fenêtre d'absence reste le vrai garde-fou — un match vivant
+    continue d'être vu à chaque synchronisation — et le délai depuis le coup
+    d'envoi évite de clore sur un score de mi-temps.
+    """
+    name = str(league or "").lower()
+    if "penalty" in name:
+        return 5 * 60, 10 * 60
+    if any(marker in name for marker in ("3x3", "4x4", "5x5")):
+        return 10 * 60, 20 * 60
+    return 15 * 60, 30 * 60
+
+
 def _settle_saved_rows(pending_pushes=None):
     now = _utcnow()
     # Les résultats décidés sont immuables : une omission temporaire du flux
@@ -181,14 +199,16 @@ def _settle_saved_rows(pending_pushes=None):
     for pick in rows:
         result = results.get(pick.match_id)
         if not result:
-            if pick.status != "unknown" and pick.kickoff and (now - pick.kickoff).total_seconds() >= 30 * 60:
+            _, deadline = _settlement_windows(pick.league)
+            if pick.status != "unknown" and pick.kickoff and (now - pick.kickoff).total_seconds() >= deadline:
                 pick.status, pick.settled_at = "unknown", now
             continue
         if not result.finished:
+            absence, deadline = _settlement_windows(result.league or pick.league)
             age = (now - result.last_seen_at).total_seconds() if result.last_seen_at else float("inf")
             since_kickoff = (now - result.kickoff).total_seconds() if result.kickoff else 0
             has_stored_score = result.home_score is not None and result.away_score is not None
-            if has_stored_score and age >= 15 * 60 and since_kickoff >= 45 * 60:
+            if has_stored_score and age >= absence and since_kickoff >= deadline:
                 # Le match a quitté le flux sans marqueur final : son dernier
                 # score complet est retenu pour clore la sélection.
                 status = settle_pick(pick.market_key, pick.side, pick.line,
@@ -200,7 +220,7 @@ def _settle_saved_rows(pending_pushes=None):
                     pick.away_score = result.away_score
                     pick.settled_at = now
                     settled += 1
-            elif pick.status != "unknown" and age >= 8 * 60 and since_kickoff >= 30 * 60:
+            elif pick.status != "unknown" and age >= 8 * 60 and since_kickoff >= deadline:
                 # Dernier score incomplet : le marquer à vérifier, jamais comme final.
                 pick.status, pick.settled_at = "unknown", now
             continue
