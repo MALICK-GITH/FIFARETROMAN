@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ox_accent">#5B64D8</color>
+    <color name="ox_background">#F4F5FA</color>
+    <color name="ox_panel">#FFFFFF</color>
+    <color name="ox_status_bar">#FFFFFF</color>
+</resources>

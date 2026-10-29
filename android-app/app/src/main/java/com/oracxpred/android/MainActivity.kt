@@ -75,24 +75,113 @@ private const val REQUEST_WEB_FILE_PICKER = 4820
 private const val REQUEST_NOTIFICATIONS = 4821
 private const val REQUEST_SAVE_GALLERY = 4822
 private const val UPDATE_SNOOZE_MS = 3L * 24 * 60 * 60 * 1000
-// Palette alignée sur le site ORACXPRED (thème clair, accents violets).
-private val NAVY = Color.rgb(244, 245, 250)      // fond général #F4F5FA
-private val PANEL = Color.rgb(255, 255, 255)     // cartes blanches
-private val LIME = Color.rgb(91, 100, 216)       // accent principal #5B64D8
-private val MUTED = Color.rgb(92, 102, 122)      // texte secondaire contrasté #5C667A
-private val WHITE = Color.rgb(39, 49, 73)        // texte principal #273149
-private val LINE = Color.rgb(229, 232, 241)      // bordures #E5E8F1
-private val SOFT = Color.rgb(250, 251, 254)      // champs #FAFBFE
-private val SOFT_PURPLE = Color.rgb(240, 241, 255)
-private val ACCENT_DARK = Color.rgb(89, 101, 199)
-private val GRADIENT_START = Color.rgb(102, 126, 234)
-private val GRADIENT_END = Color.rgb(118, 75, 162)
-private val INPUT_HINT = Color.rgb(110, 120, 140)
-private val SUCCESS = Color.rgb(21, 128, 92)
-private val WARN = Color.rgb(138, 90, 18)
-private val DANGER = Color.rgb(184, 62, 73)
-private val LIVE_BG = Color.rgb(255, 241, 237)
-private val LIVE_TEXT = Color.rgb(168, 67, 47)
+// Deux palettes ORACXPRED : la variante claire alignée sur le site, la variante
+// sombre pour l'usage nocturne et les écrans OLED. Les noms historiques sont
+// conservés (WHITE porte le texte principal, NAVY le fond) pour que les usages
+// existants suivent le thème sans être réécrits.
+private data class Palette(
+    val background: Int,
+    val panel: Int,
+    val accent: Int,
+    val muted: Int,
+    val text: Int,
+    val border: Int,
+    val field: Int,
+    val softAccent: Int,
+    val accentDark: Int,
+    val gradientStart: Int,
+    val gradientEnd: Int,
+    val hint: Int,
+    val success: Int,
+    val warn: Int,
+    val danger: Int,
+    val liveBg: Int,
+    val liveText: Int,
+    val neutralPillBg: Int,
+    val neutralPillText: Int,
+    val accentPillText: Int,
+    val dangerSurface: Int,
+    val dangerBorder: Int,
+    val ownBubble: Int,
+    val ownBubbleBorder: Int,
+    val disabled: Int,
+)
+
+private val LIGHT_PALETTE = Palette(
+    background = Color.rgb(244, 245, 250),     // #F4F5FA
+    panel = Color.rgb(255, 255, 255),
+    accent = Color.rgb(91, 100, 216),          // #5B64D8
+    muted = Color.rgb(92, 102, 122),           // #5C667A
+    text = Color.rgb(39, 49, 73),              // #273149
+    border = Color.rgb(229, 232, 241),         // #E5E8F1
+    field = Color.rgb(250, 251, 254),          // #FAFBFE
+    softAccent = Color.rgb(240, 241, 255),
+    accentDark = Color.rgb(89, 101, 199),
+    gradientStart = Color.rgb(102, 126, 234),
+    gradientEnd = Color.rgb(118, 75, 162),
+    hint = Color.rgb(110, 120, 140),
+    success = Color.rgb(21, 128, 92),
+    warn = Color.rgb(138, 90, 18),
+    danger = Color.rgb(184, 62, 73),
+    liveBg = Color.rgb(255, 241, 237),
+    liveText = Color.rgb(168, 67, 47),
+    neutralPillBg = Color.rgb(238, 240, 245),
+    neutralPillText = Color.rgb(98, 108, 128),
+    accentPillText = Color.rgb(98, 84, 181),
+    dangerSurface = Color.rgb(255, 242, 243),
+    dangerBorder = Color.rgb(246, 205, 210),
+    ownBubble = Color.rgb(238, 240, 255),
+    ownBubbleBorder = Color.rgb(220, 223, 247),
+    disabled = Color.rgb(226, 229, 239),
+)
+
+private val DARK_PALETTE = Palette(
+    background = Color.rgb(11, 15, 26),       // #0B0F1A
+    panel = Color.rgb(23, 28, 44),             // #171C2C
+    accent = Color.rgb(123, 133, 240),         // #7B85F0
+    muted = Color.rgb(154, 165, 190),          // #9AA5BE
+    text = Color.rgb(232, 236, 246),           // #E8ECF6
+    border = Color.rgb(38, 45, 66),            // #262D42
+    field = Color.rgb(29, 35, 52),             // #1D2334
+    softAccent = Color.rgb(35, 32, 60),
+    accentDark = Color.rgb(150, 158, 245),
+    gradientStart = Color.rgb(108, 124, 236),
+    gradientEnd = Color.rgb(138, 104, 196),
+    hint = Color.rgb(122, 135, 163),
+    success = Color.rgb(61, 214, 140),
+    warn = Color.rgb(226, 180, 92),
+    danger = Color.rgb(255, 124, 136),
+    liveBg = Color.rgb(52, 28, 30),
+    liveText = Color.rgb(255, 143, 122),
+    neutralPillBg = Color.rgb(38, 45, 66),
+    neutralPillText = Color.rgb(170, 180, 200),
+    accentPillText = Color.rgb(176, 168, 248),
+    dangerSurface = Color.rgb(48, 26, 30),
+    dangerBorder = Color.rgb(86, 44, 50),
+    ownBubble = Color.rgb(37, 36, 68),
+    ownBubbleBorder = Color.rgb(60, 58, 104),
+    disabled = Color.rgb(45, 52, 70),
+)
+
+@Volatile private var palette = LIGHT_PALETTE
+
+private val NAVY: Int get() = palette.background
+private val PANEL: Int get() = palette.panel
+private val LIME: Int get() = palette.accent
+private val MUTED: Int get() = palette.muted
+private val WHITE: Int get() = palette.text
+private val LINE: Int get() = palette.border
+private val SOFT: Int get() = palette.field
+private val SOFT_PURPLE: Int get() = palette.softAccent
+private val ACCENT_DARK: Int get() = palette.accentDark
+private val GRADIENT_START: Int get() = palette.gradientStart
+private val GRADIENT_END: Int get() = palette.gradientEnd
+private val INPUT_HINT: Int get() = palette.hint
+private val SUCCESS: Int get() = palette.success
+private val WARN: Int get() = palette.warn
+private val DANGER: Int get() = palette.danger
+private val LIVE_BG: Int get() = palette.liveBg
+private val LIVE_TEXT: Int get() = palette.liveText
 
 class MainActivity : Activity() {
     private val executor = Executors.newSingleThreadExecutor()
@@ -135,6 +224,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        palette = if (isNightMode()) DARK_PALETTE else LIGHT_PALETTE
         CookieHandler.setDefault(cookies)
         api = ApiClient(cookies)
         CookieVault(this).restore(cookies, URL(SERVER_ORIGIN))
@@ -501,8 +591,8 @@ class MainActivity : Activity() {
     private fun statusPill(status: String): TextView {
         val (background, foreground) = when (status) {
             "En direct" -> LIVE_BG to LIVE_TEXT
-            "Terminé" -> Color.rgb(238, 240, 245) to Color.rgb(98, 108, 128)
-            else -> SOFT_PURPLE to Color.rgb(98, 84, 181)
+            "Terminé" -> palette.neutralPillBg to palette.neutralPillText
+            else -> SOFT_PURPLE to palette.accentPillText
         }
         return label(status.uppercase(java.util.Locale.FRENCH), 9f, foreground, bold = true).apply {
             setPadding(dp(8), dp(4), dp(8), dp(4))
@@ -3325,9 +3415,9 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(9), dp(12), dp(9))
             background = GradientDrawable().apply {
-                setColor(if (fromUser) Color.rgb(238, 240, 255) else PANEL)
+                setColor(if (fromUser) palette.ownBubble else PANEL)
                 cornerRadius = dp(14).toFloat()
-                setStroke(dp(1), if (fromUser) Color.rgb(220, 223, 247) else LINE)
+                setStroke(dp(1), if (fromUser) palette.ownBubbleBorder else LINE)
             }
         }
         bubble.addView(label(if (fromUser) "VOUS" else "ORACXPRED · ASSISTANT", 9f, if (fromUser) ACCENT_DARK else LIME, bold = true))
@@ -3698,21 +3788,32 @@ class MainActivity : Activity() {
         content.removeAllViews()
     }
 
+    private fun isNightMode(): Boolean =
+        (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+
     private fun configureSystemBars() {
-        window.statusBarColor = Color.WHITE
+        window.statusBarColor = NAVY
         // Avant Android 8.0, les icônes de navigation ne peuvent pas être assombries :
         // on garde donc une barre foncée pour rester lisible.
-        window.navigationBarColor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Color.WHITE else Color.rgb(39, 49, 73)
+        window.navigationBarColor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) NAVY
+                                    else Color.rgb(39, 49, 73)
         if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
+        // En thème sombre, les icônes système doivent rester claires.
+        val lightIcons = !isNightMode()
         if (Build.VERSION.SDK_INT >= 30) {
             window.decorView.windowInsetsController?.setSystemBarsAppearance(
-                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
-                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                if (lightIcons) WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS else 0,
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
             )
         } else {
             @Suppress("DEPRECATION")
-            window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
-                (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR else 0)
+            window.decorView.systemUiVisibility = if (lightIcons)
+                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
+                    (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR else 0)
+            else 0
         }
     }
 
@@ -3809,7 +3910,7 @@ class MainActivity : Activity() {
             cornerRadius = dp(12).toFloat()
         }
         val disabled = GradientDrawable().apply {
-            setColor(Color.rgb(226, 229, 239))
+            setColor(palette.disabled)
             cornerRadius = dp(12).toFloat()
         }
         return android.graphics.drawable.StateListDrawable().apply {
@@ -3889,9 +3990,9 @@ class MainActivity : Activity() {
     private fun dangerButton(text: String, action: () -> Unit): Button = secondaryButton(text, action).apply {
         setTextColor(DANGER)
         background = GradientDrawable().apply {
-            setColor(Color.rgb(255, 242, 243))
+            setColor(palette.dangerSurface)
             cornerRadius = dp(12).toFloat()
-            setStroke(dp(1), Color.rgb(246, 205, 210))
+            setStroke(dp(1), palette.dangerBorder)
         }
     }
 
