@@ -22,4 +22,39 @@
         <item name="android:backgroundDimEnabled">true</item>
         <item name="android:windowSoftInputMode">adjustResize</item>
     </style>
+
+    <!-- Thèmes forcés depuis Paramètres > Apparence. Leurs couleurs sont
+         littérales : ils doivent garder la même apparence quel que soit le
+         mode nuit du système, sinon « Clair » resterait sombre sur un
+         téléphone réglé en sombre (et inversement). -->
+    <style name="Theme.ORACXPRED.Light" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorPrimary">#5B64D8</item>
+        <item name="android:colorPrimaryDark">#F4F5FA</item>
+        <item name="android:colorAccent">#5B64D8</item>
+        <item name="android:windowBackground">#F4F5FA</item>
+        <item name="android:statusBarColor">#F4F5FA</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:alertDialogTheme">@style/Theme.ORACXPRED.Dialog.Light</item>
+    </style>
+
+    <style name="Theme.ORACXPRED.Dialog.Light" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#5B64D8</item>
+        <item name="android:colorPrimary">#5B64D8</item>
+    </style>
+
+    <style name="Theme.ORACXPRED.Dark" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:colorPrimary">#7B85F0</item>
+        <item name="android:colorPrimaryDark">#0B0F1A</item>
+        <item name="android:colorAccent">#7B85F0</item>
+        <item name="android:windowBackground">#0B0F1A</item>
+        <item name="android:statusBarColor">#0B0F1A</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:alertDialogTheme">@style/Theme.ORACXPRED.Dialog.Dark</item>
+    </style>
+
+    <style name="Theme.ORACXPRED.Dialog.Dark" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#7B85F0</item>
+        <item name="android:colorPrimary">#7B85F0</item>
+        <item name="android:windowBackground">#171C2C</item>
+    </style>
 </resources>

@@ -373,6 +373,107 @@ def render_match_section(analysis, home, away, match_id=None):
     else:
         consensus = "<article class='pl-consensus empty'><small>CHOIX DU CONSENSUS</small><b>Pas de choix commun</b><span>Accord entre deux moteurs minimum requis.</span></article>"
 
+    def plain_bet(pick):
+        """Traduit un choix technique en une phrase comprise par tous."""
+        family = str(pick.get("family") or "")
+        raw = str(pick.get("selection") or "").strip().lower()
+        shown = selection(pick.get("selection"))
+        line = pick.get("line")
+        try:
+            line_value = float(line) if line not in (None, "") else None
+        except (TypeError, ValueError):
+            line_value = None
+        goals = None
+        if line_value is not None and raw in ("over", "plus", "under", "moins"):
+            goals = math.ceil(line_value) if raw in ("over", "plus") else math.floor(line_value)
+        if family == "1X2":
+            if raw in ("home", "1"):
+                return f"victoire de {home}"
+            if raw in ("away", "2"):
+                return f"victoire de {away}"
+            if raw in ("draw", "x"):
+                return "match nul"
+        if family == "Double chance":
+            if raw in ("1x", "homeordraw", "homedraw"):
+                return f"{home} ne perd pas (victoire ou nul)"
+            if raw in ("x2", "draworaway", "drawaway"):
+                return f"{away} ne perd pas (victoire ou nul)"
+            if raw == "12":
+                return "aucun match nul"
+        if family == "Total de buts" and goals is not None:
+            if raw in ("over", "plus"):
+                return f"au moins {goals} buts dans le match"
+            if raw in ("under", "moins"):
+                return f"au plus {goals} buts dans le match"
+        if family == "Les deux équipes marquent":
+            if raw in ("yes", "oui", "o", "1"):
+                return "les deux équipes marquent"
+            if raw in ("no", "non", "n", "2"):
+                return "au moins une équipe ne marque pas"
+        if family.startswith("Total équipe") and goals is not None and raw in ("over", "plus"):
+            team = away if "extérieur" in family else home
+            return f"{team} marque au moins {goals} but{'s' if goals > 1 else ''}"
+        if family == "Pair / impair":
+            if raw in ("even", "pair"):
+                return "un nombre total de buts pair"
+            if raw in ("odd", "impair"):
+                return "un nombre total de buts impair"
+        if family == "Score exact":
+            return f"un score exact de {shown}"
+        if family == "Handicap" and line_value is not None:
+            return f"{shown} avec un handicap de {line_value:g}"
+        return f"{shown} ({family_title(pick)})" if shown else family_title(pick)
+
+    def confidence_words(value):
+        if value >= 70:
+            return "très probable"
+        if value >= 55:
+            return "probable"
+        if value >= 45:
+            return "match serré, issue incertaine"
+        return "peu probable"
+
+    if top:
+        confidence = pct(top)
+        bet = plain_bet(top)
+        agreed = int(top.get("provider_count", 0) or 0)
+        available = int(top.get("provider_total", 0) or 0)
+        chances = max(1, min(9, int(round(confidence / 10))))
+        reading = (
+            "<article class='pl-reading'>"
+            "<small>LECTURE EN CLAIR</small>"
+            f"<p class='pl-reading-verdict'>Notre lecture : <b>{safe(bet)}</b>.</p>"
+            "<div class='pl-reading-facts'>"
+            f"<span><b>{chances} chances sur 10</b> · {safe(confidence_words(confidence))} ({confidence:.0f}%)</span>"
+            f"<span><b>{agreed} moteur{'s' if agreed > 1 else ''} sur {available}</b> vont dans ce sens</span>"
+            f"<span>Le pari « {safe(family_title(top))} · {safe(selection(top.get('selection')))} » se lit : <b>{safe(bet)}</b></span>"
+            "</div>"
+            "<p class='pl-reading-note'>Une probabilité n’est pas une certitude : même le scénario le plus probable "
+            "peut ne pas se produire. Ne misez que ce que vous pouvez perdre.</p>"
+            "</article>"
+        )
+    else:
+        reading = (
+            "<article class='pl-reading empty'>"
+            "<small>LECTURE EN CLAIR</small>"
+            "<p class='pl-reading-verdict'>Les moteurs ne s’accordent pas sur ce match.</p>"
+            "<p class='pl-reading-note'>Sans choix commun à au moins deux moteurs, il n’y a pas de pronostic fiable "
+            "à lire. Les estimations restent consultables plus bas, à titre indicatif. Ne misez pas en espérant une certitude.</p>"
+            "</article>"
+        )
+
+    glossary = (
+        "<details class='pl-glossary'><summary>Comment lire ce pronostic ?</summary><dl>"
+        "<dt>Moteur</dt><dd>Un modèle d’intelligence artificielle qui analyse le match. "
+        "« 3 moteurs sur 4 » signifie que 3 des 4 modèles disponibles vont dans le même sens.</dd>"
+        "<dt>Chances sur 10</dt><dd>Une probabilité ramenée à 10 : « 6 chances sur 10 » correspond à 60 %. "
+        "Sur des dizaines de matchs similaires, ce scénario arrive environ 6 fois sur 10, pas à chaque fois.</dd>"
+        "<dt>Cote juste</dt><dd>La cote qui correspond exactement à la probabilité estimée, sans marge du bookmaker. "
+        "Une cote proposée plus élevée est plus intéressante.</dd>"
+        "<dt>Buts attendus</dt><dd>Le nombre de buts que les modèles prévoient en moyenne pour chaque équipe.</dd>"
+        "</dl></details>"
+    )
+
     def section(title, body, note="", collapsible=False, open_by_default=False):
         if not body:
             return ""
@@ -564,17 +665,21 @@ def render_match_section(analysis, home, away, match_id=None):
         .pl-provenance{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:12px 0;padding:11px;border:1px solid #ffffff18;border-radius:12px;background:#ffffff08}}.pl-provenance>div{{display:grid;gap:4px;min-width:0}}.pl-provenance b{{color:#82e8c2;font-size:9px;letter-spacing:.08em}}.pl-provenance span{{color:#e5edf4;font-size:10px;overflow-wrap:anywhere}}.pl-provenance small{{color:#9eb1c1;font-size:9px;line-height:1.4;overflow-wrap:anywhere}}
         .pl-model-grid{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}}.pl-model{{min-width:0;padding:10px;border:1px solid #d2e6f411;border-radius:11px;background:#ffffff09}}.pl-model>header{{display:flex;align-items:center;gap:6px}}.pl-model>header i{{width:7px;height:7px;flex:none;border-radius:50%;background:#42dfa9;box-shadow:0 0 8px #42dfa9}}.pl-model.bad>header i{{background:#f5a65c;box-shadow:none}}.pl-model>header b{{min-width:0;color:#f4f7fb;font-size:11px;overflow-wrap:anywhere}}.pl-model>header span{{margin-left:auto;color:#6ee7c0;font-size:8px;font-weight:850}}.pl-model.bad>header span{{color:#ffbe83}}.pl-meta{{display:block;margin:5px 0 7px;color:#91a9bc;font-size:9px;overflow-wrap:anywhere}}.pl-model-picks{{display:grid;gap:4px}}.pl-model-pick{{display:flex;justify-content:space-between;gap:6px;padding:5px 6px;border-radius:7px;background:#0003}}.pl-model-pick span,.pl-model-pick b{{font-size:9px;overflow-wrap:anywhere}}.pl-model-pick span{{color:#b8c9d8}}.pl-model-pick b{{color:#fff;text-align:right}}.pl-model-picks>small{{color:#9eb1c1;font-size:9px}}
         .pl-consensus{{display:grid;gap:4px;margin-top:11px;padding:13px;border:1px solid #6ee7c055;border-radius:12px;background:linear-gradient(110deg,#1c806933,#0d1a29bb)}}.pl-consensus small{{color:#79edc6;font-size:9px;font-weight:900;letter-spacing:.11em}}.pl-consensus>b{{color:#fff;font-size:19px}}.pl-consensus>span{{color:#afc3d2;font-size:10px}}.pl-consensus>em{{color:#f1cf80;font-size:10px;font-style:normal}}.pl-consensus.empty>b{{font-size:13px}}
+        .pl-reading{{display:grid;gap:7px;margin-top:11px;padding:14px;border:1px solid #6ee7c077;border-radius:13px;background:linear-gradient(115deg,#15324a,#122236 58%,#123528)}}.pl-reading>small{{color:#79edc6;font-size:9px;font-weight:900;letter-spacing:.12em}}.pl-reading-verdict{{margin:0;color:#fff;font-size:15px;line-height:1.45}}.pl-reading-verdict b{{color:#8cf0ce}}.pl-reading-facts{{display:grid;gap:5px}}.pl-reading-facts span{{color:#b9cad8;font-size:10px;line-height:1.45}}.pl-reading-facts b{{color:#eaf7f1}}.pl-reading-note{{margin:2px 0 0;color:#9eb1c1;font-size:9px;line-height:1.5}}.pl-reading.empty{{background:#ffffff08;border-color:#ffffff18}}
+        .pl-glossary{{margin-top:10px;border:1px solid #ffffff18;border-radius:12px;background:#ffffff06}}.pl-glossary>summary{{padding:11px 12px;color:#c7d5e0;font-size:10px;font-weight:750;cursor:pointer;list-style:none}}.pl-glossary>summary::-webkit-details-marker{{display:none}}.pl-glossary>summary::after{{content:'＋';float:right;color:#79edc6}}.pl-glossary[open]>summary::after{{content:'−'}}.pl-glossary dl{{margin:0;padding:0 12px 12px;display:grid;gap:7px}}.pl-glossary dt{{color:#8cf0ce;font-size:10px;font-weight:800}}.pl-glossary dd{{margin:2px 0 0;color:#b9c9d6;font-size:10px;line-height:1.45}}
         .pl-team-scores{{padding:11px;border-radius:10px;background:#ffffff09}}.pl-team-scores>small{{color:#9db6c9;font-size:9px;font-weight:800;letter-spacing:.08em}}.pl-team-scores>div{{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:8px;margin-top:9px}}.pl-team-scores span{{display:flex;align-items:center;gap:7px;color:#e5edf4;font-size:10px;overflow-wrap:anywhere}}.pl-team-scores span:last-child{{justify-content:flex-end}}.pl-team-scores b{{color:#70e9c4;font-size:21px}}.pl-team-scores i{{color:#8198aa;font-style:normal}}
         .pl-radar-wrap{{width:min(100%,440px);margin:0 auto}}.pl-radar{{display:block;width:100%;height:auto;overflow:visible}}.pl-radar-grid{{fill:none;stroke:#ffffff20;stroke-width:1}}.pl-radar-spoke{{stroke:#ffffff1c;stroke-width:1}}.pl-radar-label{{fill:#c4d1dc;font:9px Arial,sans-serif}}.pl-radar-home{{fill:#ef535033;stroke:#ef5350;stroke-width:2.5}}.pl-radar-away{{fill:#4c9aff33;stroke:#4c9aff;stroke-width:2.5}}.pl-radar-legend{{display:flex;justify-content:center;gap:16px;flex-wrap:wrap;color:#e2eaf1;font-size:10px}}.pl-radar-legend span{{display:inline-flex;align-items:center;gap:6px;max-width:45%;overflow-wrap:anywhere}}.pl-radar-legend i{{width:9px;height:9px;flex:none;border-radius:50%}}.pl-radar-legend i.home{{background:#ef5350}}.pl-radar-legend i.away{{background:#4c9aff}}.pl-radar-scale{{display:block;margin:8px 0;color:#9eb1c1;text-align:center;font-size:9px}}.pl-radar-values{{display:grid;gap:3px;margin:10px auto 0;max-width:380px}}.pl-radar-values>div{{display:grid;grid-template-columns:minmax(0,1fr) 72px 72px;gap:8px;align-items:center;padding:6px 8px;border-radius:7px;background:#ffffff08;font-size:9px}}.pl-radar-values>div>span{{color:#c4d1dc}}.pl-radar-values b{{text-align:right}}.pl-radar-values .home{{color:#ff7777}}.pl-radar-values .away{{color:#78b5ff}}.pl-radar-values-head{{background:#ffffff12!important;font-weight:800}}
         .pl-probabilities{{display:grid;gap:10px}}.pl-prob>div{{display:flex;justify-content:space-between;margin-bottom:4px}}.pl-prob span,.pl-prob b{{font-size:10px}}.pl-prob span{{color:#dce7ef}}.pl-prob b{{color:#fff}}.pl-prob>i{{display:block;height:6px;overflow:hidden;border-radius:8px;background:#ffffff1a}}.pl-prob u{{display:block;height:100%;border-radius:8px;background:linear-gradient(90deg,#37c995,#80ebbd)}}
         .pl-advanced-chart{{margin-top:12px;border:1px solid #6ee7c044;border-radius:13px;background:#07101b66;overflow:hidden}}.pl-advanced-chart>summary{{padding:13px;color:#f4f7fb;font-size:12px;font-weight:850;cursor:pointer;list-style:none}}.pl-advanced-chart>summary::-webkit-details-marker{{display:none}}.pl-advanced-chart>summary::after{{content:'＋';float:right;color:#79edc6;font-size:16px}}.pl-advanced-chart[open]>summary::after{{content:'−'}}.pl-advanced-chart>p{{margin:0 13px 10px;color:#9eb1c1;font-size:10px;line-height:1.45}}.pl-graph-controls{{display:flex;gap:6px;flex-wrap:wrap;padding:0 13px 9px}}.pl-graph-controls button{{min-height:32px;padding:6px 10px;border:1px solid #ffffff1c;border-radius:999px;background:#ffffff08;color:#b9c9d6;font:700 9px Arial,sans-serif;cursor:pointer}}.pl-graph-controls button[aria-pressed='true']{{border-color:#6ee7c077;background:#1e806933;color:#8cf0ce}}.pl-graph-rows{{display:grid;gap:8px;padding:2px 13px 14px}}.pl-graph-row{{padding:8px 9px;border:1px solid #ffffff10;border-radius:9px;background:#ffffff06}}.pl-graph-row[hidden]{{display:none}}.pl-graph-label{{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:5px}}.pl-graph-label span{{min-width:0;color:#e8eff5;font-size:10px;overflow-wrap:anywhere}}.pl-graph-value{{flex:none;color:#79edc6;font-size:10px}}.pl-graph-track{{height:7px;overflow:hidden;border-radius:99px;background:#ffffff16}}.pl-graph-track i{{display:block;height:100%;border-radius:inherit;background:linear-gradient(90deg,#37c995,#80ebbd);transition:width .24s ease}}.pl-graph-row small{{display:block;margin-top:5px;color:#91a8ba;font-size:8px}}
         .pl-market-grid{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}}.pl-market-grid>.pl-section{{margin-top:12px}}.pl-picks{{display:grid;gap:5px}}.pl-pick{{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px;border-radius:8px;background:#ffffff09}}.pl-pick>div{{display:grid;gap:3px;min-width:0}}.pl-pick b{{color:#eaf1f7;font-size:9px;overflow-wrap:anywhere}}.pl-pick small{{color:#91a8ba;font-size:8px}}.pl-pick>strong{{color:#75e8c4;font-size:10px;text-align:right;white-space:nowrap}}.pl-pick>strong small{{display:block;margin-top:2px;color:#f0cf83;font-weight:600}}.pl-empty{{padding:10px;color:#9eb1c1;font-size:10px}}.pl-notes{{color:#b9c9d6;font-size:10px;line-height:1.5}}.pl-notes p{{margin:5px 0}}.pl-foot{{margin-top:11px;color:#91a5b7;font-size:9px;line-height:1.5}}
-        @media(max-width:640px){{.match-prediction-layout{{margin:13px 0;padding:11px;border-radius:15px}}.pl-head h3{{font-size:17px}}.pl-head p{{font-size:9px}}.pl-count{{font-size:8px;padding:6px 7px}}.pl-model-grid,.pl-market-grid,.pl-provenance{{grid-template-columns:1fr}}.pl-section,.pl-market-grid>.pl-section{{margin-top:9px;padding:11px}}}}
+        @media(max-width:640px){{.match-prediction-layout{{margin:13px 0;padding:11px;border-radius:15px}}.pl-head h3{{font-size:17px}}.pl-head p{{font-size:9px}}.pl-count{{font-size:8px;padding:6px 7px}}.pl-model-grid,.pl-market-grid,.pl-provenance{{grid-template-columns:1fr}}.pl-section,.pl-market-grid>.pl-section{{margin-top:9px;padding:11px}}.pl-reading{{padding:12px}}.pl-reading-verdict{{font-size:14px}}}}
         .pl-quick-markets{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:12px}}.pl-quick-title{{grid-column:1/-1;margin:0;color:#dce8f1;font-size:11px}}.pl-quick-market{{min-width:0;padding:12px;border:1px solid #ffffff20;border-radius:13px;background:#ffffff0b}}.pl-quick-market h4{{margin:0 0 9px;color:#dce8f1;font-size:11px}}.pl-quick-pick{{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 8px;padding:7px 0;border-top:1px solid #ffffff12}}.pl-quick-pick span{{color:#f4f7fb;font-size:10px;font-weight:750;overflow-wrap:anywhere}}.pl-quick-pick>b{{color:#78e8c1;font-size:11px}}.pl-quick-pick small{{grid-column:1/-1;color:#9eb1c1;font-size:9px}}.pl-quick-unavailable{{margin:0;color:#abb8c8;font-size:10px}}.pl-explain{{margin-top:12px;border:1px solid #6ee7c044;border-radius:13px;background:#ffffff08;overflow:hidden}}.pl-explain>summary{{padding:12px;color:#dff8ee;font-size:11px;font-weight:800;cursor:pointer}}.pl-explain-form{{display:grid;gap:8px;padding:0 12px 12px}}.pl-explain-form label{{color:#a9bdd0;font-size:10px}}.pl-explain-form textarea{{width:100%;resize:vertical;padding:10px;border:1px solid #ffffff24;border-radius:9px;background:#07101b;color:#edf4ff;font:inherit;font-size:11px}}.pl-explain-form button{{justify-self:start;min-height:36px;padding:8px 12px;border:0;border-radius:9px;background:#37c995;color:#071b16;font-weight:800;cursor:pointer}}.pl-explain-form button:disabled{{opacity:.6;cursor:wait}}.pl-explain-result{{padding:0 12px 12px;color:#c6d6e3;font-size:11px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}}.pl-deep-dive{{margin-top:12px;border:1px solid #ffffff20;border-radius:13px;background:#ffffff08;overflow:hidden}}.pl-deep-dive>summary{{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:14px;color:#f4f7fb;font-size:12px;font-weight:800;cursor:pointer;list-style:none}}.pl-deep-dive>summary::-webkit-details-marker{{display:none}}.pl-deep-dive>summary::after{{content:'＋';color:#79edc6;font-size:17px}}.pl-deep-dive[open]>summary::after{{content:'−'}}.pl-deep-dive[open]>:not(summary){{margin-left:12px;margin-right:12px}}@media(max-width:640px){{.pl-quick-markets{{grid-template-columns:1fr}}.pl-deep-dive>summary{{padding:12px}}}}
       </style>
-      <header class="pl-head"><div><small>Conseil de prédiction · moteurs</small><h3>Prédictions du match</h3><p>Comparaison des analyses reçues.</p></div>
+      <header class="pl-head"><div><small>Conseil de prédiction · moteurs</small><h3>Prédictions du match</h3><p>Le verdict des moteurs, expliqué simplement.</p></div>
         <span class="pl-count">{analysis.get('providers_ok', 0)}/{analysis.get('providers_total', 0)} actifs</span></header>
+      {reading}
       {consensus}
+      {glossary}
       <div class="pl-quick-markets"><h4 class="pl-quick-title">Marchés clés</h4>{quick_market('Pair / impair', 'Pair / impair', 2)}{quick_market('Score exact', 'Score exact', 3)}</div>
       {explain_widget}
       {advanced_graph_html}
@@ -585,7 +690,7 @@ def render_match_section(analysis, home, away, match_id=None):
         {section('Parlons des équipes', teams_html, collapsible=True)}
         {patterno_research_html}
         {section('Force des équipes · style PES', radar_html, 'Échelle commune 0–100 · rouge domicile · bleu extérieur', collapsible=True)}
-        {section('Probabilités 1X2', probability_html, collapsible=True)}
+        {section('Qui va gagner ?', probability_html, f'1 = {home} · N = match nul · 2 = {away}', collapsible=True)}
         <div class="pl-market-grid">{market_table('Total de buts', 'Over / Under', 12)}{market_table('Pair / impair', 'Pair / impair', 4, show_unavailable=True)}</div>
         {extra_markets}
         {section('Sélections jouables', playable_html, f'Cote juste minimale : {analysis.get("minimum_odds", 1.5):.2f}', collapsible=True)}
