@@ -85,7 +85,7 @@ DOWNLOAD_TEMPLATE = r'''<!doctype html>
       <p>Matchs en direct, coupons Luna, suivi des prédictions et alertes push : retrouvez tout ORACXPRED dans une application Android légère et rapide.</p>
       <div class="meta">
         <span class="pill">Version {{ app_version }}</span>
-        <span class="pill new">Nouveau : tutoriel de prise en main</span>
+        <span class="pill new">Nouveau : mise à jour en un tap</span>
         <span class="pill">Android 7.0+</span>
         {% if app_size_mb %}<span class="pill">{{ app_size_mb }} Mo</span>{% endif %}
         {% if app_updated %}<span class="pill">Mise à jour {{ app_updated }}</span>{% endif %}
@@ -111,6 +111,7 @@ DOWNLOAD_TEMPLATE = r'''<!doctype html>
         <div class="feature"><b>Coupons Luna</b><small>Générez et enregistrez vos coupons.</small></div>
         <div class="feature"><b>Suivi des prédictions</b><small>Résultats et historique de vos coupons.</small></div>
         <div class="feature"><b>Alertes push</b><small>Coups d'envoi, résultats et crédits.</small></div>
+        <div class="feature"><b>Mise à jour intégrée</b><small>Téléchargement et installation depuis l'application.</small></div>
       </div>
       <div class="status">✔ Journal des alertes par catégorie dans les réglages de l'application.</div>
     </section>

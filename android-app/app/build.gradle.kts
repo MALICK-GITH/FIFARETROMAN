@@ -1,7 +1,14 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("com.google.gms.google-services")
+}
+
+// Version unique partagée avec le serveur Flask (app_version.py).
+val appVersion = Properties().apply {
+    rootProject.file("version.properties").reader(Charsets.UTF_8).use { load(it) }
 }
 
 android {
@@ -17,8 +24,8 @@ android {
         applicationId = "com.oracxpred.android"
         minSdk = 23
         targetSdk = 35
-        versionCode = 16
-        versionName = "1.5.6"
+        versionCode = appVersion.getProperty("versionCode").trim().toInt()
+        versionName = appVersion.getProperty("versionName").trim()
     }
 }
 

@@ -74,7 +74,7 @@ from oracxpred_utils import (
     cleanup_expired_sessions, prediction_contact_details
 )
 from user_purge import UserPurgeError, purge_user
-from app_version import ANDROID_APP_VERSION
+from app_version import ANDROID_APP_VERSION, ANDROID_APP_PACKAGE, ANDROID_APK_FILENAME
 import uuid
 import html
 
@@ -1516,10 +1516,9 @@ def tracking_page():
     return render_template_string(TRACKING_TEMPLATE)
 
 
-ANDROID_APP_PACKAGE = 'com.oracxpred.android'
 ANDROID_APP_UPDATED = '30/10/2026'
 ANDROID_APK_DIR = os.path.join(app.static_folder, 'downloads')
-ANDROID_APK_FILE = 'oracxpred-android.apk'
+ANDROID_APK_FILE = ANDROID_APK_FILENAME
 
 
 def _android_apk_path():

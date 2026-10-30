@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- APK téléchargés dans le stockage privé (files/updates). -->
+    <files-path name="update_files" path="updates/" />
+    <!-- Ancien emplacement : conservé pour les APK déjà en cache. -->
+    <cache-path name="update_cache" path="updates/" />
+</paths>

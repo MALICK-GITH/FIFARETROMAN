@@ -6,6 +6,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.app.Dialog
 import android.content.Context
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
@@ -19,6 +20,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Build
 import android.provider.MediaStore
+import android.provider.Settings
 import android.util.Base64
 import android.util.LruCache
 import android.view.Gravity
@@ -31,6 +33,7 @@ import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.ViewOutlineProvider
 import android.widget.*
+import androidx.core.content.FileProvider
 import android.webkit.CookieManager as WebCookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebView
@@ -65,6 +68,7 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.nio.charset.StandardCharsets
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
@@ -81,6 +85,20 @@ private const val REQUEST_WEB_FILE_PICKER = 4820
 private const val REQUEST_NOTIFICATIONS = 4821
 private const val REQUEST_SAVE_GALLERY = 4822
 private const val UPDATE_SNOOZE_MS = 3L * 24 * 60 * 60 * 1000
+// Vérification silencieuse au plus toutes les 6 h ; les échecs réseau sont
+// réessayés plus tôt sans harceler le serveur.
+private const val UPDATE_CHECK_INTERVAL_MS = 6L * 60 * 60 * 1000
+private const val UPDATE_RETRY_INTERVAL_MS = 15L * 60 * 1000
+private const val REQUEST_INSTALL_UPDATE = 4823
+private const val UPDATE_PREFS = "app_update"
+private const val UPDATE_DIRECTORY = "updates"
+private const val STATE_UPDATE_VERSION = "update_version"
+private const val STATE_UPDATE_CODE = "update_code"
+private const val STATE_UPDATE_URL = "update_url"
+private const val STATE_UPDATE_SHA = "update_sha"
+private const val STATE_UPDATE_SIZE = "update_size"
+// Binaire servi directement par le site ; la page /telecharger est de l'HTML.
+private const val APK_DOWNLOAD_PATH = "/telecharger/oracxpred.apk"
 // Fraîcheur des réponses gardées en mémoire : assez courte pour rester juste,
 // assez longue pour absorber les allers-retours entre écrans.
 private const val FEED_CACHE_MS = 45_000L
@@ -286,7 +304,21 @@ class MainActivity : Activity() {
     private var contentGeneration = 0
     private var headerHeightPx = 0
     private var navHeightPx = 0
+    private data class UpdateInfo(
+        val version: String,
+        val versionCode: Long,
+        val downloadUrl: String,
+        val sha256: String?,
+        val sizeBytes: Long,
+    )
     private var updateDialog: AlertDialog? = null
+    private var updateProgress: AlertDialog? = null
+    private var pendingUpdate: UpdateInfo? = null
+    @Volatile private var updateDownloadId = 0
+    @Volatile private var updateCheckInFlight = false
+    // File dédiée : une vérification de mise à jour lente ne doit jamais
+    // retarder le chargement du flux de matchs.
+    private val updateExecutor = Executors.newSingleThreadExecutor()
     private var navBar: LinearLayout? = null
     private var feedScroll: PullRefreshScrollView? = null
     private var pullHint: TextView? = null
@@ -318,6 +350,21 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Restaure l'installation en attente après une rotation ou un passage
+        // par l'écran système d'autorisation.
+        savedInstanceState?.let { state ->
+            val version = state.getString(STATE_UPDATE_VERSION)
+            val versionCode = state.getLong(STATE_UPDATE_CODE, 0L)
+            if (!version.isNullOrBlank() && versionCode > 0L) {
+                pendingUpdate = UpdateInfo(
+                    version = version,
+                    versionCode = versionCode,
+                    downloadUrl = resolveUpdateUrl(state.getString(STATE_UPDATE_URL).orEmpty()),
+                    sha256 = state.getString(STATE_UPDATE_SHA),
+                    sizeBytes = state.getLong(STATE_UPDATE_SIZE, 0L),
+                )
+            }
+        }
         palette = if (isNightMode()) DARK_PALETTE else LIGHT_PALETTE
         // Le thème choisi dans Paramètres l’emporte sur celui du système ;
         // il couvre aussi la fenêtre et les dialogues, pas seulement les vues.
@@ -3438,59 +3485,455 @@ class MainActivity : Activity() {
         runCatching { packageManager.getPackageInfo(packageName, 0).versionName }
             .getOrNull().orEmpty().ifBlank { "inconnue" }
 
+    private fun updatePrefs() = getSharedPreferences(UPDATE_PREFS, MODE_PRIVATE)
+
+    /** Lit le bloc latest_android de /api/app/config, en tolérant les anciens serveurs. */
+    private fun latestUpdate(result: ApiResult): UpdateInfo? {
+        if (!result.ok) return null
+        val latest = result.jsonOrNull()
+            ?.optJSONObject("config")
+            ?.optJSONObject("latest_android")
+            ?: return null
+        if (!latest.optBoolean("available", true)) return null
+        val version = latest.optString("version").trim().takeIf { it.isNotEmpty() } ?: return null
+        val versionCode = latest.optLong("version_code", 0L)
+        if (versionCode <= 0L) return null
+        val sha256 = (latest.opt("sha256") as? String)
+            ?.trim()
+            ?.lowercase()
+            ?.takeIf { it.matches(Regex("^[0-9a-f]{64}$")) }
+        return UpdateInfo(
+            version = version,
+            versionCode = versionCode,
+            downloadUrl = resolveUpdateUrl(latest.optString("download_url").trim()),
+            sha256 = sha256,
+            sizeBytes = latest.optLong("size_bytes", 0L).coerceAtLeast(0L),
+        )
+    }
+
+    /** Le serveur 1.5.6 renvoyait /telecharger (HTML) au lieu du binaire APK. */
+    private fun resolveUpdateUrl(raw: String): String {
+        val base = SERVER_ORIGIN.trimEnd('/')
+        if (raw.isBlank()) return base + APK_DOWNLOAD_PATH
+        val absolute = when {
+            raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true) -> raw
+            raw.startsWith("/") -> base + raw
+            else -> "$base/${raw.trimStart('/')}"
+        }
+        val withoutQuery = absolute.substringBefore('?').trimEnd('/')
+        return if (withoutQuery.endsWith("/telecharger")) base + APK_DOWNLOAD_PATH else absolute
+    }
+
     /** Compare la version installée à celle publiée et propose la mise à jour. */
     private fun checkForAppUpdate() {
-        executor.execute {
-            val result = runCatching { api.get("/api/app/config") }.getOrNull() ?: return@execute
-            val latest = result.jsonOrNull()?.optJSONObject("config")?.optJSONObject("latest_android")
-                ?: return@execute
-            val latestCode = latest.optLong("version_code", 0L)
-            val latestVersion = latest.optString("version").takeIf { it.isNotBlank() } ?: return@execute
-            if (!result.ok || latestCode <= installedVersionCode()) return@execute
-            val prefs = getSharedPreferences("app_update", MODE_PRIVATE)
-            val snoozed = prefs.getLong("dismissed_code", 0L) >= latestCode &&
-                System.currentTimeMillis() - prefs.getLong("dismissed_at", 0L) < UPDATE_SNOOZE_MS
-            if (snoozed) return@execute
-            mainHandler.post {
-                if (!isFinishing && !isDestroyed) showUpdateDialog(latestVersion, latestCode)
+        if (updateCheckInFlight || updateExecutor.isShutdown) return
+        val prefs = updatePrefs()
+        val now = System.currentTimeMillis()
+        val lastSuccess = prefs.getLong("last_check_at", 0L)
+        val lastAttempt = prefs.getLong("last_attempt_at", 0L)
+        if (now - lastSuccess < UPDATE_CHECK_INTERVAL_MS) return
+        if (now - lastAttempt < UPDATE_RETRY_INTERVAL_MS) return
+        updateCheckInFlight = true
+        prefs.edit().putLong("last_attempt_at", now).apply()
+        runCatching {
+            updateExecutor.execute {
+                try {
+                    val result = runCatching { api.get("/api/app/config") }.getOrNull()
+                    val info = result?.let { latestUpdate(it) } ?: return@execute
+                    prefs.edit().putLong("last_check_at", System.currentTimeMillis()).apply()
+                    if (info.versionCode <= installedVersionCode()) return@execute
+                    val snoozed = prefs.getLong("dismissed_code", 0L) >= info.versionCode &&
+                        System.currentTimeMillis() - prefs.getLong("dismissed_at", 0L) < UPDATE_SNOOZE_MS
+                    if (snoozed) return@execute
+                    mainHandler.post {
+                        if (!isFinishing && !isDestroyed) showUpdateDialog(info)
+                    }
+                } finally {
+                    updateCheckInFlight = false
+                }
+            }
+        }.onFailure { updateCheckInFlight = false }
+    }
+
+    private fun showUpdateDialog(info: UpdateInfo) {
+        if (isFinishing || isDestroyed || updateProgress?.isShowing == true) return
+        runCatching { updateDialog?.dismiss() }
+        val size = formatUpdateSize(info.sizeBytes).takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+        updateDialog = AlertDialog.Builder(this)
+            .setTitle("Mise à jour disponible")
+            .setMessage(
+                "ORACXPRED ${info.version}$size est disponible.\n" +
+                    "Version installée : ${installedVersionName()}.\n\n" +
+                    "L’application télécharge l’installateur, puis Android demande une dernière confirmation d’installation."
+            )
+            .setNegativeButton("Plus tard") { _, _ ->
+                updatePrefs().edit()
+                    .putLong("dismissed_code", info.versionCode)
+                    .putLong("dismissed_at", System.currentTimeMillis())
+                    .apply()
+            }
+            .setPositiveButton("Mettre à jour") { _, _ -> installUpdate(info) }
+            .setNeutralButton("Ouvrir le site") { _, _ -> openDownloadPage() }
+            .show()
+    }
+
+    private fun openDownloadPage() {
+        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$SERVER_ORIGIN/telecharger"))) }
+            .onFailure { Toast.makeText(this, "Impossible d’ouvrir la page de téléchargement.", Toast.LENGTH_LONG).show() }
+    }
+
+    /** Met à jour sans quitter l'application : téléchargement puis écran d'installation Android. */
+    private fun installUpdate(info: UpdateInfo) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            pendingUpdate = info
+            AlertDialog.Builder(this)
+                .setTitle("Autoriser l’installation")
+                .setMessage("C’est la première fois : ORACXPRED doit être autorisée à installer une application. Ce réglage ne se demande qu’une fois, les mises à jour suivantes se feront en un seul geste.")
+                .setNegativeButton("Plus tard") { _, _ -> pendingUpdate = null }
+                .setOnCancelListener { pendingUpdate = null }
+                .setPositiveButton("Autoriser") { _, _ ->
+                    val settings = Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:$packageName"),
+                    )
+                    runCatching { startActivityForResult(settings, REQUEST_INSTALL_UPDATE) }
+                        .onFailure {
+                            pendingUpdate = null
+                            openDownloadPage()
+                        }
+                }
+                .show()
+            return
+        }
+        downloadUpdateApk(info)
+    }
+
+    private fun downloadUpdateApk(info: UpdateInfo) {
+        updateDialog?.dismiss()
+        updateDialog = null
+        runCatching { updateProgress?.dismiss() }
+        updateProgress = null
+        if (isFinishing || isDestroyed || updateExecutor.isShutdown) return
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            isIndeterminate = true
+        }
+        val detail = label("Préparation du téléchargement…", 13f, MUTED)
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(6), dp(24), dp(4))
+            addView(bar, LinearLayout.LayoutParams(-1, -2))
+            addView(detail, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+        }
+        val downloadId = ++updateDownloadId
+        updateProgress = AlertDialog.Builder(this)
+            .setTitle("Mise à jour ORACXPRED ${info.version}")
+            .setView(body)
+            .setCancelable(false)
+            .setNegativeButton("Annuler") { dialog, _ ->
+                updateDownloadId++
+                updateProgress = null
+                dialog.dismiss()
+            }
+            .show()
+        runCatching {
+            updateExecutor.execute {
+                val outcome = runCatching {
+                    fetchUpdateApk(downloadId, info) { percent, text ->
+                        mainHandler.post {
+                            if (downloadId != updateDownloadId) return@post
+                            if (percent == null) {
+                                bar.isIndeterminate = true
+                            } else {
+                                bar.isIndeterminate = false
+                                bar.progress = percent
+                            }
+                            detail.text = text
+                        }
+                    }
+                }
+                mainHandler.post {
+                    if (downloadId != updateDownloadId || isFinishing || isDestroyed) return@post
+                    updateProgress?.dismiss()
+                    updateProgress = null
+                    outcome.fold(
+                        onSuccess = { launchUpdateInstaller(it) },
+                        onFailure = { showUpdateFailure(it.message ?: "Téléchargement impossible.", info) },
+                    )
+                }
+            }
+        }.onFailure {
+            runCatching { updateProgress?.dismiss() }
+            updateProgress = null
+            if (!isFinishing && !isDestroyed) {
+                Toast.makeText(this, "Impossible de démarrer le téléchargement.", Toast.LENGTH_LONG).show()
             }
         }
     }
 
-    private fun showUpdateDialog(version: String, versionCode: Long) {
-        if (isFinishing || updateDialog?.isShowing == true) return
-        updateDialog = AlertDialog.Builder(this)
-            .setTitle("Mise à jour disponible")
-            .setMessage("ORACXPRED $version est disponible sur le site.\nVersion installée : ${installedVersionName()}.")
-            .setNegativeButton("Plus tard") { _, _ ->
-                getSharedPreferences("app_update", MODE_PRIVATE).edit()
-                    .putLong("dismissed_code", versionCode)
-                    .putLong("dismissed_at", System.currentTimeMillis())
-                    .apply()
+    /**
+     * Télécharge l'APK dans le stockage privé de l'application.
+     *
+     * Le fichier est d'abord écrit dans un .part : une coupure réseau peut être
+     * reprise avec HTTP Range, et Android ne voit jamais un APK à moitié écrit.
+     */
+    private fun fetchUpdateApk(downloadId: Int, info: UpdateInfo, onProgress: (Int?, String) -> Unit): File {
+        val directory = File(filesDir, UPDATE_DIRECTORY).apply { mkdirs() }
+        val safeVersion = info.version.filter { it.isDigit() || it == '.' }.trim('.')
+            .ifBlank { info.versionCode.toString() }
+        val target = File(directory, "oracxpred-$safeVersion.apk")
+        val part = File(directory, target.name + ".part")
+        directory.listFiles()?.forEach { file ->
+            if (file.name != target.name && file.name != part.name) runCatching { file.delete() }
+        }
+        // Une mise à jour déjà téléchargée et valide s'installe sans réseau.
+        if (target.isFile) {
+            if (verifyUpdateApk(target, info) == null) return target
+            runCatching { target.delete() }
+        }
+
+        var resumeFrom = if (part.isFile) part.length() else 0L
+        onProgress(null, if (resumeFrom > 0) "Reprise du téléchargement…" else "Connexion au serveur…")
+        var connection = openUpdateConnection(info, resumeFrom)
+        var code = connection.responseCode
+        if (resumeFrom > 0 && code == 416) { // Range non satisfaisable : on repart de zéro.
+            connection.disconnect()
+            runCatching { part.delete() }
+            resumeFrom = 0
+            connection = openUpdateConnection(info, 0)
+            code = connection.responseCode
+        }
+        var append = false
+        when {
+            code == HttpURLConnection.HTTP_PARTIAL && resumeFrom > 0 -> append = true
+            code in 200..299 -> {
+                if (resumeFrom > 0) {
+                    runCatching { part.delete() }
+                    resumeFrom = 0
+                }
             }
-            .setPositiveButton("Télécharger") { _, _ ->
-                runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$SERVER_ORIGIN/telecharger"))) }
-                    .onFailure { Toast.makeText(this, "Impossible d’ouvrir la page de téléchargement.", Toast.LENGTH_LONG).show() }
+            else -> {
+                connection.disconnect()
+                error("Le serveur n’a pas fourni l’installateur (code $code).")
             }
+        }
+        val contentType = connection.contentType.orEmpty().lowercase()
+        if (contentType.contains("text/html") || contentType.contains("application/json")) {
+            connection.disconnect()
+            error("Le serveur a renvoyé une page au lieu de l’installateur. Réessayez plus tard.")
+        }
+        val contentLength = if (Build.VERSION.SDK_INT >= 24) {
+            connection.contentLengthLong
+        } else {
+            connection.contentLength.toLong()
+        }
+        val total = if (contentLength > 0) {
+            if (append) resumeFrom + contentLength else contentLength
+        } else {
+            0L
+        }
+        var written = resumeFrom
+        var reported = -1L
+        try {
+            FileOutputStream(part, append).use { output ->
+                connection.inputStream.use { input ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        if (downloadId != updateDownloadId) error("Téléchargement annulé.")
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        output.write(buffer, 0, count)
+                        written += count
+                        if (written - reported >= 128 * 1024) {
+                            reported = written
+                            val percent = if (total > 0) {
+                                ((written * 100) / total).toInt().coerceIn(0, 99)
+                            } else {
+                                null
+                            }
+                            onProgress(percent, updateProgressText(written, total))
+                        }
+                    }
+                }
+            }
+            if (total > 0 && written != total) {
+                error("Téléchargement incomplet. Touchez Réessayer pour reprendre.")
+            }
+            val problem = verifyUpdateApk(part, info)
+            if (problem != null) {
+                runCatching { part.delete() }
+                error(problem)
+            }
+            if (target.exists()) target.delete()
+            if (!part.renameTo(target)) {
+                part.copyTo(target, overwrite = true)
+                part.delete()
+            }
+            onProgress(100, "Installateur prêt")
+            return target
+        } catch (error: Throwable) {
+            // Un téléchargement annulé ne doit pas laisser de fichier partiel.
+            if (downloadId != updateDownloadId) runCatching { part.delete() }
+            throw error
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun openUpdateConnection(info: UpdateInfo, resumeFrom: Long): HttpURLConnection {
+        val separator = if ('?' in info.downloadUrl) '&' else '?'
+        // Le paramètre v force un nouveau téléchargement quand le serveur publie
+        // un APK différent derrière la même URL.
+        val url = URL("${info.downloadUrl}${separator}v=${info.versionCode}")
+        return (url.openConnection() as HttpURLConnection).apply {
+            connectTimeout = 20_000
+            readTimeout = 60_000
+            instanceFollowRedirects = true
+            useCaches = false
+            setRequestProperty("User-Agent", "ORACXPRED-Android/${installedVersionName()}")
+            setRequestProperty("Accept", "application/vnd.android.package-archive, application/octet-stream, application/zip")
+            // Render peut compresser une réponse : un APK récupéré en gzip serait corrompu.
+            setRequestProperty("Accept-Encoding", "identity")
+            setRequestProperty("Cache-Control", "no-cache")
+            if (resumeFrom > 0) setRequestProperty("Range", "bytes=$resumeFrom-")
+        }
+    }
+
+    /**
+     * Vérifie l'APK avant de confier le fichier à Android : taille, empreinte
+     * SHA-256, nom de paquet, code de version et certificat de signature.
+     */
+    private fun verifyUpdateApk(file: File, info: UpdateInfo): String? {
+        if (!file.isFile || file.length() < 1024) return "Le fichier téléchargé est vide ou incomplet."
+        if (info.sizeBytes > 0 && file.length() != info.sizeBytes) {
+            return "La taille du fichier ne correspond pas à celle annoncée par le serveur."
+        }
+        if (!info.sha256.isNullOrBlank() && !sha256(file).equals(info.sha256, ignoreCase = true)) {
+            return "L’empreinte de l’installateur est incorrecte. La mise à jour a été annulée."
+        }
+        val archive = packageManager.getPackageArchiveInfo(file.absolutePath, packageInfoFlags())
+            ?: return "Android ne reconnaît pas ce fichier comme une application."
+        if (archive.packageName != packageName) return "Cet installateur ne correspond pas à ORACXPRED."
+        val archiveCode = if (Build.VERSION.SDK_INT >= 28) {
+            archive.longVersionCode
+        } else {
+            @Suppress("DEPRECATION") archive.versionCode.toLong()
+        }
+        if (info.versionCode > 0 && archiveCode != info.versionCode) {
+            return "La version téléchargée ($archiveCode) ne correspond pas à celle annoncée (${info.versionCode})."
+        }
+        if (!sameSigningCertificate(archive)) {
+            return "La signature de cette mise à jour ne correspond pas à l’application installée. Téléchargez-la depuis le site officiel."
+        }
+        return null
+    }
+
+    private fun packageInfoFlags(): Int {
+        @Suppress("DEPRECATION")
+        return if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+    }
+
+    private fun sameSigningCertificate(archive: PackageInfo): Boolean {
+        val installed = runCatching {
+            packageManager.getPackageInfo(packageName, packageInfoFlags())
+        }.getOrNull() ?: return false
+        val installedDigests = signingDigests(installed)
+        return installedDigests.isNotEmpty() && signingDigests(archive).any { it in installedDigests }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun signingDigests(info: PackageInfo): Set<String> {
+        val signatures = if (Build.VERSION.SDK_INT >= 28) {
+            val signing = info.signingInfo ?: return emptySet()
+            if (signing.hasMultipleSigners()) signing.apkContentsSigners else signing.signingCertificateHistory
+        } else {
+            info.signatures ?: return emptySet()
+        }
+        return signatures.mapNotNull { signature ->
+            runCatching {
+                MessageDigest.getInstance("SHA-256").digest(signature.toByteArray())
+                    .joinToString("") { byte -> "%02x".format(byte) }
+            }.getOrNull()
+        }.toSet()
+    }
+
+    private fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        return digest.digest().joinToString("") { byte -> "%02x".format(byte) }
+    }
+
+    private fun formatUpdateSize(bytes: Long): String {
+        if (bytes <= 0) return ""
+        val mega = bytes / 1_048_576.0
+        return if (mega >= 0.1) {
+            String.format(java.util.Locale.FRANCE, "%.1f Mo", mega)
+        } else {
+            "${(bytes / 1024).coerceAtLeast(1)} Ko"
+        }
+    }
+
+    private fun updateProgressText(written: Long, total: Long): String = if (total > 0) {
+        String.format(java.util.Locale.FRANCE, "%.1f Mo sur %.1f Mo", written / 1_048_576.0, total / 1_048_576.0)
+    } else {
+        String.format(java.util.Locale.FRANCE, "%.1f Mo téléchargés", written / 1_048_576.0)
+    }
+
+    private fun showUpdateFailure(message: String, info: UpdateInfo) {
+        if (isFinishing || isDestroyed) return
+        AlertDialog.Builder(this)
+            .setTitle("Mise à jour interrompue")
+            .setMessage(message)
+            .setNegativeButton("Plus tard", null)
+            .setNeutralButton("Ouvrir le site") { _, _ -> openDownloadPage() }
+            .setPositiveButton("Réessayer") { _, _ -> installUpdate(info) }
             .show()
+    }
+
+    private fun launchUpdateInstaller(file: File) {
+        val uri = runCatching { FileProvider.getUriForFile(this, "$packageName.fileprovider", file) }.getOrNull()
+        if (uri == null) {
+            openDownloadPage()
+            Toast.makeText(this, "Installation depuis le site pour cette version.", Toast.LENGTH_LONG).show()
+            return
+        }
+        runCatching {
+            startActivity(Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            })
+        }.onFailure {
+            openDownloadPage()
+            Toast.makeText(this, "Impossible d’ouvrir l’installateur.", Toast.LENGTH_LONG).show()
+        }
     }
 
     /** Vérification manuelle depuis les paramètres, même si la mise à jour a été remise à plus tard. */
     private fun checkAppUpdateManually() {
         request("Vérification de la mise à jour…", { api.get("/api/app/config") }) { result ->
-            val latest = result.jsonOrNull()?.optJSONObject("config")?.optJSONObject("latest_android")
-            if (!result.ok || latest == null) {
+            val info = latestUpdate(result)
+            if (!result.ok || info == null) {
                 Toast.makeText(this, result.errorMessage("Impossible de vérifier la mise à jour. Réessayez plus tard."), Toast.LENGTH_LONG).show()
                 return@request
             }
-            val latestCode = latest.optLong("version_code", 0L)
-            val latestVersion = latest.optString("version").takeIf { it.isNotBlank() }
-            if (latestCode > installedVersionCode() && latestVersion != null) {
-                showUpdateDialog(latestVersion, latestCode)
+            val now = System.currentTimeMillis()
+            updatePrefs().edit()
+                .putLong("last_check_at", now)
+                .putLong("last_attempt_at", now)
+                .apply()
+            if (info.versionCode > installedVersionCode()) {
+                showUpdateDialog(info)
             } else {
                 AlertDialog.Builder(this)
                     .setTitle("Application à jour")
-                    .setMessage("ORACXPRED ${installedVersionName()} est la version la plus récente${if (latestVersion != null) " (publiée : $latestVersion)" else ""}.")
+                    .setMessage("ORACXPRED ${installedVersionName()} est la version la plus récente (publiée : ${info.version}).")
                     .setPositiveButton("Fermer", null)
                     .show()
             }
@@ -4353,7 +4796,8 @@ class MainActivity : Activity() {
         else {
             val remaining = java.util.concurrent.atomic.AtomicInteger(sessionCookies.size)
             sessionCookies.forEach { cookie ->
-                val httpOnly = if (cookie.isHttpOnly) "; HttpOnly" else ""
+                // HttpCookie.isHttpOnly() n’existe qu’à partir d’Android 7.0.
+                val httpOnly = if (Build.VERSION.SDK_INT >= 24 && cookie.isHttpOnly) "; HttpOnly" else ""
                 cookieJar.setCookie(SERVER_ORIGIN, "${cookie.name}=${cookie.value}; Path=/; Secure; SameSite=Lax$httpOnly") {
                     if (remaining.decrementAndGet() == 0) {
                         cookieJar.flush()
@@ -4718,6 +5162,15 @@ class MainActivity : Activity() {
     @Deprecated("Required to receive the Android document picker result")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_INSTALL_UPDATE) {
+            val info = pendingUpdate
+            pendingUpdate = null
+            if (info == null) return
+            val allowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls()
+            if (allowed) downloadUpdateApk(info)
+            else Toast.makeText(this, "Autorisation refusée · la mise à jour passera par le site.", Toast.LENGTH_LONG).show()
+            return
+        }
         if (requestCode == REQUEST_WEB_FILE_PICKER) {
             val results = if (resultCode != RESULT_OK) null else WebChromeClient.FileChooserParams.parseResult(resultCode, data)
             pendingWebFileCallback?.onReceiveValue(results)
@@ -5366,10 +5819,35 @@ class MainActivity : Activity() {
         navigateNative(route)
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        pendingUpdate?.let { info ->
+            outState.putString(STATE_UPDATE_VERSION, info.version)
+            outState.putLong(STATE_UPDATE_CODE, info.versionCode)
+            outState.putString(STATE_UPDATE_URL, info.downloadUrl)
+            outState.putString(STATE_UPDATE_SHA, info.sha256)
+            outState.putLong(STATE_UPDATE_SIZE, info.sizeBytes)
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         // Le flux reprend son rafraîchissement automatique au retour au premier plan.
         if (currentRoute == "home") scheduleFeedAutoRefresh()
+        // Certains réglages OEM ne renvoient pas onActivityResult : si
+        // l'autorisation vient d'être accordée, la mise à jour reprend ici.
+        resumePendingUpdateIfAllowed()
+        // Une application peut rester ouverte plusieurs jours : on revérifie la
+        // version au retour au premier plan, sans requête si le dernier contrôle
+        // date de moins de 6 h.
+        checkForAppUpdate()
+    }
+
+    private fun resumePendingUpdateIfAllowed() {
+        val info = pendingUpdate ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) return
+        pendingUpdate = null
+        downloadUpdateApk(info)
     }
 
     override fun onPause() {
@@ -5393,6 +5871,16 @@ class MainActivity : Activity() {
         pronosticPulse?.cancel()
         pronosticPulse = null
         clearBusyViews()
+        // Ferme les fenêtres de mise à jour et interrompt le téléchargement en
+        // cours : sans cela, une rotation laisserait une fenêtre orpheline.
+        updateDownloadId++
+        pendingUpdate = null
+        updateCheckInFlight = false
+        runCatching { updateDialog?.dismiss() }
+        runCatching { updateProgress?.dismiss() }
+        updateDialog = null
+        updateProgress = null
+        updateExecutor.shutdownNow()
         executor.shutdownNow()
         longExecutor.shutdownNow()
         logoExecutor.shutdownNow()
@@ -6161,8 +6649,12 @@ internal class CancelToken {
 
     fun cancel() {
         cancelled = true
-        connections.toList().forEach { runCatching { it.disconnect() } }
-        connections.clear()
+        // KeySetView.clear() exige Android 7.0 ; remove() fonctionne depuis
+        // le niveau d’API minimal de l’application.
+        connections.toList().forEach { connection ->
+            runCatching { connection.disconnect() }
+            connections.remove(connection)
+        }
     }
 }
 

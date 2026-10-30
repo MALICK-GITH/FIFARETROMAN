@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta
 import json
 
-from flask import Blueprint, jsonify, request, session, url_for
+from flask import Blueprint, current_app, jsonify, request, session, url_for
 from functools import wraps
 from sqlalchemy import or_
 
@@ -15,7 +15,10 @@ from models import (
 from oracxpred_utils import read_profile_photo, delete_profile_photo, prediction_contact_details
 from prediction_manager import log_action
 from user_purge import UserPurgeError, purge_user
-from app_version import ANDROID_APP_VERSION, ANDROID_APP_VERSION_CODE
+from app_version import (
+    ANDROID_APP_VERSION, ANDROID_APP_VERSION_CODE,
+    ANDROID_APK_DOWNLOAD_PATH, android_apk_metadata,
+)
 
 api_bp = Blueprint('mobile_api', __name__)
 
@@ -645,13 +648,18 @@ def api_update_push_preferences():
 def api_app_config():
     from push_notifications import status as push_status
 
-    return jsonify(success=True, config={
+    apk = android_apk_metadata(current_app.static_folder)
+    response = jsonify(success=True, config={
         'name': 'ORACXPRED', 'version': '1', 'theme_color': '#5b64d8',
         'supported_platforms': ['android'], 'push_configured': push_status()['configured'],
         'latest_android': {
             'version': ANDROID_APP_VERSION,
             'version_code': ANDROID_APP_VERSION_CODE,
-            'download_url': '/telecharger',
+            # Le binaire, pas la page HTML /telecharger.
+            'download_url': ANDROID_APK_DOWNLOAD_PATH,
+            'available': apk['available'],
+            'size_bytes': apk['size_bytes'],
+            'sha256': apk['sha256'],
         },
         'features': {
             'notifications': True, 'match_following': True, 'coupon_history': True,
@@ -660,3 +668,7 @@ def api_app_config():
         },
         'prediction_offers': prediction_contact_details(),
     })
+    # Une réponse mise en cache par un proxy empêcherait les appareils de voir
+    # une nouvelle version pendant plusieurs heures.
+    response.headers['Cache-Control'] = 'no-store, max-age=0'
+    return response
