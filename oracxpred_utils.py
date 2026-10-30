@@ -5,10 +5,12 @@ Gestion des uploads, sessions persistantes, sauvegardes, etc.
 """
 
 import os
+import re
 import uuid
 import hashlib
 import json
 import shutil
+import urllib.parse
 from datetime import datetime, timedelta
 from werkzeug.utils import secure_filename
 from flask import current_app
@@ -353,3 +355,31 @@ def check_and_expire_subscriptions():
     
     db.session.commit()
     return count
+
+
+# ========== OFFRES DE PRÉDICTIONS ==========
+
+PREDICTION_OFFERS = ((10, 750), (20, 1500))
+
+
+def prediction_contact_details():
+    """Coordonnées du support et liens WhatsApp par offre; numéro via ADMIN_WHATSAPP."""
+    number = re.sub(r"\D", "", os.getenv("ADMIN_WHATSAPP", "2250100150593"))
+    message = "Bonjour, je souhaite acheter des prédictions : 10 pour 750 FCFA ou 20 pour 1500 FCFA."
+    custom_message = "Bonjour, je souhaite discuter d'une offre personnalisée de prédictions."
+    url = f"https://wa.me/{number}?text={urllib.parse.quote(message)}" if number else None
+    custom_url = f"https://wa.me/{number}?text={urllib.parse.quote(custom_message)}" if number else None
+    offers = []
+    for credits, price in PREDICTION_OFFERS:
+        text = f"Bonjour, je souhaite acheter {credits} prédictions pour {price} FCFA."
+        offers.append({
+            "credits": credits,
+            "price_fcfa": price,
+            "label": f"{credits} prédictions",
+            "whatsapp_url": f"https://wa.me/{number}?text={urllib.parse.quote(text)}" if number else None,
+        })
+    offers.append({"credits": None, "price_fcfa": None, "label": "Offre personnalisée",
+                   "whatsapp_url": custom_url})
+    return {"number": number or None, "url": url, "custom_url": custom_url,
+            "prices": [{"credits": credits, "price_fcfa": price} for credits, price in PREDICTION_OFFERS],
+            "offers": offers}

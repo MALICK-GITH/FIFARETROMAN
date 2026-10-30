@@ -266,6 +266,7 @@ class MainActivity : Activity() {
     private var analysisMatch: JSONObject? = null
     private var predictionImageData: JSONObject? = null
     private var predictionImageMatchId: String? = null
+    private var pronosticPulse: ValueAnimator? = null
     private var assistantMessages = JSONArray()
     private var pendingExport: Pair<String, String>? = null
     private var pendingGallerySave: File? = null
@@ -1474,6 +1475,12 @@ class MainActivity : Activity() {
             }
             val doc = org.jsoup.Jsoup.parse(result.body)
             val zone = doc.selectFirst("#prediction-zone, .detail-prediction")
+            if (zone != null && zone.text().contains("Plus de prédictions disponibles", ignoreCase = true)) {
+                // Ni essai ni crédit : le serveur renvoie les forfaits, on les
+                // présente nativement plutôt que comme un bloc de texte.
+                showOffers(origin = "analysis", matchId = matchId)
+                return@request
+            }
             val token = zone?.selectFirst("input[name=confirmation_token]")?.attr("value")
             if (!token.isNullOrBlank()) {
                 val prompt = zone.text().ifBlank { "La consultation peut utiliser un crédit ou votre essai gratuit." }
@@ -1495,10 +1502,27 @@ class MainActivity : Activity() {
                         }
                     }.show()
             } else {
-                val text = zone?.text()?.takeIf(String::isNotBlank)
-                    ?: doc.selectFirst("main")?.text()?.takeIf(String::isNotBlank)
-                    ?: doc.body().text()
-                showAnalysisNative(text, "Analyse du match", matchId)
+                val zoneText = zone?.text().orEmpty()
+                when {
+                    // Accès déjà payé (essai ou crédit consommé sur ce match) ou
+                    // compte administrateur : le serveur renvoie directement la
+                    // prédiction structurée, sans jeton de confirmation.
+                    zone != null && zone.selectFirst(".pl-consensus, .pl-model, .pl-prob, .pl-provenance") != null ->
+                        showMatchAnalysisText(result.body, result.errorMessage("L’analyse n’a pas pu être chargée."), matchId)
+                    zoneText.contains("Connectez-vous", ignoreCase = true) || zoneText.contains("Se connecter", ignoreCase = true) ->
+                        showLogin("Connectez-vous pour consulter cette analyse.")
+                    zoneText.contains("désactivé", ignoreCase = true) -> {
+                        clearContent()
+                        sectionTitle("Compte désactivé", "Accès aux prédictions suspendu")
+                        content.addView(messageCard(zoneText), fullWidth())
+                    }
+                    else -> {
+                        val text = zoneText.takeIf(String::isNotBlank)
+                            ?: doc.selectFirst("main")?.text()?.takeIf(String::isNotBlank)
+                            ?: doc.body().text()
+                        showAnalysisNative(text, "Analyse du match", matchId)
+                    }
+                }
             }
         }
     }
@@ -1531,7 +1555,8 @@ class MainActivity : Activity() {
 
         val consensus = zone.selectFirst(".pl-consensus")
         val consensusCard = cardColumn()
-        consensusCard.addView(label("PRONOSTIC PRINCIPAL", 11f, LIME, bold = true))
+        val consensusBadge = label("PRONOSTIC PRINCIPAL", 11f, LIME, bold = true)
+        consensusCard.addView(consensusBadge)
         val selection = consensus?.selectFirst("b")?.text().orEmpty().ifBlank { "Analyse disponible" }
         val market = consensus?.selectFirst("span")?.text().orEmpty()
         val confidence = consensus?.selectFirst("em")?.text().orEmpty()
@@ -1632,10 +1657,13 @@ class MainActivity : Activity() {
         content.addView(readingCard, fullWidth().also { it.bottomMargin = dp(10) })
 
         if (consensus?.hasClass("empty") != true) {
-            consensusCard.addView(label(selection, 23f, WHITE, bold = true).withMargin(top = 7))
+            val consensusPick = label(selection, 23f, WHITE, bold = true)
+            consensusCard.addView(consensusPick.withMargin(top = 7))
             if (market.isNotBlank()) consensusCard.addView(label(market, 13f, WHITE).withMargin(top = 4))
             if (confidence.isNotBlank()) consensusCard.addView(label(confidence, 13f, LIME, bold = true).withMargin(top = 5))
             content.addView(consensusCard, fullWidth().also { it.bottomMargin = dp(10) })
+            // Le pronostic principal clignote doucement pour être remarqué.
+            startPronosticPulse(consensusCard, consensusBadge, consensusPick)
         }
 
         val probs = zone.select(".pl-prob")
@@ -1670,6 +1698,39 @@ class MainActivity : Activity() {
         })
         pronosticActions.add(menuRow(R.drawable.ic_history, "Retour aux informations du match", null) { backToMatch(matchId) })
         content.addView(actionGroup(pronosticActions), fullWidth().also { it.topMargin = dp(10) })
+    }
+
+    /** Fait clignoter le pronostic principal pour qu’il soit remarqué. */
+    private fun startPronosticPulse(card: LinearLayout, badge: TextView, pick: TextView) {
+        pronosticPulse?.cancel()
+        val stroke = GradientDrawable().apply {
+            setColor(PANEL)
+            cornerRadius = dp(18).toFloat()
+            setStroke(dp(2), LIME)
+        }
+        card.background = stroke
+        pronosticPulse = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 900
+            repeatMode = ValueAnimator.REVERSE
+            repeatCount = ValueAnimator.INFINITE
+            addUpdateListener { animation ->
+                val t = animation.animatedValue as Float
+                pick.setTextColor(blendColor(WHITE, LIME, t))
+                badge.alpha = 0.4f + 0.6f * (1f - t)
+                stroke.setStroke(dp(2), blendColor(LIME, LINE, t))
+            }
+            start()
+        }
+    }
+
+    private fun blendColor(from: Int, to: Int, t: Float): Int {
+        val k = t.coerceIn(0f, 1f)
+        return Color.argb(
+            (Color.alpha(from) + (Color.alpha(to) - Color.alpha(from)) * k).toInt(),
+            (Color.red(from) + (Color.red(to) - Color.red(from)) * k).toInt(),
+            (Color.green(from) + (Color.green(to) - Color.green(from)) * k).toInt(),
+            (Color.blue(from) + (Color.blue(to) - Color.blue(from)) * k).toInt()
+        )
     }
 
     /** Analyse technique du même chargement : aucune requête, aucun crédit. */
@@ -2055,6 +2116,145 @@ class MainActivity : Activity() {
         return null
     }
 
+    /**
+     * Rechargement des prédictions : offres lisibles, choix explicite puis
+     * discussion WhatsApp avec l’administrateur. Affiché quand un compte n’a
+     * plus de crédit ni d’essai, et depuis le profil.
+     */
+    private fun showOffers(origin: String = "profile", matchId: String? = null) {
+        if (!hasSession()) {
+            showLogin("Connectez-vous pour recharger vos prédictions.")
+            return
+        }
+        updateNavActive(when (origin) { "coupon" -> "coupon"; "analysis" -> "analysis"; else -> "profile" })
+        clearContent()
+        sectionTitle("Plus de prédictions", "Choisissez une offre, puis validez sur WhatsApp")
+
+        val intro = cardColumn()
+        intro.addView(label("RECHARGE", 11f, LIME, bold = true))
+        intro.addView(label(
+            when (origin) {
+                "analysis" -> "Votre essai est utilisé et votre solde est vide."
+                "coupon" -> "Aucun crédit restant pour générer un coupon."
+                else -> "Ajoutez des prédictions à votre compte."
+            }, 17f, WHITE, bold = true
+        ).withMargin(top = 6))
+        intro.addView(label("Choisissez un forfait ci-dessous : WhatsApp s’ouvre avec votre demande déjà rédigée. L’administrateur crédite votre compte dès que le paiement est confirmé.", 13f, MUTED).withMargin(top = 6))
+        content.addView(intro, fullWidth().also { it.bottomMargin = dp(14) })
+
+        val plansHost = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(plansHost, fullWidth())
+        plansHost.addView(messageCard("Chargement des offres…"), fullWidth())
+
+        var plans = JSONArray()
+        var selected = 0
+        var refreshPlans: () -> Unit = {}
+        val cta = actionButton("Chargement des offres…") {}
+        cta.isEnabled = false
+
+        fun offerCredits(plan: JSONObject): Int = plan.optInt("credits", 0)
+        fun offerPrice(plan: JSONObject): Int = plan.optInt("price_fcfa", 0)
+
+        fun planCard(index: Int, plan: JSONObject): View {
+            val credits = offerCredits(plan)
+            val price = offerPrice(plan)
+            val chosen = index == selected
+            val title = if (credits > 0) "$credits PRÉDICTIONS" else "OFFRE PERSONNALISÉE"
+            val detail = if (credits > 0) "${price} FCFA · ${price / credits} FCFA la prédiction"
+            else "Volume et tarif à convenir avec l’administrateur"
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(16), dp(15), dp(16), dp(15))
+                background = GradientDrawable().apply {
+                    setColor(if (chosen) SOFT_PURPLE else PANEL)
+                    cornerRadius = dp(16).toFloat()
+                    setStroke(dp(if (chosen) 2 else 1), if (chosen) LIME else LINE)
+                }
+                isClickable = true
+                isFocusable = true
+                contentDescription = "$title, $detail"
+                setOnClickListener {
+                    if (selected != index) { selected = index; refreshPlans() }
+                }
+            }
+            val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            texts.addView(label(title, 16f, if (chosen) ACCENT_DARK else WHITE, bold = true))
+            texts.addView(label(detail, 12f, MUTED).withMargin(top = 4))
+            card.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+            val mark = TextView(this).apply {
+                text = if (chosen) "✓" else ""
+                textSize = 14f
+                gravity = Gravity.CENTER
+                setTextColor(Color.WHITE)
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    if (chosen) setColor(ACCENT_DARK) else setStroke(dp(2), LINE)
+                }
+            }
+            card.addView(mark, LinearLayout.LayoutParams(dp(26), dp(26)).apply { leftMargin = dp(12) })
+            return card
+        }
+
+        refreshPlans = {
+            plansHost.removeAllViews()
+            for (i in 0 until plans.length()) {
+                val plan = plans.optJSONObject(i) ?: continue
+                plansHost.addView(planCard(i, plan), fullWidth().also { it.bottomMargin = dp(10) })
+            }
+            val plan = plans.optJSONObject(selected)
+            cta.text = when {
+                plan == null -> "Continuer sur WhatsApp"
+                offerCredits(plan) > 0 -> "Continuer sur WhatsApp · ${offerPrice(plan)} FCFA"
+                else -> "Discuter de mon offre sur WhatsApp"
+            }
+            cta.isEnabled = plan != null
+            cta.setOnClickListener {
+                val url = plans.optJSONObject(selected)?.optString("whatsapp_url").orEmpty()
+                if (url.isNotBlank()) openExternalLink(url)
+            }
+        }
+
+        content.addView(cta, fullWidth().also { it.topMargin = dp(4) })
+        content.addView(label("Le paiement se règle directement avec l’administrateur sur WhatsApp. Vos crédits sont ajoutés à votre compte après sa confirmation.", 12f, MUTED).withMargin(top = 10))
+        content.addView(secondaryButton(
+            when (origin) { "analysis" -> "Retour au match"; "coupon" -> "Retour au générateur"; else -> "Retour au profil" }
+        ) {
+            when (origin) {
+                "analysis" -> if (!matchId.isNullOrBlank()) backToMatch(matchId) else showMatches(true)
+                "coupon" -> showCouponForm()
+                else -> showMore()
+            }
+        }, fullWidth().also { it.topMargin = dp(8) })
+
+        fun localOffers(): JSONArray {
+            // Repli hors ligne : mêmes tarifs que /subscription, même numéro par défaut.
+            val number = "2250100150593"
+            fun plan(credits: Int?, price: Int?, text: String) = JSONObject()
+                .put("credits", credits ?: JSONObject.NULL)
+                .put("price_fcfa", price ?: JSONObject.NULL)
+                .put("whatsapp_url", "https://wa.me/$number?text=${Uri.encode(text)}")
+            return JSONArray().apply {
+                put(plan(10, 750, "Bonjour, je souhaite acheter 10 prédictions pour 750 FCFA."))
+                put(plan(20, 1500, "Bonjour, je souhaite acheter 20 prédictions pour 1500 FCFA."))
+                put(plan(null, null, "Bonjour, je souhaite discuter d'une offre personnalisée de prédictions."))
+            }
+        }
+
+        request("Chargement des offres…", { api.get("/api/app/config") }) { result ->
+            val serverPlans = result.jsonOrNull()?.optJSONObject("config")
+                ?.optJSONObject("prediction_offers")?.optJSONArray("offers")
+            plans = serverPlans?.takeIf { it.length() > 0 } ?: localOffers()
+            if (selected >= plans.length()) selected = 0
+            refreshPlans()
+        }
+    }
+
+    private fun openExternalLink(url: String) {
+        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+            .onFailure { Toast.makeText(this, "Aucune application ne peut ouvrir ce lien.", Toast.LENGTH_LONG).show() }
+    }
+
     private fun showCouponForm() {
         updateNavActive("coupon")
         clearContent()
@@ -2197,8 +2397,8 @@ class MainActivity : Activity() {
                 return@actionButton
             }
             if (!isAdminAccount && availableCredits != null && availableCredits!! <= 0 && !trialAvailable) {
-                Toast.makeText(this, "Aucun crédit disponible. Rechargez vos prédictions pour générer un coupon.", Toast.LENGTH_LONG).show()
-                openPortal("/subscription")
+                Toast.makeText(this, "Aucun crédit disponible. Choisissez une offre pour recharger votre compte.", Toast.LENGTH_LONG).show()
+                showOffers(origin = "coupon")
                 return@actionButton
             }
             val payload = JSONObject()
@@ -2238,7 +2438,7 @@ class MainActivity : Activity() {
                 showCouponForm()
                 content.addView(messageCard(message + if (serverText.isNotBlank()) "\n$serverText" else ""), fullWidth().also { it.topMargin = dp(8) })
                 if (result.status == 403) {
-                    content.addView(actionButton("Recharger mes prédictions") { openPortal("/subscription") }, fullWidth().also { it.topMargin = dp(8) })
+                    content.addView(actionButton("Recharger mes prédictions") { showOffers(origin = "coupon") }, fullWidth().also { it.topMargin = dp(8) })
                 }
                 content.addView(actionButton("Réessayer avec les mêmes options") { generateCoupon(JSONObject(lastCouponSettings.toString())) }, fullWidth().also { it.topMargin = dp(7) })
                 val contact = json?.optJSONObject("contact")
@@ -2928,7 +3128,7 @@ class MainActivity : Activity() {
             val trialNote = label("", 12f, LIME, bold = true)
             trialNote.visibility = View.GONE
             content.addView(trialNote, fullWidth().also { it.bottomMargin = dp(12) })
-            content.addView(profileCta("Obtenir des prédictions", "Accéder à mes pronostics") { openPortal("/subscription") }, fullWidth().also { it.bottomMargin = dp(20) })
+            content.addView(profileCta("Obtenir des prédictions", "Choisir une offre et contacter l’administrateur") { showOffers(origin = "profile") }, fullWidth().also { it.bottomMargin = dp(20) })
             val generation = contentGeneration
             executor.execute {
                 val summary = accountSummary()
@@ -2985,7 +3185,7 @@ class MainActivity : Activity() {
             content.addView(label("Mon compte", 15f, WHITE, bold = true).withMargin(top = 2, bottom = 8))
             val accountRows = mutableListOf<View>()
             accountRows.add(menuRow(R.drawable.ic_person, "Modifier mon profil", "Nom, e-mail et photo") { openPortal("/profile") })
-            val creditsRow = menuRow(R.drawable.ic_card, "Crédits et forfaits", "Solde et rechargement des prédictions") { openPortal("/subscription") }
+            val creditsRow = menuRow(R.drawable.ic_card, "Crédits et forfaits", "Choisir une offre et contacter l’administrateur") { showOffers(origin = "profile") }
             accountRows.add(creditsRow)
             tutorialAnchors["profile.credits"] = creditsRow
             accountRows.add(menuRow(R.drawable.ic_bell, "Alertes et notifications", "Messages du compte et rappels de match") { showNotifications() })
@@ -4305,8 +4505,7 @@ class MainActivity : Activity() {
 
     private fun navigateNative(path: String) {
         if (path.startsWith("https://", ignoreCase = true)) {
-            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(path))) }
-                .onFailure { Toast.makeText(this, "Aucune application ne peut ouvrir ce lien.", Toast.LENGTH_LONG).show() }
+            openExternalLink(path)
             return
         }
         when {
@@ -4316,7 +4515,7 @@ class MainActivity : Activity() {
             path == "/suivi" || path == "tracking" -> showTracking()
             path == "/contest" -> showContest()
             path == "/profile" || path == "profile" -> showMore()
-            path == "/subscription" || path == "subscription" -> openPortal("/subscription")
+            path == "/subscription" || path == "subscription" -> showOffers(origin = "profile")
             path == "history" || path == "/history" -> showHistory()
             path == "notifications" || path == "/notifications" || path == "/notifications/center" -> showNotifications()
             path.startsWith("/admin/") -> openAdminPage(path)
@@ -4840,6 +5039,8 @@ class MainActivity : Activity() {
     }
     private fun clearContent() {
         contentGeneration++
+        pronosticPulse?.cancel()
+        pronosticPulse = null
         content.removeAllViews()
         // Les repères du tutoriel pointent vers les vues de l'écran précédent.
         tutorialAnchors.clear()
@@ -5166,6 +5367,8 @@ class MainActivity : Activity() {
         adminWebView?.destroy()
         adminWebView = null
         busyCancelToken?.cancel()
+        pronosticPulse?.cancel()
+        pronosticPulse = null
         clearBusyViews()
         executor.shutdownNow()
         longExecutor.shutdownNow()

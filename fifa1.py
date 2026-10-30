@@ -71,7 +71,7 @@ from prediction_manager import (
 )
 from oracxpred_utils import (
     get_user_from_session_token, ensure_user_unique_id, check_and_expire_subscriptions,
-    cleanup_expired_sessions
+    cleanup_expired_sessions, prediction_contact_details
 )
 from user_purge import UserPurgeError, purge_user
 from app_version import ANDROID_APP_VERSION
@@ -1486,17 +1486,6 @@ def consume_prediction_credit(user, match_id):
     except Exception:
         db.session.rollback()
         return bool(CreditPredictionAccess.query.filter_by(user_id=user.id, match_id=match_id).first())
-
-
-def prediction_contact_details():
-    """Coordonnées et tarifs du support; le numéro se configure via ADMIN_WHATSAPP."""
-    number = re.sub(r"\D", "", os.getenv("ADMIN_WHATSAPP", "2250100150593"))
-    message = "Bonjour, je souhaite acheter des prédictions : 10 pour 750 FCFA ou 20 pour 1500 FCFA."
-    custom_message = "Bonjour, je souhaite discuter d'une offre personnalisée de prédictions."
-    url = f"https://wa.me/{number}?text={urllib.parse.quote(message)}" if number else None
-    custom_url = f"https://wa.me/{number}?text={urllib.parse.quote(custom_message)}" if number else None
-    return {"number": number or None, "url": url, "custom_url": custom_url,
-            "prices": [{"credits": 10, "price_fcfa": 750}, {"credits": 20, "price_fcfa": 1500}]}
 
 
 def prediction_contact_html():

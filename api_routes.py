@@ -12,7 +12,7 @@ from models import (
     CreditPredictionAccess, PredictionConsultation, TrackingCoupon,
     TrackedPrediction, UserMatchFollow, BackupLog, CollectedMatch, PushDevice,
 )
-from oracxpred_utils import read_profile_photo, delete_profile_photo
+from oracxpred_utils import read_profile_photo, delete_profile_photo, prediction_contact_details
 from prediction_manager import log_action
 from user_purge import UserPurgeError, purge_user
 from app_version import ANDROID_APP_VERSION, ANDROID_APP_VERSION_CODE
@@ -658,4 +658,5 @@ def api_app_config():
             'profile_photo': True, 'admin': True, 'push_notifications': True,
             'push_preferences': True,
         },
+        'prediction_offers': prediction_contact_details(),
     })
