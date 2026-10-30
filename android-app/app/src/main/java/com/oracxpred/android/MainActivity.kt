@@ -275,6 +275,7 @@ class MainActivity : Activity() {
     private var profileAvatarUrl: String? = null
     private var profileDisplayName = ""
     private var isAdminAccount = false
+    private var trialPredictionAvailable = false
     private var currentUserId: Int? = null
     private var adminWebView: WebView? = null
     private var lastCouponSettings = JSONObject()
@@ -676,6 +677,20 @@ class MainActivity : Activity() {
         toolbar.addView(feedStatusLabel, LinearLayout.LayoutParams(0, -2, 1f))
         if (isAdminAccount) toolbar.addView(secondaryButton("Admin") { showAdminMenu() }, LinearLayout.LayoutParams(-2, dp(46)))
         content.addView(toolbar, fullWidth().also { it.bottomMargin = dp(12) })
+        if (trialPredictionAvailable && !isAdminAccount) {
+            val banner = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(15), dp(13), dp(15), dp(13))
+                background = GradientDrawable().apply {
+                    setColor(SOFT_PURPLE)
+                    cornerRadius = dp(14).toFloat()
+                    setStroke(dp(1), LINE)
+                }
+            }
+            banner.addView(label("🎁 Votre prédiction d’essai gratuite est disponible", 14f, ACCENT_DARK, bold = true))
+            banner.addView(label("Ouvrez un match puis confirmez : cette prédiction vous est offerte, une seule fois, sans paiement.", 12f, MUTED).withMargin(top = 4))
+            content.addView(banner, fullWidth().also { it.bottomMargin = dp(12) })
+        }
         val leagues = (0 until matches.length()).mapNotNull { matches.optJSONObject(it)?.let(::leagueOf) }.distinct().sorted()
         val sports = (0 until matches.length()).mapNotNull { matches.optJSONObject(it)?.let(::sportOf) }.distinct().sorted()
         val logos = LinkedHashMap<String, String>()
@@ -1462,14 +1477,20 @@ class MainActivity : Activity() {
             val token = zone?.selectFirst("input[name=confirmation_token]")?.attr("value")
             if (!token.isNullOrBlank()) {
                 val prompt = zone.text().ifBlank { "La consultation peut utiliser un crédit ou votre essai gratuit." }
+                val usingTrial = prompt.contains("essai gratuit", ignoreCase = true) ||
+                    prompt.contains("essai d’essai", ignoreCase = true)
                 AlertDialog.Builder(this)
-                    .setTitle("Confirmer l’analyse")
+                    .setTitle(if (usingTrial) "🎁 Utiliser votre prédiction d’essai" else "Confirmer l’analyse")
                     .setMessage(prompt)
                     .setNegativeButton("Annuler", null)
                     .setPositiveButton("Confirmer et analyser") { _, _ ->
                         request("Calcul de l’analyse IA…", longRunning = true, task = { api.postForm("/match/$matchId", mapOf("confirmation_token" to token)) }) { analysis ->
                             // Le jeton vient d'être consommé : la page en cache ne sert plus.
                             invalidateMatchPage()
+                            if (analysis.body.contains("essai utilisée", ignoreCase = true)) {
+                                trialPredictionAvailable = false
+                                invalidateSessionCaches()
+                            }
                             showMatchAnalysisText(analysis.body, analysis.errorMessage("L’analyse n’a pas pu être chargée."), matchId)
                         }
                     }.show()
@@ -2903,7 +2924,10 @@ class MainActivity : Activity() {
             statValues["consultations"] = consultations.second
             statValues["type"] = accountType.second
             content.addView(statRow(remaining.first, used.first), fullWidth().also { it.bottomMargin = dp(11) })
-            content.addView(statRow(consultations.first, accountType.first), fullWidth().also { it.bottomMargin = dp(18) })
+            content.addView(statRow(consultations.first, accountType.first), fullWidth().also { it.bottomMargin = dp(12) })
+            val trialNote = label("", 12f, LIME, bold = true)
+            trialNote.visibility = View.GONE
+            content.addView(trialNote, fullWidth().also { it.bottomMargin = dp(12) })
             content.addView(profileCta("Obtenir des prédictions", "Accéder à mes pronostics") { openPortal("/subscription") }, fullWidth().also { it.bottomMargin = dp(20) })
             val generation = contentGeneration
             executor.execute {
@@ -2939,6 +2963,10 @@ class MainActivity : Activity() {
                     credits?.let {
                         statValues["remaining"]?.text = formatCount(it.optInt("available", 0))
                         statValues["consultations"]?.text = formatCount(it.optInt("consulted_today", 0))
+                        if (!isAdminAccount && it.optBoolean("trial_available")) {
+                            trialNote.text = "🎁 Essai gratuit disponible · ouvrez un match pour l’utiliser"
+                            trialNote.visibility = View.VISIBLE
+                        }
                     }
                     val usedValue = usedFromPortal?.takeIf(String::isNotBlank)
                         ?: credits?.optString("predictions_used")?.takeIf { it.isNotBlank() && it != "null" }
@@ -3948,11 +3976,12 @@ class MainActivity : Activity() {
     }
 
     private fun refreshAccountRole(after: (() -> Unit)? = null) {
-        if (!hasSession()) { isAdminAccount = false; applyAuthNavigation(); after?.invoke(); return }
+        if (!hasSession()) { isAdminAccount = false; trialPredictionAvailable = false; applyAuthNavigation(); after?.invoke(); return }
         executor.execute {
             // L’API JSON donne le rôle et le nom sans analyser le HTML.
             val apiResult = profileSnapshot()
             val profile = apiResult?.takeIf { it.ok }?.jsonOrNull()?.optJSONObject("profile")
+            val summary = accountSummary()?.takeIf { it.ok }?.jsonOrNull()
             val admin = if (profile != null) {
                 profile.optBoolean("is_admin")
             } else {
@@ -3968,6 +3997,7 @@ class MainActivity : Activity() {
                 }.getOrDefault(false)
             }
             val username = profile?.optString("username")?.takeIf { it.isNotBlank() }
+            val trialAvailable = summary?.optJSONObject("credits")?.optBoolean("trial_available")
             val userId = profile?.optInt("id", 0)?.takeIf { it > 0 }
             val expired = apiResult?.status == 401
             mainHandler.post {
@@ -3977,6 +4007,7 @@ class MainActivity : Activity() {
                     return@post
                 }
                 isAdminAccount = admin
+                if (trialAvailable != null) trialPredictionAvailable = trialAvailable && !admin
                 if (userId != null) currentUserId = userId
                 // Une session restaurée sans nouvelle connexion garde elle
                 // aussi sa progression de tutoriel propre au compte.
@@ -4152,6 +4183,7 @@ class MainActivity : Activity() {
         getSharedPreferences("secure_login", MODE_PRIVATE).edit().remove("cookies").apply()
         statusText.text = "Connexion requise"
         isAdminAccount = false
+        trialPredictionAvailable = false
         currentUserId = null
         profileAvatarUrl = null
         profileDisplayName = ""
@@ -4556,6 +4588,7 @@ class MainActivity : Activity() {
                 }
             }
         }, fullWidth())
+        content.addView(label("🎁 Chaque nouveau compte reçoit 1 prédiction d’essai gratuite, utilisable sur le match de votre choix.", 12f, LIME, bold = true).withMargin(top = 10))
         content.addView(secondaryButton("Créer un compte") { showRegister() }, fullWidth().also { it.topMargin = dp(8) })
         content.addView(label("Les identifiants sont envoyés au serveur de production en HTTPS.", 12f, MUTED).withMargin(top = 12))
     }
@@ -4563,6 +4596,7 @@ class MainActivity : Activity() {
     private fun showRegister() {
         clearContent()
         sectionTitle("Créer un compte", "Votre compte sera enregistré sur le serveur ORACXPRED")
+        content.addView(messageCard("🎁 1 prédiction d’essai incluse. Dès l’inscription, ouvrez un match et confirmez : votre première prédiction est offerte, sans paiement."), fullWidth().also { it.bottomMargin = dp(12) })
         val form = cardColumn()
         fun input(hintText: String, password: Boolean = false): EditText = inputField().apply {
             hint = hintText

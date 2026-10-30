@@ -2,7 +2,7 @@
 
 COUPON_TEMPLATE = r'''<!doctype html>
 <html lang="fr">
-<head><link rel="icon" href="/static/assets/oracxpred-profile-logo.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/static/assets/oracxpred-profile-logo.svg"><link rel="manifest" href="/static/manifest.webmanifest"><meta name="theme-color" content="#5b64d8">
+<head><link rel="icon" href="/static/assets/oracxpred-icon-2026.png" type="image/png"><link rel="apple-touch-icon" href="/static/assets/apple-touch-icon-2026.png"><link rel="manifest" href="/static/manifest.webmanifest"><meta name="theme-color" content="#5b64d8">
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#0b1020"><title>Luna — Générateur de coupons</title>
   <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -117,7 +117,7 @@ COUPON_TEMPLATE = r'''<!doctype html>
     const canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;
     const ctx=canvas.getContext('2d');
     const roundRect=(x,y,w,h,r,fill,stroke)=>{ctx.beginPath();ctx.roundRect(x,y,w,h,r);if(fill){ctx.fillStyle=fill;ctx.fill()}if(stroke){ctx.strokeStyle=stroke;ctx.lineWidth=2;ctx.stroke()}};
-    const [logos,signature]=await Promise.all([Promise.all(picks.flatMap(p=>[[p.home_logo,p.home_logo_fallback],[p.away_logo,p.away_logo_fallback],[p.league_logo,null]].map(([src,fallback])=>loadCouponLogo(src,fallback)))),loadCouponLogo('/static/assets/oracxpred-profile-logo.svg',null)]);
+    const [logos,signature]=await Promise.all([Promise.all(picks.flatMap(p=>[[p.home_logo,p.home_logo_fallback],[p.away_logo,p.away_logo_fallback],[p.league_logo,null]].map(([src,fallback])=>loadCouponLogo(src,fallback)))),loadCouponLogo('/static/assets/oracxpred-icon-2026.png',null)]);
     ctx.fillStyle='#f3f4fb';ctx.fillRect(0,0,width,height);roundRect(28,26,width-56,height-52,28,'#fff','#e5e7f0');
     const gradient=ctx.createLinearGradient(32,28,width-32,236);gradient.addColorStop(0,'#667eea');gradient.addColorStop(1,'#764ba2');roundRect(32,30,width-64,210,24,gradient);
     ctx.fillStyle='rgba(255,255,255,.12)';ctx.beginPath();ctx.arc(946,110,126,0,Math.PI*2);ctx.fill();ctx.beginPath();ctx.arc(1020,48,75,0,Math.PI*2);ctx.fill();

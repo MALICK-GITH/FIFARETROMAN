@@ -24,7 +24,6 @@ from prediction_manager import log_action
 
 user_bp = Blueprint('user', __name__)
 
-
 @user_bp.route('/register', methods=['GET', 'POST'])
 def user_register():
     """Inscription utilisateur avec upload de photo"""
@@ -519,7 +518,7 @@ def get_template(name):
 USER_REGISTER_TEMPLATE = None  # Sera chargé dynamiquement
 USER_LOGIN_TEMPLATE = None  # Sera chargé dynamiquement
 USER_PROFILE_TEMPLATE = """<!doctype html>
-<html lang="fr"><head><link rel="icon" href="/static/assets/oracxpred-profile-logo.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/static/assets/oracxpred-profile-logo.svg"><link rel="manifest" href="/static/manifest.webmanifest"><meta name="theme-color" content="#5b64d8"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<html lang="fr"><head><link rel="icon" href="/static/assets/oracxpred-icon-2026.png" type="image/png"><link rel="apple-touch-icon" href="/static/assets/apple-touch-icon-2026.png"><link rel="manifest" href="/static/manifest.webmanifest"><meta name="theme-color" content="#5b64d8"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mon profil - ORACXPRED</title>
 <style>
 *{box-sizing:border-box}body{font-family:Inter,system-ui,-apple-system,Segoe UI,sans-serif;background:#f3f5fa;color:#20283a;margin:0;padding:clamp(14px,4vw,38px)}
@@ -532,7 +531,7 @@ main{max-width:920px;margin:auto}.topnav{display:flex;justify-content:space-betw
 </style></head><body><main>
 <nav class="topnav"><a href="{{ url_for('home') }}">← ORACXPRED</a><span>Mon espace personnel</span></nav>
 <section class="profile-card" aria-label="Profil utilisateur"><div class="cover"></div><div class="identity">
-<div class="avatar-wrap">{% if user.profile_photo_data or user.profile_photo %}<img class="avatar" src="{{ url_for('user.profile_avatar', user_id=user.id) }}" alt="Photo de profil de {{ user.username }}" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><img class="avatar default-avatar-image" src="{{ url_for('static', filename='assets/oracxpred-profile-logo.svg') }}" alt="Logo ORACXPRED" hidden>{% else %}<img class="avatar default-avatar-image" src="{{ url_for('static', filename='assets/oracxpred-profile-logo.svg') }}" alt="Logo ORACXPRED">{% endif %}</div>
+<div class="avatar-wrap">{% if user.profile_photo_data or user.profile_photo %}<img class="avatar" src="{{ url_for('user.profile_avatar', user_id=user.id) }}" alt="Photo de profil de {{ user.username }}" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><img class="avatar default-avatar-image" src="{{ url_for('static', filename='assets/oracxpred-icon-2026.png') }}" alt="Logo ORACXPRED" hidden>{% else %}<img class="avatar default-avatar-image" src="{{ url_for('static', filename='assets/oracxpred-icon-2026.png') }}" alt="Logo ORACXPRED">{% endif %}</div>
 <div class="identity-copy"><h1>{{ user.username }}{% if user.is_admin %}<span class="role">♛ Administrateur</span>{% endif %}</h1><div class="subline">{{ user.email or 'Adresse e-mail non renseignée' }}</div><div class="member">Membre depuis {{ user.created_at.strftime('%d/%m/%Y') if user.created_at else 'récemment' }}</div></div>
 <div class="actions"><a class="btn" href="/subscription">＋ Obtenir des prédictions</a><a class="btn secondary" href="{{ url_for('user.user_logout') }}">Se déconnecter</a></div>
 </div></section>

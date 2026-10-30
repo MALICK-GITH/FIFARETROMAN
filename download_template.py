@@ -4,8 +4,8 @@ DOWNLOAD_TEMPLATE = r'''<!doctype html>
 <html lang="fr">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <link rel="icon" href="/static/assets/oracxpred-profile-logo.svg" type="image/svg+xml">
-  <link rel="apple-touch-icon" href="/static/assets/oracxpred-profile-logo.svg">
+  <link rel="icon" href="/static/assets/oracxpred-icon-2026.png" type="image/png">
+  <link rel="apple-touch-icon" href="/static/assets/apple-touch-icon-2026.png">
   <meta name="theme-color" content="#667eea">
   <title>Application Android — ORACXPRED</title>
   <meta name="description" content="Téléchargez l'application Android officielle ORACXPRED : matchs en direct, coupons Luna, suivi des prédictions et alertes push.">
@@ -18,7 +18,7 @@ DOWNLOAD_TEMPLATE = r'''<!doctype html>
     .wrap{max-width:980px;margin:auto;padding:22px 20px 60px}
     .top{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;color:#fff;margin-bottom:22px}
     .brand{display:flex;align-items:center;gap:10px;font:700 21px 'Space Grotesk',sans-serif;letter-spacing:-.6px}
-    .brand img{width:38px;height:38px;border-radius:12px;background:#fff;padding:4px;box-shadow:0 6px 18px #2b2f6b45}
+    .brand img{width:38px;height:38px;border-radius:12px;box-shadow:0 6px 18px #2b2f6b45}
     .brand small{display:block;font:800 9px 'DM Sans',sans-serif;letter-spacing:.24em;opacity:.78;margin-top:-2px}
     .nav{display:flex;gap:8px;flex-wrap:wrap}
     .nav a{padding:9px 14px;border-radius:10px;background:#ffffff1f;border:1px solid #ffffff38;color:#fff;font-size:12px;font-weight:800}
@@ -39,7 +39,7 @@ DOWNLOAD_TEMPLATE = r'''<!doctype html>
     .phone{justify-self:center;width:190px;aspect-ratio:9/19;border-radius:26px;background:linear-gradient(160deg,#1d2340,#2c2a58);border:6px solid #171c33;box-shadow:0 22px 45px #1d1a4a55;display:grid;place-items:center;position:relative;overflow:hidden}
     .phone:before{content:'';position:absolute;inset:0;background:radial-gradient(circle at 50% 0%,#667eea55,transparent 62%)}
     .phone img{width:84px;height:84px;border-radius:22px;position:relative;background:#fff;padding:8px}
-    .phone span{position:absolute;bottom:18px;color:#dfe2ff;font-size:10px;font-weight:800;letter-spacing:.16em}
+    .phone img.phone-lockup{width:100%;height:auto;border-radius:0;background:none;padding:0;display:block}
     .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:18px}
     .card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:22px;box-shadow:0 10px 28px #2c256714}
     .card h2{font:700 16px 'Space Grotesk',sans-serif;letter-spacing:-.4px;margin:0 0 4px;color:#2a3350;display:flex;align-items:center;gap:9px}
@@ -70,7 +70,7 @@ DOWNLOAD_TEMPLATE = r'''<!doctype html>
 <body>
 <div class="wrap">
   <header class="top">
-    <a class="brand" href="/"><img src="/static/assets/oracxpred-profile-logo.svg" alt=""><span>ORACXPRED<small>METAPHORE</small></span></a>
+    <a class="brand" href="/"><img src="/static/assets/oracxpred-icon-2026.png" alt=""><span>ORACXPRED<small>METAPHORE</small></span></a>
     <nav class="nav">
       <a href="/">Matchs en direct</a>
       <a href="/coupon">Coupons Luna</a>
@@ -100,7 +100,7 @@ DOWNLOAD_TEMPLATE = r'''<!doctype html>
       <div class="status warn">L'APK est momentanément indisponible. Réessayez dans quelques instants.</div>
       {% endif %}
     </div>
-    <div class="phone" aria-hidden="true"><img src="/static/assets/oracxpred-profile-logo.svg" alt=""><span>ORACXPRED</span></div>
+    <div class="phone" aria-hidden="true"><img class="phone-lockup" src="/static/assets/oracxpred-logo-2026.png" alt=""></div>
   </section>
 
   <div class="grid">
