@@ -1,6 +1,7 @@
 package com.oracxpred.android
 
 import android.Manifest
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.Dialog
@@ -105,6 +106,8 @@ private const val THEME_MODE_KEY = "theme_mode"
 private const val THEME_MODE_SYSTEM = "system"
 private const val THEME_MODE_LIGHT = "light"
 private const val THEME_MODE_DARK = "dark"
+private const val TUTORIAL_DONE_KEY = "tutorial_done"
+private const val TUTORIAL_STEP_KEY = "tutorial_step"
 private const val EXTRA_REOPEN_SCREEN = "com.oracxpred.android.REOPEN_SCREEN"
 // Deux palettes ORACXPRED : la variante claire alignée sur le site, la variante
 // sombre pour l'usage nocturne et les écrans OLED. Les noms historiques sont
@@ -302,6 +305,11 @@ class MainActivity : Activity() {
     private var pullBusy = false
     private val feedRefreshHandler = Handler(Looper.getMainLooper())
     private var feedAutoRunnable: Runnable? = null
+    // Repères réels de l'interface utilisés par le tutoriel : chaque écran
+    // enregistre ses vues au moment où il les construit.
+    private val tutorialAnchors = LinkedHashMap<String, View>()
+    private var tutorialOverlay: TutorialOverlay? = null
+    private var tutorialPending = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -655,7 +663,7 @@ class MainActivity : Activity() {
         // le ScrollView conserver un décalage hérité du contenu précédent.
         feedScroll?.scrollTo(0, 0)
         feedAtTop = true
-        sectionTitle("Matchs en direct", "Flux de matchs de la plateforme")
+        tutorialAnchors["feed.title"] = sectionTitle("Matchs en direct", "Flux de matchs de la plateforme")
         currentMatches = matches
         preloadVisibleLogos(matches)
         val toolbar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -715,6 +723,8 @@ class MainActivity : Activity() {
                 }
             }
             if (filtered.isEmpty()) list.addView(messageCard("Aucun match ne correspond aux filtres."))
+            if (filtered.isEmpty()) tutorialAnchors.remove("feed.card")
+            else tutorialAnchors["feed.card"] = list.getChildAt(0)
         }
         feedRenderList = { renderFiltered() }
         renderFiltered()
@@ -727,6 +737,7 @@ class MainActivity : Activity() {
                 feedChunks == 1
         }
         scheduleFeedAutoRefresh()
+        consumePendingTutorial()
     }
 
     /** Allonge la liste quand le bas approche : le lot suivant est déjà rendu
@@ -1752,6 +1763,7 @@ class MainActivity : Activity() {
         intro.addView(label("Votre espace analyse", 16f, WHITE, bold = true))
         intro.addView(label("Choisissez un match pour lancer son analyse. Le pronostic (verdict et marché principal) puis l’analyse détaillée (moteurs, marchés secondaires, historique) s’ouvrent ici, sans changer d’onglet.", 13f, MUTED).withMargin(top = 6))
         content.addView(intro, fullWidth().also { it.bottomMargin = dp(10) })
+        tutorialAnchors["analysis.intro"] = intro
         if (!hasSession()) {
             content.addView(actionButton("Se connecter") { showLogin("Connectez-vous pour analyser un match.") }, fullWidth().also { it.bottomMargin = dp(8) })
             content.addView(secondaryButton("Parcourir les matchs") { showMatches(true) }, fullWidth())
@@ -2038,6 +2050,7 @@ class MainActivity : Activity() {
         )
         val balanceCard = cardColumn().apply { addView(balanceLabel) }
         content.addView(balanceCard, fullWidth().also { it.bottomMargin = dp(10) })
+        tutorialAnchors["coupon.balance"] = balanceCard
         if (loggedIn) request("Vérification du solde…", {
             // /api/account/summary expose aussi l'essai gratuit, indispensable
             // pour distinguer un compte autorisé d'un compte sans accès.
@@ -2175,6 +2188,7 @@ class MainActivity : Activity() {
         }
         generateButton = generate
         content.addView(generate, fullWidth())
+        tutorialAnchors["coupon.generate"] = generate
         content.addView(label("Si votre compte utilise un essai ou des crédits, l’application vous demandera de confirmer avant de les consommer.", 12f, MUTED).withMargin(top = 12))
     }
 
@@ -2944,7 +2958,9 @@ class MainActivity : Activity() {
             accountRows.add(menuRow(R.drawable.ic_history, "Historique des prédictions", "Vos coupons et leurs résultats") { showHistory() })
             accountRows.add(menuRow(R.drawable.ic_settings, "Paramètres et sécurité", "Alertes, mot de passe et session") { showSettings() })
             if (isAdminAccount) accountRows.add(menuRow(R.drawable.ic_shield, "Espace administrateur", "Gestion complète de la plateforme") { showAdminMenu() })
-            content.addView(actionGroup(accountRows), fullWidth().also { it.bottomMargin = dp(18) })
+            val accountGroup = actionGroup(accountRows)
+            tutorialAnchors["profile.account"] = accountGroup
+            content.addView(accountGroup, fullWidth().also { it.bottomMargin = dp(18) })
         }
 
         content.addView(label("Explorer ORACXPRED", 15f, WHITE, bold = true).withMargin(top = 2, bottom = 8))
@@ -2957,11 +2973,14 @@ class MainActivity : Activity() {
 
         content.addView(label("Services", 15f, WHITE, bold = true).withMargin(top = 2, bottom = 8))
         val serviceRows = mutableListOf<View>()
+        serviceRows.add(menuRow(R.drawable.ic_help, "Tutoriel de prise en main", "Revoir la visite guidée de l’application") { launchTutorial() })
         serviceRows.add(menuRow(R.drawable.ic_theme, "Apparence", "Mode clair ou sombre · ${themeModeLabel()}") { showThemeDialog("profile") })
         serviceRows.add(menuRow(R.drawable.ic_trend, "Statistiques du collecteur", "Indicateurs du service") { showCollectorStats() })
         serviceRows.add(menuRow(R.drawable.ic_code, "Page développeur", "À propos de SOLITAIRE HACK") { showDeveloperPage() })
         if (loggedIn) serviceRows.add(menuRow(R.drawable.ic_logout, "Déconnexion", null) { logout() })
-        content.addView(actionGroup(serviceRows), fullWidth())
+        val serviceGroup = actionGroup(serviceRows)
+        tutorialAnchors["profile.services"] = serviceGroup
+        content.addView(serviceGroup, fullWidth())
     }
 
     private fun profileHeroCard(): ProfileHeroRefs {
@@ -3228,6 +3247,7 @@ class MainActivity : Activity() {
         clearContent()
         sectionTitle("Paramètres et sécurité", "Apparence, alertes, mot de passe et session")
         content.addView(actionGroup(listOf(
+            menuRow(R.drawable.ic_help, "Tutoriel de prise en main", "Revoir la visite guidée") { launchTutorial() },
             menuRow(R.drawable.ic_theme, "Apparence", "Mode clair ou sombre · ${themeModeLabel()}") { showThemeDialog("settings") },
             menuRow(R.drawable.ic_bell, "Alertes ORACXPRED", "Choisir les notifications dans Android") {
                 NotificationHelper.openNotificationSettings(this)
@@ -4516,6 +4536,7 @@ class MainActivity : Activity() {
                         NotificationScheduler.onLogin(this)
                         registerDevice()
                         refreshAccountRole { showMatches(true) }
+                        queueTutorialAfterLogin()
                     } else {
                         statusText.text = "Connexion requise"
                         showLogin(result.errorMessage("Identifiants incorrects ou serveur indisponible."))
@@ -4566,6 +4587,7 @@ class MainActivity : Activity() {
                             NotificationScheduler.onLogin(this)
                             registerDevice()
                             refreshAccountRole { showMatches(true) }
+                            queueTutorialAfterLogin()
                         } else showLogin("Compte créé. Connectez-vous avec vos nouveaux identifiants.")
                     }
                 } else {
@@ -4772,6 +4794,8 @@ class MainActivity : Activity() {
     private fun clearContent() {
         contentGeneration++
         content.removeAllViews()
+        // Les repères du tutoriel pointent vers les vues de l'écran précédent.
+        tutorialAnchors.clear()
     }
 
     private fun themeMode(): String = getSharedPreferences(THEME_PREFS, MODE_PRIVATE)
@@ -4949,13 +4973,14 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun sectionTitle(title: String, subtitle: String) {
+    private fun sectionTitle(title: String, subtitle: String): TextView {
         val titleView = label(title, 24f, WHITE, bold = true).apply {
             letterSpacing = -0.02f
             if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
         }
         content.addView(titleView)
         content.addView(label(subtitle, 13f, MUTED).withMargin(top = 5, bottom = 16))
+        return titleView
     }
 
     private fun cardColumn(): LinearLayout = LinearLayout(this).apply {
@@ -5087,6 +5112,9 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         feedAutoRunnable?.let { feedRefreshHandler.removeCallbacks(it) }
+        (tutorialOverlay?.parent as? ViewGroup)?.removeView(tutorialOverlay)
+        tutorialOverlay = null
+        tutorialPending = false
         adminWebView?.stopLoading()
         adminWebView?.destroy()
         adminWebView = null
@@ -5100,11 +5128,435 @@ class MainActivity : Activity() {
 
     @Deprecated("Use the system back dispatcher")
     override fun onBackPressed() {
+        // Le tutoriel capte Retour : on revient d'une étape ou on l'ignore.
+        tutorialOverlay?.let { tour ->
+            if (tour.hasPrevious()) tour.previous() else tour.dismiss(skipped = true)
+            return
+        }
         // Pendant un chargement, Retour annule l'attente au lieu de quitter l'écran.
         if (busyOwner != 0) { cancelVisibleRequest(); return }
         val web = adminWebView
         if (web != null && web.parent === content && web.canGoBack()) web.goBack()
         else showMatches(load = true)
+    }
+
+    // ------------------------------------------------------------------
+    // Tutoriel de prise en main : spotlight sur les vues réelles.
+    // ------------------------------------------------------------------
+
+    private data class TutorialStep(
+        val title: String,
+        val body: String,
+        val anchor: () -> View?,
+        val prepare: () -> Unit = {}
+    )
+
+    private fun tutorialPrefs() = getSharedPreferences(THEME_PREFS, MODE_PRIVATE)
+
+    private fun tutorialDone(): Boolean = tutorialPrefs().getBoolean(TUTORIAL_DONE_KEY, false)
+
+    private fun saveTutorialProgress(step: Int) {
+        tutorialPrefs().edit().putInt(TUTORIAL_STEP_KEY, step).apply()
+    }
+
+    /** Proposé une seule fois, après une connexion réussie ; la reprise suit l'étape quittée. */
+    private fun queueTutorialAfterLogin() {
+        if (tutorialDone()) return
+        tutorialPending = true
+        // Si le flux tarde ou échoue, la visite démarre quand même.
+        mainHandler.postDelayed({
+            if (tutorialPending && !isFinishing && !isDestroyed) {
+                tutorialPending = false
+                launchTutorial(resume = true)
+            }
+        }, 4_000)
+    }
+
+    private fun consumePendingTutorial() {
+        if (!tutorialPending) return
+        tutorialPending = false
+        mainHandler.postDelayed({
+            if (!isFinishing && !isDestroyed) launchTutorial(resume = true)
+        }, 350)
+    }
+
+    private fun launchTutorial(resume: Boolean = false) {
+        if (tutorialOverlay != null || isFinishing || isDestroyed) return
+        (getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
+            ?.hideSoftInputFromWindow(window.decorView.windowToken, 0)
+        if (currentRoute != "home") showMatches(true)
+        feedScroll?.scrollTo(0, 0)
+        val saved = if (resume) tutorialPrefs().getInt(TUTORIAL_STEP_KEY, 0) else 0
+        if (!resume) saveTutorialProgress(0)
+        mainHandler.postDelayed({
+            if (isFinishing || isDestroyed || tutorialOverlay != null) return@postDelayed
+            val steps = tutorialSteps()
+            val overlay = TutorialOverlay(steps)
+            tutorialOverlay = overlay
+            addContentView(overlay, ViewGroup.LayoutParams(-1, -1))
+            overlay.alpha = 0f
+            overlay.animate().alpha(1f).setDuration(220).start()
+            overlay.start(saved.coerceIn(0, steps.lastIndex))
+        }, 300)
+    }
+
+    private fun tutorialSteps(): List<TutorialStep> = listOf(
+        TutorialStep(
+            "Bienvenue dans ORACXPRED",
+            "ORACXPRED rassemble le flux des matchs, les pronostics des moteurs d’IA et le suivi de vos sélections. Cette courte visite vous montre où trouver chaque fonction. Vous pourrez la revoir à tout moment depuis Profil › Tutoriel de prise en main.",
+            { null }
+        ),
+        TutorialStep(
+            "Se repérer",
+            "La barre du bas commande l’application : Matchs (le flux), Pronostics (générer un coupon), Analyses (verdict d’un match), Suivi (vos sélections et résultats) et Profil (compte, crédits et réglages). L’onglet Suivi n’apparaît qu’une fois connecté.",
+            { navBar }
+        ),
+        TutorialStep(
+            "Le flux des matchs",
+            "Cet écran liste les rencontres collectées, avec leur statut (EN DIRECT, À VENIR…) et les cotes 1-X-2. Tirez la liste vers le bas pour l’actualiser : elle se rafraîchit aussi seule toutes les minutes en haut de page, et s’allonge automatiquement quand vous faites défiler.",
+            { tutorialAnchors["feed.title"] },
+            {
+                if (currentRoute != "home") showMatches(true)
+                feedScroll?.scrollTo(0, 0)
+            }
+        ),
+        TutorialStep(
+            "Filtrer les matchs",
+            "Un seul bouton regroupe les filtres : sport, statut (En direct, À venir, Terminés) et ligues, avec recherche et sélection multiple. Le badge indique le nombre de critères actifs et « Afficher les matchs » annonce le nombre de résultats.",
+            { feedFilterButton },
+            {
+                if (currentRoute != "home") showMatches(true)
+                feedScroll?.scrollTo(0, 0)
+            }
+        ),
+        TutorialStep(
+            "Explorer un match",
+            "Chaque carte affiche l’affiche, l’état et les cotes 1-X-2. « Analyser ce match » ouvre le verdict des moteurs puis l’analyse détaillée. « Détails » résume la rencontre et permet de suivre le match, de créer son image ou de poser une question à l’assistant.",
+            { tutorialAnchors["feed.card"] }
+        ),
+        TutorialStep(
+            "Générer un pronostic",
+            "Choisissez la famille de ligues, le marché, le moteur et le niveau de risque, puis « Générer le coupon ». Le bandeau du haut indique vos prédictions restantes ou l’essai gratuit ; chaque génération consomme un crédit après confirmation.",
+            { tutorialAnchors["coupon.generate"] ?: tutorialAnchors["coupon.balance"] },
+            {
+                if (currentRoute != "coupon") showCouponForm()
+                feedScroll?.scrollTo(0, 0)
+            }
+        ),
+        TutorialStep(
+            "Les analyses IA",
+            "Sélectionnez un match pour lancer son analyse : verdict des moteurs, « Lecture en clair », probabilités 1X2, marchés secondaires, détail par moteur et données historiques. Patterno peut ensuite expliquer l’analyse avec des mots simples.",
+            { tutorialAnchors["analysis.intro"] ?: navItems["analysis"] },
+            { showAnalysisHub() }
+        ),
+        TutorialStep(
+            "Le suivi des sélections",
+            "L’onglet Suivi rassemble vos sélections suivies, leur résultat et les matchs surveillés, avec un bilan par ligue et un export CSV. « Actualiser le suivi » synchronise les derniers résultats.",
+            { navItems["tracking"] }
+        ),
+        TutorialStep(
+            "Profil, crédits et alertes",
+            "Votre Profil réunit les statistiques du compte, « Crédits et forfaits » pour recharger des prédictions, « Alertes et notifications » pour les rappels de match et « Paramètres et sécurité ». La rubrique Services contient l’apparence (clair ou sombre) et ce tutoriel.",
+            { tutorialAnchors["profile.account"] ?: tutorialAnchors["profile.services"] },
+            { if (currentRoute != "profile") showMore() }
+        ),
+        TutorialStep(
+            "Vous êtes prêt",
+            "Le tutoriel ne se relancera plus automatiquement après connexion. Pour le revoir, ouvrez Profil › Tutoriel de prise en main. Bonne découverte et bons pronostics avec ORACXPRED.",
+            { null }
+        )
+    )
+
+    private fun anchorOrNull(view: View?): View? =
+        view?.takeIf { it.isAttachedToWindow && it.width > 0 && it.height > 0 }
+
+    private fun View.descendsFrom(ancestor: View): Boolean {
+        var current: View? = this
+        while (current != null) {
+            if (current === ancestor) return true
+            current = current.parent as? View
+        }
+        return false
+    }
+
+    private fun tutorialButton(text: String, primary: Boolean): TextView =
+        label(text, 13f, if (primary) PANEL else ACCENT_DARK, bold = true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(16), 0, dp(16), 0)
+            background = if (primary) GradientDrawable().apply {
+                setColor(LIME)
+                cornerRadius = dp(12).toFloat()
+            } else softBox(12)
+            isClickable = true
+            isFocusable = true
+            minWidth = dp(88)
+            minHeight = dp(42)
+        }
+
+    private inner class TutorialOverlay(private val steps: List<TutorialStep>) : FrameLayout(this) {
+        private val spotlight = SpotlightView()
+        private val bubble = LinearLayout(this@MainActivity)
+        private val stepLabel = label("", 11f, LIME, bold = true)
+        private val titleLabel = label("", 18f, WHITE, bold = true)
+        private val bodyLabel = label("", 13f, MUTED).apply { setLineSpacing(dp(3).toFloat(), 1f) }
+        private val skipButton = label("Ignorer", 12f, MUTED, bold = true).apply {
+            setPadding(dp(8), dp(8), dp(2), dp(8))
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Ignorer le tutoriel"
+        }
+        private val prevButton = tutorialButton("Précédent", false)
+        private val nextButton = tutorialButton("Suivant", true)
+        private var index = -1
+        private var aim: RectF? = null
+        private var finished = false
+        private var holeAnimator: ValueAnimator? = null
+        private val ticker = object : Runnable {
+            override fun run() {
+                if (!isAttachedToWindow || finished) return
+                position()
+                postDelayed(this, 350)
+            }
+        }
+
+        init {
+            isClickable = true
+            setOnClickListener { }
+            addView(spotlight, LayoutParams(-1, -1))
+            buildBubble()
+            addView(bubble, LayoutParams(dp(240), -2))
+        }
+
+        fun start(startIndex: Int) {
+            go(startIndex)
+            postDelayed(ticker, 350)
+        }
+
+        fun hasPrevious(): Boolean = index > 0
+
+        fun previous() {
+            if (index > 0) go(index - 1)
+        }
+
+        fun dismiss(skipped: Boolean) {
+            if (finished) return
+            finished = true
+            tutorialPending = false
+            removeCallbacks(ticker)
+            holeAnimator?.cancel()
+            saveTutorialProgress(0)
+            tutorialPrefs().edit().putBoolean(TUTORIAL_DONE_KEY, true).apply()
+            animate().alpha(0f).setDuration(180).withEndAction {
+                (parent as? ViewGroup)?.removeView(this)
+                if (tutorialOverlay === this) tutorialOverlay = null
+                Toast.makeText(
+                    this@MainActivity,
+                    if (skipped) "Tutoriel ignoré. Vous pouvez le revoir depuis Profil."
+                    else "Tutoriel terminé. Retrouvez-le dans Profil › Tutoriel de prise en main.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }.start()
+        }
+
+        private fun buildBubble() {
+            bubble.orientation = LinearLayout.VERTICAL
+            bubble.setPadding(dp(18), dp(15), dp(18), dp(14))
+            bubble.background = GradientDrawable().apply {
+                setColor(PANEL)
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(1), LINE)
+            }
+            bubble.elevation = dp(14).toFloat()
+            bubble.isClickable = true
+            val header = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            header.addView(stepLabel, LinearLayout.LayoutParams(0, -2, 1f))
+            skipButton.setOnClickListener { dismiss(skipped = true) }
+            header.addView(skipButton)
+            bubble.addView(header)
+            titleLabel.setPadding(0, dp(4), 0, 0)
+            bubble.addView(titleLabel)
+            bodyLabel.setPadding(0, dp(6), 0, 0)
+            bubble.addView(bodyLabel)
+            val footer = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            prevButton.setOnClickListener { previous() }
+            nextButton.setOnClickListener {
+                if (index >= steps.lastIndex) dismiss(skipped = false) else go(index + 1)
+            }
+            footer.addView(View(this@MainActivity), LinearLayout.LayoutParams(0, dp(1), 1f))
+            footer.addView(prevButton, LinearLayout.LayoutParams(-2, dp(42)))
+            footer.addView(nextButton, LinearLayout.LayoutParams(-2, dp(42)).apply { leftMargin = dp(8) })
+            bubble.addView(footer, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
+        }
+
+        private fun go(target: Int) {
+            if (target !in steps.indices) return
+            index = target
+            val step = steps[target]
+            saveTutorialProgress(target)
+            step.prepare()
+            stepLabel.text = "ÉTAPE ${target + 1} SUR ${steps.size}"
+            titleLabel.text = step.title
+            bodyLabel.text = step.body
+            prevButton.visibility = if (target == 0) View.INVISIBLE else View.VISIBLE
+            nextButton.text = if (target == steps.lastIndex) "Terminer" else "Suivant"
+            contentDescription = "Tutoriel, étape ${target + 1} sur ${steps.size} : ${step.title}"
+            bubble.alpha = 0.7f
+            // Le nouvel écran doit être mesuré avant de calculer le repère, puis
+            // on l'amène dans la zone visible avant de dessiner le spotlight.
+            post {
+                if (index != target) return@post
+                val anchor = anchorOrNull(step.anchor())
+                if (anchor != null && anchor.descendsFrom(content)) {
+                    feedScroll?.scrollTo(0, (anchor.top - dp(16)).coerceAtLeast(0))
+                }
+                post { if (index == target) position() }
+            }
+        }
+
+        private fun position() {
+            val step = steps.getOrNull(index) ?: return
+            val w = width
+            val h = height
+            if (w <= 0 || h <= 0) {
+                post { if (!finished) position() }
+                return
+            }
+            val anchor = anchorOrNull(step.anchor())
+            val target = if (anchor != null) {
+                val loc = IntArray(2)
+                anchor.getLocationOnScreen(loc)
+                val own = IntArray(2)
+                getLocationOnScreen(own)
+                val pad = dp(6).toFloat()
+                RectF(
+                    loc[0] - own[0] - pad,
+                    loc[1] - own[1] - pad,
+                    loc[0] - own[0] + anchor.width + pad,
+                    loc[1] - own[1] + anchor.height + pad
+                )
+            } else null
+            val changed = !rectClose(target, aim)
+            aim = target
+            if (target == null) {
+                holeAnimator?.cancel()
+                spotlight.hole = null
+            } else if (changed) {
+                animateHole(target)
+            }
+            if (changed || bubble.layoutParams.width <= dp(240)) placeBubble(target)
+            if (bubble.alpha < 1f) bubble.animate().alpha(1f).setDuration(160).start()
+        }
+
+        private fun placeBubble(target: RectF?) {
+            val w = width
+            val h = height
+            val margin = dp(16)
+            val widthPx = minOf(w - margin * 2, dp(460))
+            bubble.measure(
+                View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.AT_MOST)
+            )
+            val bh = bubble.measuredHeight
+            val topEdge = insetTop() + dp(10)
+            val bottomEdge = (h - insetBottom() - dp(10)).coerceAtLeast(topEdge)
+            var top: Int
+            if (target == null) {
+                top = (h - bh) / 2
+            } else {
+                val spaceBelow = h - insetBottom() - target.bottom.toInt() - dp(14)
+                val spaceAbove = target.top.toInt() - insetTop() - dp(14)
+                top = if (spaceBelow >= bh || spaceBelow >= spaceAbove) target.bottom.toInt() + dp(14)
+                else target.top.toInt() - dp(14) - bh
+            }
+            top = top.coerceIn(topEdge, (bottomEdge - bh).coerceAtLeast(topEdge))
+            val params = (bubble.layoutParams as? LayoutParams) ?: LayoutParams(widthPx, -2)
+            params.width = widthPx
+            params.height = -2
+            params.leftMargin = (w - widthPx) / 2
+            params.topMargin = top
+            bubble.layoutParams = params
+            bubble.requestLayout()
+        }
+
+        private fun animateHole(target: RectF) {
+            holeAnimator?.cancel()
+            val start = spotlight.hole?.let { RectF(it) }
+            if (start == null) {
+                spotlight.hole = target
+                return
+            }
+            holeAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 220
+                interpolator = android.view.animation.DecelerateInterpolator()
+                addUpdateListener {
+                    val f = it.animatedFraction
+                    spotlight.hole = RectF(
+                        start.left + (target.left - start.left) * f,
+                        start.top + (target.top - start.top) * f,
+                        start.right + (target.right - start.right) * f,
+                        start.bottom + (target.bottom - start.bottom) * f
+                    )
+                }
+                start()
+            }
+        }
+
+        private fun rectClose(a: RectF?, b: RectF?): Boolean {
+            if (a == null || b == null) return a == null && b == null
+            return kotlin.math.abs(a.left - b.left) < 1.5f && kotlin.math.abs(a.top - b.top) < 1.5f &&
+                kotlin.math.abs(a.right - b.right) < 1.5f && kotlin.math.abs(a.bottom - b.bottom) < 1.5f
+        }
+
+        private fun insetTop(): Int = if (Build.VERSION.SDK_INT >= 30) {
+            rootWindowInsets?.getInsets(WindowInsets.Type.systemBars())?.top ?: 0
+        } else dp(24)
+
+        private fun insetBottom(): Int = if (Build.VERSION.SDK_INT >= 30) {
+            rootWindowInsets?.getInsets(WindowInsets.Type.systemBars())?.bottom ?: 0
+        } else dp(16)
+
+        private inner class SpotlightView : View(this@MainActivity) {
+            var hole: RectF? = null
+                set(value) {
+                    field = value
+                    invalidate()
+                }
+            private val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(200, 7, 10, 20) }
+            private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+            private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+            private val scrimPath = Path()
+            private val holePath = Path()
+
+            override fun onDraw(canvas: Canvas) {
+                val w = width.toFloat()
+                val h = height.toFloat()
+                if (w <= 0f || h <= 0f) return
+                val radius = dp(18).toFloat()
+                val target = hole
+                if (target == null || target.isEmpty) {
+                    canvas.drawRect(0f, 0f, w, h, scrimPaint)
+                    return
+                }
+                scrimPath.reset()
+                scrimPath.addRect(0f, 0f, w, h, Path.Direction.CW)
+                holePath.reset()
+                holePath.addRoundRect(target, radius, radius, Path.Direction.CW)
+                scrimPath.op(holePath, Path.Op.DIFFERENCE)
+                canvas.drawPath(scrimPath, scrimPaint)
+                glowPaint.color = Color.argb(46, Color.red(LIME), Color.green(LIME), Color.blue(LIME))
+                glowPaint.strokeWidth = dp(9).toFloat()
+                canvas.drawRoundRect(target, radius, radius, glowPaint)
+                ringPaint.color = LIME
+                ringPaint.strokeWidth = dp(2).toFloat()
+                canvas.drawRoundRect(target, radius, radius, ringPaint)
+            }
+        }
     }
 
     /** Icônes de navigation dessinées localement, dans le style filaire du site. */
