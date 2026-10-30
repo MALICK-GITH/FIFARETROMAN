@@ -1528,7 +1528,7 @@ def tracking_page():
 
 
 ANDROID_APP_PACKAGE = 'com.oracxpred.android'
-ANDROID_APP_UPDATED = '29/10/2026'
+ANDROID_APP_UPDATED = '30/10/2026'
 ANDROID_APK_DIR = os.path.join(app.static_folder, 'downloads')
 ANDROID_APK_FILE = 'oracxpred-android.apk'
 

@@ -30,6 +30,7 @@ DOWNLOAD_TEMPLATE = r'''<!doctype html>
     .hero p{margin:0;color:#68728a;font-size:14px;max-width:520px}
     .meta{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0 20px}
     .pill{padding:6px 11px;border-radius:20px;border:1px solid var(--line);background:#f7f8fd;color:#5f6a83;font-size:11px;font-weight:700}
+    .pill.new{background:#eef0ff;border-color:#d8dcff;color:#5566cc;font-weight:800}
     .cta{display:inline-flex;align-items:center;justify-content:center;gap:10px;min-height:52px;padding:0 24px;border-radius:14px;background:linear-gradient(135deg,var(--accent),var(--accent2));color:#fff;font-weight:900;font-size:13px;letter-spacing:.03em;box-shadow:0 10px 26px #4a3f9a42;transition:transform .18s,box-shadow .18s}
     .cta:hover{transform:translateY(-2px);box-shadow:0 14px 32px #4a3f9a55}
     .cta svg{width:19px;height:19px}
@@ -84,6 +85,7 @@ DOWNLOAD_TEMPLATE = r'''<!doctype html>
       <p>Matchs en direct, coupons Luna, suivi des prédictions et alertes push : retrouvez tout ORACXPRED dans une application Android légère et rapide.</p>
       <div class="meta">
         <span class="pill">Version {{ app_version }}</span>
+        <span class="pill new">Nouveau : tutoriel de prise en main</span>
         <span class="pill">Android 7.0+</span>
         {% if app_size_mb %}<span class="pill">{{ app_size_mb }} Mo</span>{% endif %}
         {% if app_updated %}<span class="pill">Mise à jour {{ app_updated }}</span>{% endif %}
@@ -119,7 +121,7 @@ DOWNLOAD_TEMPLATE = r'''<!doctype html>
         <li>Touchez <b>Télécharger l'APK</b> depuis votre téléphone Android.</li>
         <li>Ouvrez le fichier téléchargé dans vos notifications ou via <b>Fichiers</b>.</li>
         <li>Autorisez <b>Installer des applications inconnues</b> pour votre navigateur si Android le demande.</li>
-        <li>Lancez l'installation, ouvrez ORACXPRED et connectez-vous avec votre compte.</li>
+        <li>Lancez l'installation, ouvrez ORACXPRED et connectez-vous avec votre compte : le tutoriel de prise en main démarre automatiquement à la première connexion.</li>
       </ol>
       <div class="facts">
         <div class="fact"><span>Version</span><b>{{ app_version }}</b></div>
