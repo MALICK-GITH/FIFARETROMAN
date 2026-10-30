@@ -32,11 +32,11 @@ def _load_properties(path: Path) -> dict[str, str]:
 
 _PROPERTIES = _load_properties(_VERSION_FILE)
 
-ANDROID_APP_VERSION = _PROPERTIES.get('versionName', '1.5.7')
+ANDROID_APP_VERSION = _PROPERTIES.get('versionName', '1.5.8')
 try:
-    ANDROID_APP_VERSION_CODE = int(_PROPERTIES.get('versionCode', '17'))
+    ANDROID_APP_VERSION_CODE = int(_PROPERTIES.get('versionCode', '18'))
 except ValueError:
-    ANDROID_APP_VERSION_CODE = 17
+    ANDROID_APP_VERSION_CODE = 18
 
 ANDROID_APP_PACKAGE = 'com.oracxpred.android'
 ANDROID_APK_FILENAME = 'oracxpred-android.apk'
