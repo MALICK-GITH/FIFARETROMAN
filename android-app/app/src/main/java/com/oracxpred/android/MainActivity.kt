@@ -5,10 +5,8 @@ import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.Dialog
-import android.app.PendingIntent
 import android.content.Context
 import android.content.pm.PackageInfo
-import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
@@ -3900,62 +3898,6 @@ class MainActivity : Activity() {
     }
 
     private fun launchUpdateInstaller(file: File) {
-        // PackageInstaller ouvre directement l'écran système. ACTION_VIEW, lui,
-        // déclenche sur certains fabricants un sélecteur « Ouvrir avec ».
-        if (launchPackageInstaller(file)) return
-        launchFileProviderInstaller(file)
-    }
-
-    /**
-     * Confie l'APK au gestionnaire de paquets Android.
-     *
-     * La session évite le sélecteur d'applications et garantit que c'est bien
-     * l'installateur système qui prend le relais. Le résultat est envoyé à
-     * [UpdateInstallReceiver], qui ouvre la confirmation demandée par Android.
-     */
-    private fun launchPackageInstaller(file: File): Boolean {
-        val installer = packageManager.packageInstaller ?: return false
-        return runCatching {
-            val params = PackageInstaller.SessionParams(
-                PackageInstaller.SessionParams.MODE_FULL_INSTALL,
-            ).apply {
-                setSize(file.length())
-                // Depuis Android 12, préciser le paquet évite certaines
-                // confirmations supplémentaires du gestionnaire de paquets.
-                if (Build.VERSION.SDK_INT >= 31) setAppPackageName(packageName)
-            }
-            val sessionId = installer.createSession(params)
-            val session = installer.openSession(sessionId)
-            try {
-                session.openWrite("base.apk", 0, file.length()).use { output ->
-                    file.inputStream().use { input -> input.copyTo(output, 64 * 1024) }
-                    session.fsync(output)
-                }
-                val status = Intent(this, UpdateInstallReceiver::class.java).apply {
-                    action = UpdateInstallReceiver.ACTION_INSTALL_STATUS
-                }
-                val pending = PendingIntent.getBroadcast(
-                    this,
-                    sessionId,
-                    status,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                )
-                session.commit(pending.intentSender)
-            } catch (error: Throwable) {
-                runCatching { session.abandon() }
-                throw error
-            } finally {
-                session.close()
-            }
-            true
-        }.getOrElse {
-            // Certains appareils refusent la session : on garde le FileProvider
-            // comme solution de secours.
-            false
-        }
-    }
-
-    private fun launchFileProviderInstaller(file: File) {
         val uri = runCatching { FileProvider.getUriForFile(this, "$packageName.fileprovider", file) }.getOrNull()
         if (uri == null) {
             openDownloadPage()
