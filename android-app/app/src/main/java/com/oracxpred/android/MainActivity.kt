@@ -3475,6 +3475,28 @@ class MainActivity : Activity() {
             .show()
     }
 
+    /** Vérification manuelle depuis les paramètres, même si la mise à jour a été remise à plus tard. */
+    private fun checkAppUpdateManually() {
+        request("Vérification de la mise à jour…", { api.get("/api/app/config") }) { result ->
+            val latest = result.jsonOrNull()?.optJSONObject("config")?.optJSONObject("latest_android")
+            if (!result.ok || latest == null) {
+                Toast.makeText(this, result.errorMessage("Impossible de vérifier la mise à jour. Réessayez plus tard."), Toast.LENGTH_LONG).show()
+                return@request
+            }
+            val latestCode = latest.optLong("version_code", 0L)
+            val latestVersion = latest.optString("version").takeIf { it.isNotBlank() }
+            if (latestCode > installedVersionCode() && latestVersion != null) {
+                showUpdateDialog(latestVersion, latestCode)
+            } else {
+                AlertDialog.Builder(this)
+                    .setTitle("Application à jour")
+                    .setMessage("ORACXPRED ${installedVersionName()} est la version la plus récente${if (latestVersion != null) " (publiée : $latestVersion)" else ""}.")
+                    .setPositiveButton("Fermer", null)
+                    .show()
+            }
+        }
+    }
+
     private fun showSettings() {
         if (!hasSession()) { showLogin("Connectez-vous pour accéder aux paramètres de votre compte."); return }
         updateNavActive("profile")
@@ -3483,6 +3505,7 @@ class MainActivity : Activity() {
         content.addView(actionGroup(listOf(
             menuRow(R.drawable.ic_help, "Tutoriel de prise en main", "Revoir la visite guidée") { launchTutorial() },
             menuRow(R.drawable.ic_theme, "Apparence", "Mode clair ou sombre · ${themeModeLabel()}") { showThemeDialog("settings") },
+            menuRow(R.drawable.ic_update, "Vérifier la mise à jour", "Version installée · ${installedVersionName()}") { checkAppUpdateManually() },
             menuRow(R.drawable.ic_bell, "Alertes ORACXPRED", "Choisir les notifications dans Android") {
                 NotificationHelper.openNotificationSettings(this)
             },
