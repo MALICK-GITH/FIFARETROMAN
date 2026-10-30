@@ -85,10 +85,10 @@ private const val REQUEST_WEB_FILE_PICKER = 4820
 private const val REQUEST_NOTIFICATIONS = 4821
 private const val REQUEST_SAVE_GALLERY = 4822
 private const val UPDATE_SNOOZE_MS = 3L * 24 * 60 * 60 * 1000
-// Vérification silencieuse au plus toutes les 6 h ; les échecs réseau sont
-// réessayés plus tôt sans harceler le serveur.
-private const val UPDATE_CHECK_INTERVAL_MS = 6L * 60 * 60 * 1000
-private const val UPDATE_RETRY_INTERVAL_MS = 15L * 60 * 1000
+// Chaque démarrage vérifie la version, puis au plus toutes les 30 min au
+// retour au premier plan ; un échec réseau est retenté sans harceler le serveur.
+private const val UPDATE_CHECK_INTERVAL_MS = 30L * 60 * 1000
+private const val UPDATE_RETRY_INTERVAL_MS = 3L * 60 * 1000
 private const val REQUEST_INSTALL_UPDATE = 4823
 private const val UPDATE_PREFS = "app_update"
 private const val UPDATE_DIRECTORY = "updates"
@@ -316,6 +316,9 @@ class MainActivity : Activity() {
     private var pendingUpdate: UpdateInfo? = null
     @Volatile private var updateDownloadId = 0
     @Volatile private var updateCheckInFlight = false
+    // Le premier contrôle de la session ignore les fenêtres anti-répétition :
+    // une version publiée entre deux lancements doit être proposée au démarrage.
+    @Volatile private var updateCheckedSinceLaunch = false
     // File dédiée : une vérification de mise à jour lente ne doit jamais
     // retarder le chargement du flux de matchs.
     private val updateExecutor = Executors.newSingleThreadExecutor()
@@ -3557,17 +3560,23 @@ class MainActivity : Activity() {
         if (updateCheckInFlight || updateExecutor.isShutdown) return
         val prefs = updatePrefs()
         val now = System.currentTimeMillis()
-        val lastSuccess = prefs.getLong("last_check_at", 0L)
-        val lastAttempt = prefs.getLong("last_attempt_at", 0L)
-        if (now - lastSuccess < UPDATE_CHECK_INTERVAL_MS) return
-        if (now - lastAttempt < UPDATE_RETRY_INTERVAL_MS) return
+        val firstOfSession = !updateCheckedSinceLaunch
+        updateCheckedSinceLaunch = true
+        if (!firstOfSession && now - prefs.getLong("last_check_at", 0L) < UPDATE_CHECK_INTERVAL_MS) return
+        if (!firstOfSession && now - prefs.getLong("last_attempt_at", 0L) < UPDATE_RETRY_INTERVAL_MS) return
         updateCheckInFlight = true
         prefs.edit().putLong("last_attempt_at", now).apply()
         runCatching {
             updateExecutor.execute {
                 try {
                     val result = runCatching { api.get("/api/app/config") }.getOrNull()
-                    val info = result?.let { latestUpdate(it) } ?: return@execute
+                    val info = result?.let { latestUpdate(it) }
+                    if (info == null) {
+                        // Réseau pas encore prêt au démarrage à froid : on retente
+                        // pendant que l'écran est visible au lieu d'attendre un retour.
+                        scheduleUpdateRetry()
+                        return@execute
+                    }
                     prefs.edit().putLong("last_check_at", System.currentTimeMillis()).apply()
                     if (info.versionCode <= installedVersionCode()) return@execute
                     val snoozed = prefs.getLong("dismissed_code", 0L) >= info.versionCode &&
@@ -3581,6 +3590,12 @@ class MainActivity : Activity() {
                 }
             }
         }.onFailure { updateCheckInFlight = false }
+    }
+
+    private fun scheduleUpdateRetry() {
+        mainHandler.postDelayed({
+            if (!isFinishing && !isDestroyed) checkForAppUpdate()
+        }, UPDATE_RETRY_INTERVAL_MS + 5_000L)
     }
 
     private fun showUpdateDialog(info: UpdateInfo) {
@@ -5955,7 +5970,7 @@ class MainActivity : Activity() {
         resumePendingUpdateIfAllowed()
         // Une application peut rester ouverte plusieurs jours : on revérifie la
         // version au retour au premier plan, sans requête si le dernier contrôle
-        // date de moins de 6 h.
+        // date de moins de 30 min.
         checkForAppUpdate()
     }
 
