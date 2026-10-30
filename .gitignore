@@ -21,3 +21,6 @@ production_config.json
 *_secrets.json
 firebase-service-account.json
 serviceAccountKey*.json
+
+# Sauvegardes locales de production (données utilisateurs)
+backups/

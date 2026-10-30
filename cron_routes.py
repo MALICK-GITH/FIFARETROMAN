@@ -19,10 +19,17 @@ import requests
 from datetime import datetime
 from flask import request, jsonify
 
-from models import db, TrackingMatchResult, TrackedPrediction, TrackingCoupon
+from models import (db, TrackingMatchResult, TrackedPrediction, TrackingCoupon,
+                    VeritasReviewQueue, VeritasSettlement)
 from tracking_service import sync_tracking, refresh_saved_results
 from match_prediction_consensus import analyze_match
 from engine_reconciliation import EngineReconciliationService
+from veritas import store as veritas_store
+
+DEFAULT_FEED_URL = (
+    "https://starz-relay-dash.lovable.app/api/888/live"
+    "?sports=85&count=200&lng=fr&country=96"
+)
 
 
 def _matches_from_feed(payload):
@@ -95,10 +102,7 @@ def register_cron_routes(app):
         
         try:
             # Récupérer les matchs depuis l'API
-            MATCH_API_URL = os.getenv(
-                "MATCH_API_URL",
-                "https://starz-relay-dash.lovable.app/api/888/live?sports=85&count=40&lng=fr&country=96"
-            ).strip()
+            MATCH_API_URL = os.getenv("MATCH_API_URL", DEFAULT_FEED_URL).strip()
             
             MATCH_API_HEADERS = {
                 "User-Agent": (
@@ -124,12 +128,18 @@ def register_cron_routes(app):
             
             # Synchroniser avec le système de tracking
             with app.app_context():
-                result = sync_tracking(
-                    matches=matches,
-                    analyzer=analyze_match,
-                    analyze_limit=3,  # Analyser 3 matchs par exécution
-                    stale=False
-                )
+                owner = veritas_store.acquire_lock(db.session, veritas_store.LOCK_NAME, 240)
+                if not owner:
+                    return jsonify({"success": True, "skipped": "un autre passage travaille déjà"}), 202
+                try:
+                    result = sync_tracking(
+                        matches=matches,
+                        analyzer=analyze_match,
+                        analyze_limit=3,  # Analyser 3 matchs par exécution
+                        stale=False
+                    )
+                finally:
+                    veritas_store.release_lock(db.session, veritas_store.LOCK_NAME, owner)
                 
                 return jsonify({
                     "success": True,
@@ -165,10 +175,7 @@ def register_cron_routes(app):
             return jsonify({"error": "Unauthorized"}), 401
         
         try:
-            MATCH_API_URL = os.getenv(
-                "MATCH_API_URL",
-                "https://starz-relay-dash.lovable.app/api/888/live?sports=85&count=40&lng=fr&country=96"
-            ).strip()
+            MATCH_API_URL = os.getenv("MATCH_API_URL", DEFAULT_FEED_URL).strip()
             
             MATCH_API_HEADERS = {
                 "User-Agent": (
@@ -193,9 +200,15 @@ def register_cron_routes(app):
                 }), 500
             
             with app.app_context():
-                # Rafraîchir les résultats sauvegardés
-                result = refresh_saved_results(matches)
-                
+                owner = veritas_store.acquire_lock(db.session, veritas_store.LOCK_NAME, 240)
+                if not owner:
+                    return jsonify({"success": True, "skipped": "un autre passage règle déjà les sélections"}), 202
+                try:
+                    # Rafraîchir les résultats sauvegardés
+                    result = refresh_saved_results(matches)
+                finally:
+                    veritas_store.release_lock(db.session, veritas_store.LOCK_NAME, owner)
+
                 return jsonify({
                     "success": True,
                     "timestamp": datetime.utcnow().isoformat(),
@@ -232,12 +245,18 @@ def register_cron_routes(app):
         try:
             with app.app_context():
                 from tracking_service import _settle_saved_rows, notify_settled_coupons
-                
+
+                owner = veritas_store.acquire_lock(db.session, veritas_store.LOCK_NAME, 240)
+                if not owner:
+                    return jsonify({"success": True, "skipped": "un autre passage règle déjà les sélections"}), 202
                 pending_pushes = []
-                settled = _settle_saved_rows(pending_pushes)
-                db.session.commit()
+                try:
+                    settled = _settle_saved_rows(pending_pushes)
+                    db.session.commit()
+                finally:
+                    veritas_store.release_lock(db.session, veritas_store.LOCK_NAME, owner)
                 notify_settled_coupons(pending_pushes)
-                
+
                 return jsonify({
                     "success": True,
                     "timestamp": datetime.utcnow().isoformat(),
@@ -294,48 +313,37 @@ def register_cron_routes(app):
 
     @app.route("/cron/cleanup", methods=["POST", "GET"])
     def cron_cleanup():
-        """
-        Nettoyage des données anciennes.
-        
-        À appeler une fois par jour (ex: à 3h du matin).
-        
-        Exemple: https://votre-site.com/cron/cleanup?secret=VOTRE_SECRET
-        
-        Ce cron:
-        - Supprime les matchs archivés vieux de plus de 30 jours
-        - Nettoie les prédictions en erreur
-        - Libère de l'espace dans la base de données
+        """Inventaire des données anciennes — aucune suppression n'est faite.
+
+        La purge automatique a été arrêtée : les résultats sont la preuve des
+        règlements passés et ne doivent jamais disparaître. L'endpoint reste
+        disponible pour mesurer ce qui serait concerné.
         """
         if not verify_cron_secret():
             return jsonify({"error": "Unauthorized"}), 401
-        
+
         try:
             from datetime import timedelta
-            
+
             with app.app_context():
                 cutoff_date = datetime.utcnow() - timedelta(days=30)
-                
-                # Supprimer les résultats de matchs vieux de plus de 30 jours
-                deleted_results = TrackingMatchResult.query.filter(
-                    TrackingMatchResult.last_seen_at < cutoff_date
-                ).delete()
-                
-                # Supprimer les prédictions en statut "unknown" vieux de plus de 7 jours
                 cutoff_unknown = datetime.utcnow() - timedelta(days=7)
-                deleted_unknown = TrackedPrediction.query.filter(
+                old_results = TrackingMatchResult.query.filter(
+                    TrackingMatchResult.last_seen_at < cutoff_date).count()
+                stale_unknown = TrackedPrediction.query.filter(
                     TrackedPrediction.status == "unknown",
-                    TrackedPrediction.settled_at < cutoff_unknown
-                ).delete()
-                
-                db.session.commit()
-                
+                    TrackedPrediction.settled_at < cutoff_unknown).count()
+                open_reviews = VeritasReviewQueue.query.filter_by(status="open").count()
                 return jsonify({
                     "success": True,
+                    "purge_enabled": False,
                     "timestamp": datetime.utcnow().isoformat(),
-                    "deleted_results": deleted_results,
-                    "deleted_unknown_predictions": deleted_unknown
+                    "would_keep": {"results_older_than_30_days": old_results,
+                                   "unknown_predictions_older_than_7_days": stale_unknown},
+                    "open_reviews": open_reviews,
+                    "message": "Conservation totale : aucune ligne n'est supprimée."
                 })
-                
+
         except Exception as e:
             return jsonify({
                 "success": False,
@@ -397,25 +405,20 @@ def register_cron_routes(app):
         
         try:
             with app.app_context():
-                pending = TrackedPrediction.query.filter_by(status="pending").count()
-                won = TrackedPrediction.query.filter_by(status="won").count()
-                lost = TrackedPrediction.query.filter_by(status="lost").count()
-                unknown = TrackedPrediction.query.filter_by(status="unknown").count()
-                
+                statuses = ("pending", "won", "lost", "void", "unknown", "half_won",
+                            "half_lost", "unverifiable", "review_required")
+                counts = {status: TrackedPrediction.query.filter_by(status=status).count()
+                          for status in statuses}
                 active_coupons = TrackingCoupon.query.filter_by(status="pending").count()
-                
+
                 return jsonify({
                     "success": True,
                     "timestamp": datetime.utcnow().isoformat(),
-                    "predictions": {
-                        "pending": pending,
-                        "won": won,
-                        "lost": lost,
-                        "unknown": unknown,
-                        "total": pending + won + lost + unknown
-                    },
-                    "coupons": {
-                        "active": active_coupons
+                    "predictions": {**counts, "total": sum(counts.values())},
+                    "coupons": {"active": active_coupons},
+                    "veritas": {
+                        "settlements": VeritasSettlement.query.count(),
+                        "open_reviews": VeritasReviewQueue.query.filter_by(status="open").count()
                     }
                 })
                 

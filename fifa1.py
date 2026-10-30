@@ -26,7 +26,8 @@ from coupon_template import COUPON_TEMPLATE
 from download_template import DOWNLOAD_TEMPLATE
 from tracking_service import (market_key_for, refresh_saved_results,
                               save_coupon as save_tracked_coupon, side_for, sync_tracking, tracking_data,
-                              followed_matches_data, announce_coupon_created)
+                              followed_matches_data, announce_coupon_created,
+                              _settle_saved_rows, notify_settled_coupons)
 from tracking_template import TRACKING_TEMPLATE
 from contest_template import CONTEST_TEMPLATE
 from engine_contest import EngineContestService
@@ -1701,6 +1702,13 @@ def api_sync_tracking():
         matches, feed_is_stale, feed_updated_at, _feed_source = fetch_live_matches(with_metadata=True)
         result = sync_tracking(matches, analyze_match, analyze_limit=3,
                                stale=feed_is_stale, observed_at=feed_updated_at)
+        # La synchronisation manuelle doit solder elle aussi : sans cela, un
+        # utilisateur qui actualise verrait les scores sans les statuts réglés
+        # jusqu'au prochain passage du cron.
+        pending_pushes = []
+        result["settled"] = _settle_saved_rows(pending_pushes)
+        db.session.commit()
+        notify_settled_coupons(pending_pushes)
         return jsonify(success=True, **result)
     except requests.RequestException as exc:
         app.logger.warning("Échec du flux pendant la synchronisation du suivi: %s", exc)
@@ -7523,6 +7531,7 @@ TEMPLATE = """<!DOCTYPE html>
             <a href="/admin/dashboard" class="admin-btn">📊 Dashboard Admin</a>
             <a href="/admin/users" class="admin-btn">👥 Gestion des comptes</a>
             <a href="/admin/matchs-collectes" class="admin-btn">🎮 Matchs collectés</a>
+            <a href="/admin/veritas" class="admin-btn">🔍 Vérification VERITAS</a>
         </div>
     </div>
     {% endif %}

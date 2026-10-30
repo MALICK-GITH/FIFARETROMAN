@@ -9,39 +9,16 @@ from sqlalchemy import or_
 from models import (db, MatchArchive, TrackingCoupon, TrackingMatchObservation,
                     TrackingMatchResult, TrackedPrediction, TrackingSyncState, Notification,
                     UserMatchFollow)
+from veritas import collector, store, validator
 
 
 def _utcnow():
     return dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
 
 
-def _score(value):
-    try:
-        return int(value) if value is not None else None
-    except (TypeError, ValueError):
-        return None
-
-
-def _match_score(match):
-    score = (match.get("SC") or {}).get("FS") if isinstance(match.get("SC"), dict) else None
-    if isinstance(score, dict):
-        return _score(score.get("S1", score.get("1"))), _score(score.get("S2", score.get("2")))
-    if isinstance(score, (list, tuple)) and len(score) >= 2:
-        return _score(score[0]), _score(score[1])
-    return None, None
-
-
 def _finished_hint(match):
-    if match.get("F") is True or match.get("HS") == 3:
-        return True
-    sc = match.get("SC") if isinstance(match.get("SC"), dict) else {}
-    status = " ".join(str(value or "") for value in
-                      (sc.get("CPS"), sc.get("I"), sc.get("SLS"), match.get("SS"),
-                       match.get("TN"), match.get("TNS"))).lower()
-    status = status.replace("é", "e").replace("è", "e")
-    status_parts = set(status.replace("-", " ").replace("_", " ").split())
-    return "ft" in status_parts or any(token in status for token in
-                                 ("finished", "final", "full time", "fini", "termine", "ended", "jeu termine"))
+    """Preuve explicite de fin ; aucune durée théorique n'est acceptée."""
+    return bool(collector.finish_evidence(match))
 
 
 def _as_float(value):
@@ -105,48 +82,6 @@ def selection_label(family, selection, home="Domicile", away="Extérieur", line=
     return result
 
 
-def settle_pick(market_key, side, line, home_score, away_score):
-    total = home_score + away_score
-    side = str(side or "").upper()
-    if market_key == "1x2":
-        outcome = "HOME" if home_score > away_score else "AWAY" if home_score < away_score else "DRAW"
-        return "won" if side == outcome else "lost"
-    if market_key == "dc":
-        outcome = "HOME" if home_score > away_score else "AWAY" if home_score < away_score else "DRAW"
-        if side == "1X":
-            return "lost" if outcome == "AWAY" else "won"
-        if side == "12":
-            return "lost" if outcome == "DRAW" else "won"
-        if side == "X2":
-            return "lost" if outcome == "HOME" else "won"
-        return "void"
-    if market_key in ("total", "tt_home", "tt_away", "handicap"):
-        if line is None:
-            return "void"
-        if market_key == "handicap":
-            adjusted = (home_score - away_score if side == "HOME" else away_score - home_score) + line
-            if adjusted == 0:
-                return "void"
-            return "won" if adjusted > 0 else "lost"
-        value = total if market_key == "total" else home_score if market_key == "tt_home" else away_score
-        if value == line:
-            return "void"
-        over = value > line
-        return "won" if over == (side == "OVER") else "lost"
-    if market_key == "parity":
-        return "won" if (total % 2 == 0) == (side == "PAIR") else "lost"
-    if market_key == "btts":
-        yes = home_score > 0 and away_score > 0
-        return "won" if yes == (side == "YES") else "lost"
-    if market_key == "cs":
-        try:
-            expected_home, expected_away = (int(part) for part in side.replace(":", "-").split("-", 1))
-        except (TypeError, ValueError):
-            return "void"
-        return "won" if (expected_home, expected_away) == (home_score, away_score) else "lost"
-    return "void"
-
-
 def _selection_label(pick):
     label = str(pick.selection or "").strip()
     home, away = str(pick.home or "–"), str(pick.away or "–")
@@ -167,85 +102,53 @@ def _lost_selection_summary(picks, limit=2):
     return f"{prefix}{shown}. "
 
 
-def _settlement_windows(league):
-    """Fenêtres de clôture d'un match sans marqueur final, selon son cycle.
-
-    Les médianes mesurées suivent trois cycles : tir au but ~2 min (cycle de
-    5), petit format 3x3 à 5x5 ~11 min (cycle de 10), 11 contre 11 ~18 min
-    (cycle de 20). La fenêtre d'absence reste le vrai garde-fou — un match
-    vivant continue d'être vu à chaque synchronisation — et le délai depuis le
-    coup d'envoi évite de clore sur un score de mi-temps.
-    """
-    name = str(league or "").lower()
-    if "penalty" in name:
-        return 4 * 60, 7 * 60
-    if any(marker in name for marker in ("3x3", "4x4", "5x5")):
-        return 6 * 60, 13 * 60
-    return 8 * 60, 22 * 60
-
-
 def _settle_saved_rows(pending_pushes=None):
-    now = _utcnow()
-    # Les résultats décidés sont immuables : une omission temporaire du flux
-    # ne doit jamais effacer un gain ou une perte déjà enregistrés.
+    """Règle les sélections dont le match possède une preuve explicite de fin.
+
+    Aucune durée, aucune absence du flux et aucun score partiel ne clôt une
+    sélection : sans marqueur de fin, la ligne reste ouverte.
+    """
     rows = TrackedPrediction.query.filter(
-        TrackedPrediction.status.in_(("pending", "unknown"))
+        TrackedPrediction.status.in_(store.PENDING_STATES)
     ).all()
     settled = 0
+    if not rows:
+        _refresh_coupons(pending_pushes)
+        return 0
     results = {r.match_id: r for r in TrackingMatchResult.query.filter(
-        TrackingMatchResult.match_id.in_({p.match_id for p in rows} or {""})
+        TrackingMatchResult.match_id.in_({p.match_id for p in rows})
     ).all()}
     for pick in rows:
         result = results.get(pick.match_id)
-        if not result:
-            _, deadline = _settlement_windows(pick.league)
-            if pick.status != "unknown" and pick.kickoff and (now - pick.kickoff).total_seconds() >= deadline:
-                pick.status, pick.settled_at = "unknown", now
+        if not result or not result.finish_marker:
             continue
-        if not result.finished:
-            absence, deadline = _settlement_windows(result.league or pick.league)
-            age = (now - result.last_seen_at).total_seconds() if result.last_seen_at else float("inf")
-            since_kickoff = (now - result.kickoff).total_seconds() if result.kickoff else 0
-            has_stored_score = result.home_score is not None and result.away_score is not None
-            if has_stored_score and age >= absence and since_kickoff >= deadline:
-                # Le match a quitté le flux sans marqueur final : son dernier
-                # score complet est retenu pour clore la sélection.
-                status = settle_pick(pick.market_key, pick.side, pick.line,
-                                     result.home_score, result.away_score)
-                result.finished = True
-                if (pick.status, pick.home_score, pick.away_score) != (status, result.home_score, result.away_score):
-                    pick.status = status
-                    pick.home_score = result.home_score
-                    pick.away_score = result.away_score
-                    pick.settled_at = now
-                    settled += 1
-            elif pick.status != "unknown" and age >= 8 * 60 and since_kickoff >= deadline:
-                # Dernier score incomplet : le marquer à vérifier, jamais comme final.
-                pick.status, pick.settled_at = "unknown", now
-            continue
-        has_score = result.home_score is not None and result.away_score is not None
-        status = (settle_pick(pick.market_key, pick.side, pick.line,
-                              result.home_score, result.away_score) if has_score else "unknown")
-        if (pick.status, pick.home_score, pick.away_score) != (status, result.home_score, result.away_score):
-            pick.status = status
-            pick.home_score = result.home_score
-            pick.away_score = result.away_score
-            pick.settled_at = now
+        observation = store.observation_from_result(result)
+        verdict = validator.validate_observation(observation)
+        outcome = store.settle_pick_row(db.session, pick, observation, verdict,
+                                        payload_hash=result.source_payload_hash or "")
+        if outcome.get("created"):
             settled += 1
+    _refresh_coupons(pending_pushes)
+    return settled
 
+
+def _refresh_coupons(pending_pushes=None):
     for coupon in TrackingCoupon.query.all():
         previous_status = coupon.status
         coupon_picks = list(coupon.picks.all())
         statuses = [pick.status for pick in coupon_picks]
+        half = any(status in ("half_won", "half_lost") for status in statuses)
         if statuses and all(status == "won" for status in statuses):
             coupon.status = "won"
-        elif "lost" in statuses:
+        elif any(status in ("lost", "half_lost") for status in statuses):
             coupon.status = "lost"
         elif statuses and all(status in ("won", "void") for status in statuses):
             coupon.status = "void"
-        elif statuses and all(status in ("won", "lost", "void") for status in statuses):
-            coupon.status = "lost" if "lost" in statuses else "void"
-        elif statuses and all(status in ("won", "void", "unknown") for status in statuses):
+        elif statuses and half:
+            # Un demi-gain ou une demi-perte ne se convertit pas en coupon binaire.
+            coupon.status = "unknown"
+        elif statuses and all(status in ("won", "void", "unknown", "unverifiable", "review_required")
+                              for status in statuses):
             coupon.status = "unknown"
         else:
             coupon.status = "pending"
@@ -273,7 +176,7 @@ def _settle_saved_rows(pending_pushes=None):
                         "user_id": coupon.user_id, "code": coupon.code,
                         "status": coupon.status, "title": title, "message": message,
                     })
-    return settled
+    return None
 
 
 def notify_settled_coupons(items):
@@ -351,36 +254,46 @@ def announce_coupon_created(user_id, coupon, picks, market_label="Automatique", 
 
 
 def _record_match_results(fixtures, observed_at=None, source="888Starz"):
-    """Persist the latest score/status snapshot without deleting old results."""
+    """Enregistre l'état observé, sans jamais inventer score ni fin de match."""
     now = observed_at.replace(tzinfo=None) if observed_at and observed_at.tzinfo else (observed_at or _utcnow())
-    for match in fixtures:
-        match_id = str(match["I"])
-        row = TrackingMatchResult.query.get(match_id)
+    report = collector.collect([m for m in (fixtures or []) if isinstance(m, dict)], observed_at=now)
+    for observation in report.observations:
+        match_id = observation.match_id
+        row = db.session.get(TrackingMatchResult, match_id)
         if row is None:
-            row = TrackingMatchResult(match_id=match_id, home=str(match["O1"]), away=str(match["O2"]),
-                                      league=str(match.get("LE") or match.get("L") or "Football virtuel"))
+            row = TrackingMatchResult(match_id=match_id, home=observation.home,
+                                      away=observation.away, league=observation.league)
             db.session.add(row)
-        row.home, row.away = str(match["O1"]), str(match["O2"])
-        row.league = str(match.get("LE") or match.get("L") or row.league)
-        row.kickoff = _kickoff(match.get("S")) or row.kickoff
-        home_score, away_score = _match_score(match)
-        finished_hint = _finished_hint(match)
-        has_current_score = home_score is not None and away_score is not None
-        has_stored_score = row.home_score is not None and row.away_score is not None
-        # Un drapeau de fin arrive parfois sans score complet dans la même
-        # réponse. Le dernier score complet stocké fait alors foi : attendre une
-        # mise à jour qui n'arrive jamais laissait la sélection en attente.
-        finished = bool((has_current_score or has_stored_score) and (row.finished or finished_hint))
-        snapshot_home = home_score if home_score is not None else row.home_score
-        snapshot_away = away_score if away_score is not None else row.away_score
+        row.home, row.away = observation.home, observation.away
+        row.league = observation.league or row.league
+        row.kickoff = observation.kickoff or row.kickoff
+
+        if observation.finished:
+            if not row.finish_marker:
+                row.finish_marker = json.dumps(list(observation.finish_evidence), ensure_ascii=False)
+                row.finish_observed_at = now
+                row.source_payload_hash = observation.raw_hash
+                row.finished = True
+                store.record_provenance(db.session, observation)
+                store.audit(db.session, "result_confirmed", "match", match_id,
+                            {"evidence": list(observation.finish_evidence),
+                             "score": [observation.home_score, observation.away_score]})
+            elif (observation.scores_ready and row.home_score is not None
+                  and (observation.home_score, observation.away_score) != (row.home_score, row.away_score)):
+                store.enqueue_review(db.session, match_id, "scores finaux contradictoires",
+                                     detail={"stored": [row.home_score, row.away_score],
+                                             "observed": [observation.home_score, observation.away_score],
+                                             "payload_hash": observation.raw_hash})
+
+        if observation.scores_ready and not row.finish_marker:
+            row.home_score, row.away_score = observation.home_score, observation.away_score
+
         now_epoch = now.replace(tzinfo=dt.timezone.utc).timestamp()
-        if finished:
+        if row.finish_marker:
             state = "Terminé"
-        elif finished_hint and not has_current_score:
-            state = "Final à confirmer"
         elif row.kickoff and row.kickoff.replace(tzinfo=dt.timezone.utc).timestamp() > now_epoch:
             state = "À venir"
-        elif home_score is not None and away_score is not None:
+        elif observation.started:
             state = "En cours"
         else:
             state = "En attente"
@@ -388,22 +301,20 @@ def _record_match_results(fixtures, observed_at=None, source="888Starz"):
                             .order_by(TrackingMatchObservation.id.desc()).first())
         changed = (last_observation is None or
                    (last_observation.home_score, last_observation.away_score, last_observation.state) !=
-                   (snapshot_home, snapshot_away, state))
-        if changed and (snapshot_home is not None or snapshot_away is not None or finished):
+                   (row.home_score, row.away_score, state))
+        if changed and (row.home_score is not None or row.away_score is not None or row.finish_marker):
             db.session.add(TrackingMatchObservation(
-                match_id=match_id, home_score=snapshot_home, away_score=snapshot_away,
+                match_id=match_id, home_score=row.home_score, away_score=row.away_score,
                 state=state, source=source, observed_at=now))
-        if home_score is not None and away_score is not None:
-            row.home_score, row.away_score = home_score, away_score
-        row.finished = finished
         if row.last_seen_at is None or now > row.last_seen_at:
             row.last_seen_at = now
+    return len(report.finished)
 
 
 def _reconcile_archived_results(current_match_ids=()):
     """Use a locally archived final score when a followed/picked match left the feed."""
     missing_ids = {row[0] for row in db.session.query(TrackedPrediction.match_id)
-                   .filter(TrackedPrediction.status.in_(("pending", "unknown"))).distinct().all()}
+                   .filter(TrackedPrediction.status.in_(store.PENDING_STATES)).distinct().all()}
     missing_ids.update(row[0] for row in db.session.query(UserMatchFollow.match_id).distinct().all())
     missing_ids.difference_update(str(match_id) for match_id in current_match_ids)
     numeric_ids = {}
@@ -434,6 +345,12 @@ def _reconcile_archived_results(current_match_ids=()):
         result.league = archived_match.ligue or result.league
         result.kickoff = archived_match.date_heure_match or result.kickoff
         result.home_score, result.away_score, result.finished = home_score, away_score, True
+        if not result.finish_marker:
+            # L'archive locale est une source de preuve à part entière : elle est
+            # nommée telle quelle, jamais présentée comme une observation du flux.
+            result.finish_marker = json.dumps([f"Archive locale: {archived_match.statut_final}"],
+                                              ensure_ascii=False)
+            result.finish_observed_at = archived_match.updated_at or archived_match.created_at or _utcnow()
         observed_at = archived_match.updated_at or archived_match.created_at or _utcnow()
         latest = (TrackingMatchObservation.query.filter_by(match_id=match_id)
                   .order_by(TrackingMatchObservation.id.desc()).first())
@@ -581,15 +498,17 @@ def tracking_data(status="all", league="all", limit=500, user_id=None):
             TrackedPrediction.coupon.has(TrackingCoupon.user_id == user_id),
         ))
     query = scoped_query
-    if status in ("pending", "won", "lost", "void", "unknown"):
+    if status in ("pending", "won", "lost", "void", "unknown", "half_won", "half_lost",
+                  "unverifiable", "review_required"):
         query = query.filter_by(status=status)
     if league and league != "all":
         query = query.filter_by(league=league)
     rows = query.order_by(TrackedPrediction.created_at.desc()).limit(max(1, min(int(limit), 1000))).all()
     all_rows = scoped_query.all()
     counts = {key: sum(1 for row in all_rows if row.status == key)
-              for key in ("won", "lost", "pending", "void", "unknown")}
-    decided = counts["won"] + counts["lost"]
+              for key in ("won", "lost", "pending", "void", "unknown", "half_won", "half_lost",
+                          "unverifiable", "review_required")}
+    decided = counts["won"] + counts["lost"] + counts["half_won"] + counts["half_lost"]
     resolved_rows = [row for row in all_rows if row.status in ("won", "lost")]
     brier_score = (sum((row.probability - (1.0 if row.status == "won" else 0.0)) ** 2
                        for row in resolved_rows) / len(resolved_rows)) if resolved_rows else None
@@ -637,7 +556,7 @@ def tracking_data(status="all", league="all", limit=500, user_id=None):
                                          if next_match else None)})
     return {"rows": output, "leagues": leagues, "by_league": by_league,
             "stats": {"total": len(all_rows), **counts,
-                      "win_rate": counts["won"] / decided if decided else 0,
+                      "win_rate": ((counts["won"] + 0.5 * counts["half_won"]) / decided) if decided else 0,
                       "brier_score": brier_score,
                       "avg_odds": sum(odds) / len(odds) if odds else 0}}
 

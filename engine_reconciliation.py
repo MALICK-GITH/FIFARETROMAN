@@ -58,9 +58,12 @@ class EngineReconciliationService:
                     if match_result.statut != 'terminé':
                         continue
                     
-                    # Règler la prédiction
-                    home_score = match_result.score_domicile or 0
-                    away_score = match_result.score_exterieur or 0
+                    # Règler la prédiction — un score absent n'est jamais un 0.
+                    home_score = match_result.score_domicile
+                    away_score = match_result.score_exterieur
+                    if home_score is None or away_score is None:
+                        stats['missing_score'] = stats.get('missing_score', 0) + 1
+                        continue
                     
                     status = self.contest_service.settle_pick(
                         pick.match_id,
@@ -110,8 +113,10 @@ class EngineReconciliationService:
             if not match_result or match_result.statut != 'terminé':
                 return 0
             
-            home_score = match_result.score_domicile or 0
-            away_score = match_result.score_exterieur or 0
+            home_score = match_result.score_domicile
+            away_score = match_result.score_exterieur
+            if home_score is None or away_score is None:
+                return 0
             
             # Déterminer le résultat réel
             if home_score > away_score:
@@ -202,8 +207,10 @@ class EngineReconciliationService:
                     if not match_picks:
                         continue
                     
-                    home_score = match.score_domicile or 0
-                    away_score = match.score_exterieur or 0
+                    home_score = match.score_domicile
+                    away_score = match.score_exterieur
+                    if home_score is None or away_score is None:
+                        continue
                     
                     reconciled_count = 0
                     for pick in match_picks:

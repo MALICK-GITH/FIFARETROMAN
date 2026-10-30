@@ -530,6 +530,9 @@ class TrackingMatchResult(db.Model):
     home_score = db.Column(db.Integer, nullable=True)
     away_score = db.Column(db.Integer, nullable=True)
     finished = db.Column(db.Boolean, nullable=False, default=False, index=True)
+    finish_marker = db.Column(db.String(160), nullable=True)  # Preuve explicite de fin ; NULL = jamais prouvé
+    finish_observed_at = db.Column(db.DateTime, nullable=True)
+    source_payload_hash = db.Column(db.String(64), nullable=True)
     last_seen_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, index=True)
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
     updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -610,6 +613,10 @@ class TrackedPrediction(db.Model):
     home_score = db.Column(db.Integer, nullable=True)
     away_score = db.Column(db.Integer, nullable=True)
     settled_at = db.Column(db.DateTime, nullable=True)
+    snapshot_version = db.Column(db.Integer, nullable=False, default=1)
+    snapshot_hash = db.Column(db.String(64), nullable=True)
+    rule_version = db.Column(db.String(32), nullable=True)
+    settled_by = db.Column(db.String(32), nullable=True)
     coupon_id = db.Column(db.Integer, db.ForeignKey("tracking_coupons.id"), nullable=True, index=True)
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, index=True)
     coupon = db.relationship("TrackingCoupon", backref=db.backref("picks", lazy="dynamic"))
@@ -1020,3 +1027,94 @@ class EngineDuel(db.Model):
     
     def __repr__(self) -> str:
         return f"<MatchCollectionLog {self.action_type} - {self.match_id} - {self.severity}>"
+
+
+# ---------------------------------------------------------------------------
+# VERITAS — vérification des prédictions
+# Tables additives : aucune donnée existante n'est supprimée ni réécrite.
+# ---------------------------------------------------------------------------
+
+
+class VeritasResultSource(db.Model):
+    """Preuve brute d'un résultat, une ligne par payload observé."""
+    __tablename__ = "veritas_result_sources"
+    __table_args__ = (db.UniqueConstraint("match_id", "source", "payload_hash",
+                                          name="uq_veritas_source_payload"),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    match_id = db.Column(db.String(80), nullable=False, index=True)
+    source = db.Column(db.String(32), nullable=False, default="888Starz")
+    payload_hash = db.Column(db.String(64), nullable=False)
+    home_score = db.Column(db.Integer, nullable=True)
+    away_score = db.Column(db.Integer, nullable=True)
+    evidence = db.Column(db.Text, nullable=True)  # JSON : marqueurs de fin retenus
+    observed_at = db.Column(db.DateTime, nullable=False, index=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+
+class VeritasSettlement(db.Model):
+    """Règlement append-only : jamais modifié, jamais supprimé."""
+    __tablename__ = "veritas_settlements"
+    __table_args__ = (db.UniqueConstraint("prediction_id", "settlement_key",
+                                          name="uq_veritas_settlement_once"),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    prediction_id = db.Column(db.Integer, db.ForeignKey("tracked_predictions.id"),
+                              nullable=False, index=True)
+    match_id = db.Column(db.String(80), nullable=False, index=True)
+    market_key = db.Column(db.String(24), nullable=False)
+    side = db.Column(db.String(24), nullable=True)
+    line = db.Column(db.Float, nullable=True)
+    selection = db.Column(db.String(120), nullable=True)
+    status = db.Column(db.String(20), nullable=False, index=True)
+    rule_version = db.Column(db.String(32), nullable=False)
+    reason = db.Column(db.Text, nullable=True)
+    settlement_key = db.Column(db.String(190), nullable=False)
+    home_score = db.Column(db.Integer, nullable=True)
+    away_score = db.Column(db.Integer, nullable=True)
+    payload_hash = db.Column(db.String(64), nullable=True)
+    actor = db.Column(db.String(32), nullable=False, default="veritas-v1")
+    supersedes_id = db.Column(db.Integer, nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, index=True)
+
+
+class VeritasReviewQueue(db.Model):
+    """File de revue : tout doute bloquant, avec sa raison et sa résolution."""
+    __tablename__ = "veritas_review_queue"
+    __table_args__ = (db.UniqueConstraint("match_id", "prediction_id", "reason_hash",
+                                          name="uq_veritas_review_item"),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    match_id = db.Column(db.String(80), nullable=False, index=True)
+    prediction_id = db.Column(db.Integer, nullable=False, default=0, index=True)
+    reason = db.Column(db.Text, nullable=False)
+    reason_hash = db.Column(db.String(32), nullable=False)
+    detail = db.Column(db.Text, nullable=True)
+    status = db.Column(db.String(20), nullable=False, default="open", index=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    resolved_at = db.Column(db.DateTime, nullable=True)
+    resolved_by = db.Column(db.String(80), nullable=True)
+    resolution = db.Column(db.Text, nullable=True)
+
+
+class VeritasAuditLog(db.Model):
+    """Journal d'audit de toutes les décisions automatiques."""
+    __tablename__ = "veritas_audit_log"
+
+    id = db.Column(db.Integer, primary_key=True)
+    event = db.Column(db.String(60), nullable=False, index=True)
+    actor = db.Column(db.String(60), nullable=False, default="veritas-v1")
+    entity_type = db.Column(db.String(40), nullable=True)
+    entity_id = db.Column(db.String(80), nullable=True, index=True)
+    payload = db.Column(db.Text, nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, index=True)
+
+
+class VeritasJobLock(db.Model):
+    """Verrou d'exécution pour qu'un seul cron travaille à la fois."""
+    __tablename__ = "veritas_job_locks"
+
+    name = db.Column(db.String(60), primary_key=True)
+    owner = db.Column(db.String(80), nullable=False)
+    acquired_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    expires_at = db.Column(db.DateTime, nullable=False, index=True)

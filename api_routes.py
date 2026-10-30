@@ -11,7 +11,10 @@ from models import (
     PredictionCreditBalance, PredictionCreditTransaction, FreePredictionAccess,
     CreditPredictionAccess, PredictionConsultation, TrackingCoupon,
     TrackedPrediction, UserMatchFollow, BackupLog, CollectedMatch, PushDevice,
+    VeritasAuditLog, VeritasReviewQueue, VeritasSettlement,
 )
+from veritas import stats as veritas_stats
+from veritas import store as veritas_store
 from oracxpred_utils import read_profile_photo, delete_profile_photo, prediction_contact_details
 from prediction_manager import log_action
 from user_purge import UserPurgeError, purge_user
@@ -186,13 +189,125 @@ def api_profile_photo():
 def admin_overview():
     users = User.query.all()
     today = datetime.utcnow().date()
+    veritas = veritas_stats.summarise(TrackedPrediction.query.all())
     return jsonify(success=True, overview={
         'users_total': len(users), 'users_active': sum(bool(u.is_active) for u in users),
         'credits_in_circulation': sum(_balance(u.id) for u in users),
         'new_users_today': sum(bool(u.created_at and u.created_at.date() == today) for u in users),
         'notifications_unread': Notification.query.filter_by(is_read=False).count(),
         'predictions_active': Prediction.query.filter_by(is_valid=True, is_locked=False).count(),
+        'veritas': {
+            'predictions': veritas['total'],
+            'decided': veritas['decided'],
+            'coverage': round(veritas['coverage'], 4),
+            'win_rate': round(veritas['win_rate'], 4),
+            'roi': round(veritas['roi'], 4),
+            'open_reviews': VeritasReviewQueue.query.filter_by(status='open').count(),
+            'settlements': VeritasSettlement.query.count(),
+        },
     })
+
+
+def _veritas_review_payload(item, with_detail=True):
+    payload = {
+        'id': item.id, 'match_id': item.match_id, 'prediction_id': item.prediction_id,
+        'reason': item.reason, 'status': item.status,
+        'created_at': _iso(item.created_at), 'resolved_at': _iso(item.resolved_at),
+        'resolved_by': item.resolved_by, 'resolution': item.resolution,
+    }
+    if with_detail and item.detail:
+        try:
+            payload['detail'] = json.loads(item.detail)
+        except (TypeError, ValueError):
+            payload['detail'] = item.detail
+    return payload
+
+
+@api_bp.route('/api/admin/veritas/report')
+@_api_admin_required
+def admin_veritas_report():
+    report = veritas_stats.build_report()
+    report['open_reviews'] = VeritasReviewQueue.query.filter_by(status='open').count()
+    report['settlements'] = VeritasSettlement.query.count()
+    return jsonify(success=True, report=report)
+
+
+@api_bp.route('/api/admin/veritas/reviews')
+@_api_admin_required
+def admin_veritas_reviews():
+    status = (request.args.get('status') or 'open').strip()
+    try:
+        limit = min(200, max(1, int(request.args.get('limit', 100))))
+    except (TypeError, ValueError):
+        limit = 100
+    query = VeritasReviewQueue.query
+    if status != 'all':
+        query = query.filter_by(status=status)
+    rows = query.order_by(VeritasReviewQueue.created_at.desc()).limit(limit).all()
+    return jsonify(success=True, reviews=[_veritas_review_payload(row) for row in rows])
+
+
+@api_bp.route('/api/admin/veritas/reviews/<int:item_id>/resolve', methods=['POST'])
+@_api_admin_required
+def admin_veritas_resolve_review(item_id):
+    payload = request.get_json(silent=True) or {}
+    resolution = str(payload.get('resolution') or '').strip()
+    if not resolution:
+        return jsonify(success=False, error='Une justification de résolution est requise.'), 400
+    admin = _current_user()
+    if not veritas_store.resolve_review(db.session, item_id, resolution, by=admin.username):
+        return jsonify(success=False, error='Entrée de revue introuvable ou déjà résolue.'), 404
+    db.session.commit()
+    return jsonify(success=True, review=_veritas_review_payload(
+        VeritasReviewQueue.query.get(item_id)), reviewer=admin.username)
+
+
+@api_bp.route('/api/admin/veritas/settlements')
+@_api_admin_required
+def admin_veritas_settlements():
+    query = VeritasSettlement.query
+    prediction_id = request.args.get('prediction_id')
+    match_id = request.args.get('match_id')
+    if prediction_id:
+        try:
+            query = query.filter_by(prediction_id=int(prediction_id))
+        except (TypeError, ValueError):
+            return jsonify(success=False, error='prediction_id invalide.'), 400
+    if match_id:
+        query = query.filter_by(match_id=str(match_id))
+    try:
+        limit = min(500, max(1, int(request.args.get('limit', 100))))
+    except (TypeError, ValueError):
+        limit = 100
+    rows = query.order_by(VeritasSettlement.created_at.desc()).limit(limit).all()
+    return jsonify(success=True, settlements=[{
+        'id': row.id, 'prediction_id': row.prediction_id, 'match_id': row.match_id,
+        'market_key': row.market_key, 'side': row.side, 'line': row.line,
+        'selection': row.selection, 'status': row.status, 'rule_version': row.rule_version,
+        'reason': row.reason, 'home_score': row.home_score, 'away_score': row.away_score,
+        'payload_hash': row.payload_hash, 'actor': row.actor,
+        'supersedes_id': row.supersedes_id, 'created_at': _iso(row.created_at),
+    } for row in rows])
+
+
+@api_bp.route('/api/admin/veritas/audit')
+@_api_admin_required
+def admin_veritas_audit():
+    query = VeritasAuditLog.query
+    event = request.args.get('event')
+    if event:
+        query = query.filter_by(event=event)
+    try:
+        limit = min(500, max(1, int(request.args.get('limit', 100))))
+    except (TypeError, ValueError):
+        limit = 100
+    rows = query.order_by(VeritasAuditLog.created_at.desc()).limit(limit).all()
+    return jsonify(success=True, entries=[{
+        'id': row.id, 'event': row.event, 'actor': row.actor,
+        'entity_type': row.entity_type, 'entity_id': row.entity_id,
+        'payload': json.loads(row.payload) if row.payload else None,
+        'created_at': _iso(row.created_at),
+    } for row in rows])
 
 
 @api_bp.route('/api/admin/users')

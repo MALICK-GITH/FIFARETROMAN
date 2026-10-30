@@ -2898,7 +2898,7 @@ class MainActivity : Activity() {
             for (i in 0 until coupons.length()) {
                 val coupon = coupons.optJSONObject(i) ?: continue
                 val card = cardColumn()
-                card.addView(label(coupon.optString("code", "Coupon") + " · " + coupon.optString("status", "pending"), 14f, LIME, bold = true))
+                card.addView(label(coupon.optString("code", "Coupon") + " · " + trackingStatusLabel(coupon.optString("status", "pending")), 14f, LIME, bold = true))
                 card.addView(label("${coupon.optInt("match_count", 0)} match(s) · ${coupon.optString("market", "")} · ${coupon.optString("created_at", "")}", 13f, WHITE).withMargin(top = 7))
                 val picks = coupon.optJSONArray("picks") ?: JSONArray()
                 for (j in 0 until picks.length()) {
@@ -2914,7 +2914,7 @@ class MainActivity : Activity() {
                     teams.addView(logoView(logos.optString("away_logo"), pick.optString("away"), 32), LinearLayout.LayoutParams(dp(32), dp(32)))
                     card.addView(teams)
                     card.addView(label("${pick.optString("home")} vs ${pick.optString("away")} · ${pick.optString("market")} — ${pick.optString("selection")}", 12f, WHITE).withMargin(top = 8))
-                    card.addView(label("${pick.optString("status")} · score ${pick.optString("home_score", "—")} : ${pick.optString("away_score", "—")} · probabilité initiale $probabilityLabel% · juste ${pick.optString("fair_odds", "—")}", 11f, MUTED).withMargin(top = 4))
+                    card.addView(label("${trackingStatusLabel(pick.optString("status"))} · score ${pick.optString("home_score", "—")} : ${pick.optString("away_score", "—")} · probabilité initiale $probabilityLabel% · juste ${pick.optString("fair_odds", "—")}", 11f, MUTED).withMargin(top = 4))
                     val timeline = pick.optJSONArray("timeline") ?: JSONArray()
                     if (timeline.length() > 0) card.addView(label("Chronologie · ${timeline.length()} relevé(s)", 10f, MUTED).withMargin(top = 3))
                 }
@@ -2970,7 +2970,7 @@ class MainActivity : Activity() {
                 val heading = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(30, 38, 62); textSize = 22f; typeface = Typeface.DEFAULT_BOLD }
                 val body = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(55, 65, 85); textSize = 12f }
                 canvas!!.drawText("ORACXPRED · BILAN DU COUPON", 40f, 50f, heading)
-                canvas!!.drawText("${coupon.optString("code")} · ${coupon.optString("market")} · ${coupon.optString("status")}", 40f, 76f, body)
+                canvas!!.drawText("${coupon.optString("code")} · ${coupon.optString("market")} · ${trackingStatusLabel(coupon.optString("status"))}", 40f, 76f, body)
                 canvas!!.drawText("Créé le ${coupon.optString("created_at")} · ${coupon.optInt("match_count")} match(s)", 40f, 96f, body)
                 y = 132f
             }
@@ -2982,7 +2982,7 @@ class MainActivity : Activity() {
                 if (y > 770f) newPage()
                 canvas!!.drawText("${pick.optString("league")} · ${pick.optString("kickoff", "")}", 40f, y, paint)
                 canvas!!.drawText("${pick.optString("home")} vs ${pick.optString("away")}", 40f, y + 20f, bold)
-                canvas!!.drawText("${pick.optString("market")} — ${pick.optString("selection")} · ${pick.optString("status")}", 40f, y + 39f, paint)
+                canvas!!.drawText("${pick.optString("market")} — ${pick.optString("selection")} · ${trackingStatusLabel(pick.optString("status"))}", 40f, y + 39f, paint)
                 canvas!!.drawText("Score ${pick.optString("home_score", "—")} : ${pick.optString("away_score", "—")} · probabilité ${String.format(java.util.Locale.US, "%.1f", pick.optDouble("probability", 0.0) * 100)}% · cote juste ${pick.optString("fair_odds", "—")}", 40f, y + 57f, paint)
                 y += 78f
             }
@@ -3025,6 +3025,13 @@ class MainActivity : Activity() {
             val overview = cardColumn()
             overview.addView(label("${stats.optInt("total")} sélections · ${stats.optInt("won")} gagnées · ${stats.optInt("lost")} perdues", 15f, WHITE, bold = true))
             overview.addView(label("${stats.optInt("pending")} en attente · ${stats.optInt("void")} remboursées · ${stats.optInt("unknown")} à vérifier", 12f, MUTED).withMargin(top = 7))
+            val halfWon = stats.optInt("half_won")
+            val halfLost = stats.optInt("half_lost")
+            val review = stats.optInt("review_required")
+            val unverifiable = stats.optInt("unverifiable")
+            if (halfWon + halfLost + review + unverifiable > 0) {
+                overview.addView(label("$halfWon demi-gagnées · $halfLost demi-perdues · $review en revue · $unverifiable non vérifiables", 12f, MUTED).withMargin(top = 7))
+            }
             overview.addView(label("Réussite ${String.format(java.util.Locale.US, "%.1f", stats.optDouble("win_rate") * 100)}% · Brier ${stats.opt("brier_score")?.toString() ?: "—"} · Cote moyenne ${String.format(java.util.Locale.US, "%.2f", stats.optDouble("avg_odds"))}", 12f, MUTED).withMargin(top = 7))
             content.addView(overview, fullWidth().also { it.topMargin = dp(12); it.bottomMargin = dp(12) })
             val leagueSummaries = json.optJSONArray("by_league") ?: JSONArray()
@@ -3046,7 +3053,7 @@ class MainActivity : Activity() {
             val leagues = json.optJSONArray("leagues") ?: JSONArray()
             if (leagues.length() > 0) {
                 val leagueFilter = spinner(listOf("all") + (0 until leagues.length()).map { leagues.optString(it) }, "Filtrer par ligue")
-                val statusFilter = spinner(listOf("all", "pending", "won", "lost", "void", "unknown"), "Filtrer par statut")
+                val statusFilter = spinner(listOf("all", "pending", "won", "lost", "void", "half_won", "half_lost", "unknown", "unverifiable", "review_required"), "Filtrer par statut")
                 leagueFilter.setSelection((0 until leagueFilter.count).firstOrNull { leagueFilter.getItemAtPosition(it).toString() == league } ?: 0)
                 statusFilter.setSelection((0 until statusFilter.count).firstOrNull { statusFilter.getItemAtPosition(it).toString() == status } ?: 0)
                 if (isWideLayout && resources.configuration.fontScale <= 1.3f) {
@@ -3086,7 +3093,7 @@ class MainActivity : Activity() {
                         card.addView(logos)
                     }
                     card.addView(label("${item.optString("home")} vs ${item.optString("away")}", 15f, WHITE, bold = true))
-                    card.addView(label("${item.optString("league")} · ${item.optString("status")} · ${formatScore(item)}", 12f, MUTED).withMargin(top = 6))
+                    card.addView(label("${item.optString("league")} · ${followStatusLabel(item.optString("status"))} · ${formatScore(item)}", 12f, MUTED).withMargin(top = 6))
                     val timeline = item.optJSONArray("timeline") ?: JSONArray()
                     if (timeline.length() > 0) {
                         card.addView(label("Chronologie · ${timeline.length()} relevé(s)", 11f, MUTED, bold = true).withMargin(top = 5))
@@ -3115,12 +3122,33 @@ class MainActivity : Activity() {
                 }
                 card.addView(label("${row.optString("home")} vs ${row.optString("away")}", 15f, WHITE, bold = true))
                 card.addView(label("${row.optString("league")} · ${row.optString("market")} — ${row.optString("selection")}", 12f, MUTED).withMargin(top = 6))
-                card.addView(label("${row.optDouble("probability", 0.0).times(100).toInt()}% · cote ${row.optString("book_odds", row.optString("fair_odds"))} · ${row.optString("status")}", 12f, LIME).withMargin(top = 6))
+                card.addView(label("${row.optDouble("probability", 0.0).times(100).toInt()}% · cote ${row.optString("book_odds", row.optString("fair_odds"))} · ${trackingStatusLabel(row.optString("status"))}", 12f, LIME).withMargin(top = 6))
                 card.addView(label("Moteur ${row.optString("engine", "—")} · source ${row.optString("source", "—")} · coupon ${row.optString("coupon_code", "—")}", 10f, MUTED).withMargin(top = 4))
                 if (row.optBoolean("live")) card.addView(label("En direct · ${row.opt("live_home")} : ${row.opt("live_away")}", 12f, WHITE).withMargin(top = 5))
                 content.addView(card, fullWidth().also { it.bottomMargin = dp(8) })
             }
         }
+    }
+
+    private fun followStatusLabel(status: String): String = when (status) {
+        "finished" -> "Terminé"
+        "live" -> "En direct"
+        "upcoming" -> "À venir"
+        "unknown" -> "État inconnu"
+        else -> status.ifBlank { "—" }
+    }
+
+    private fun trackingStatusLabel(status: String): String = when (status) {
+        "pending" -> "En attente"
+        "won" -> "Gagnée"
+        "lost" -> "Perdue"
+        "void" -> "Annulée"
+        "half_won" -> "Demi-gagnée"
+        "half_lost" -> "Demi-perdue"
+        "unknown" -> "À vérifier"
+        "unverifiable" -> "Non vérifiable"
+        "review_required" -> "En revue"
+        else -> status.ifBlank { "—" }
     }
 
     private fun formatScore(row: JSONObject): String = if (row.isNull("home_score") || row.isNull("away_score")) "Score en attente" else "Score ${row.opt("home_score")} : ${row.opt("away_score")}"
@@ -4364,6 +4392,7 @@ class MainActivity : Activity() {
             "Notifications administrateur" to "/admin/notifications",
             "Sauvegardes" to "/admin/backups",
             "Modération des matchs collectés" to "/admin/matchs-collectes",
+            "Vérification VERITAS (web)" to "/admin/veritas",
             "Outils ORACXPRED" to "/admin/oracx-admin",
             "Santé ORACXPRED/MASTER" to "/admin/oracxpred-health",
             "Santé moteur hybride" to "/admin/hybrid-health",
@@ -4372,6 +4401,7 @@ class MainActivity : Activity() {
             "Tester ORACXPRED/MASTER" to "/admin/test-hybrid-master",
             "Tester le moteur hybride complet" to "/admin/test-hybrid-full",
         )
+        content.addView(secondaryButton("Vérification VERITAS (couverture, ROI, revues)") { showAdminVeritas() }, fullWidth().also { it.bottomMargin = dp(7) })
         pages.forEach { (title, path) -> content.addView(secondaryButton(title) {
             if (path == "/admin/users") showAdminUsersNative() else openAdminPage(path)
         }, fullWidth().also { it.bottomMargin = dp(7) }) }
@@ -4390,6 +4420,92 @@ class MainActivity : Activity() {
                     }
                 }.show()
         }, fullWidth().also { it.topMargin = dp(7) })
+    }
+
+    private fun veritasPercent(value: Double): String = String.format(java.util.Locale.US, "%.1f%%", value * 100)
+
+    private fun veritasSignedPercent(value: Double): String = String.format(java.util.Locale.US, "%+.1f%%", value * 100)
+
+    private fun showAdminVeritas() {
+        if (!isAdminAccount) { showMore(); return }
+        updateNavActive("profile")
+        clearContent()
+        sectionTitle("Vérification VERITAS", "Couverture, réussite, ROI et calibration des pronostics vérifiés")
+        request("Chargement du rapport VERITAS…", { api.get("/api/admin/veritas/report") }) { result ->
+            val json = result.jsonOrNull()
+            val report = json?.optJSONObject("report")
+            if (!result.ok || json?.optBoolean("success") != true || report == null) {
+                content.addView(messageCard(result.errorMessage("Rapport VERITAS indisponible.")), fullWidth().also { it.topMargin = dp(12) })
+                return@request
+            }
+            val summary = report.optJSONObject("summary") ?: JSONObject()
+            val cards = cardColumn()
+            cards.addView(label("${summary.optInt("decided")} / ${summary.optInt("total")} sélections tranchées · couverture ${veritasPercent(summary.optDouble("coverage"))}", 14f, WHITE, bold = true))
+            cards.addView(label("Réussite ${veritasPercent(summary.optDouble("win_rate"))} · ROI ${veritasSignedPercent(summary.optDouble("roi"))} · ${summary.optDouble("profit_units")} unités", 12f, MUTED).withMargin(top = 6))
+            cards.addView(label("${summary.optInt("review_required")} en revue · ${summary.optInt("unverifiable")} non vérifiables · ${report.optInt("settlements")} règlements append-only", 12f, MUTED).withMargin(top = 6))
+            val calibration = report.optJSONObject("calibration")
+            val brier = calibration?.optDouble("brier_score") ?: 0.0
+            cards.addView(label("Brier ${String.format(java.util.Locale.US, "%.4f", brier)} · cote moyenne ${String.format(java.util.Locale.US, "%.2f", summary.optDouble("avg_odds"))}", 12f, MUTED).withMargin(top = 6))
+            content.addView(cards, fullWidth().also { it.topMargin = dp(4); it.bottomMargin = dp(12) })
+            val groups = listOf(
+                "by_competition" to "PAR COMPÉTITION",
+                "by_market" to "PAR MARCHÉ",
+                "by_probability" to "PAR PROBABILITÉ",
+                "by_model_version" to "PAR VERSION DE MODÈLE",
+                "by_odds" to "PAR COTE",
+            )
+            for ((key, title) in groups) {
+                val rows = report.optJSONArray(key) ?: continue
+                if (rows.length() == 0) continue
+                content.addView(label(title, 12f, LIME, bold = true).withMargin(top = 8, bottom = 7))
+                val card = cardColumn()
+                for (i in 0 until minOf(rows.length(), 12)) {
+                    val row = rows.optJSONObject(i) ?: continue
+                    card.addView(label("${row.optString("key")} · ${row.optInt("total")} sélections · ${veritasPercent(row.optDouble("win_rate"))} · ROI ${veritasSignedPercent(row.optDouble("roi"))}", 11f, MUTED).withMargin(top = if (i == 0) 0 else 4))
+                }
+                content.addView(card, fullWidth().also { it.bottomMargin = dp(7) })
+            }
+            loadVeritasReviews()
+        }
+    }
+
+    private fun loadVeritasReviews() {
+        request("Chargement des revues…", { api.get("/api/admin/veritas/reviews?status=open&limit=50") }) { result ->
+            val rows = result.jsonOrNull()?.optJSONArray("reviews")
+            if (!result.ok || rows == null) return@request
+            content.addView(label("FILE DE REVUE", 12f, LIME, bold = true).withMargin(top = 8, bottom = 7))
+            if (rows.length() == 0) {
+                content.addView(messageCard("Aucune revue ouverte : tous les résultats douteux ont été tranchés."))
+                return@request
+            }
+            for (i in 0 until rows.length()) {
+                val item = rows.optJSONObject(i) ?: continue
+                val card = cardColumn()
+                card.addView(label("Match ${item.optString("match_id")}", 14f, WHITE, bold = true))
+                card.addView(label(item.optString("reason"), 12f, MUTED).withMargin(top = 5))
+                if (item.optInt("prediction_id") > 0) card.addView(label("Sélection #${item.optInt("prediction_id")}", 11f, MUTED).withMargin(top = 4))
+                card.addView(secondaryButton("Résoudre la revue") { resolveVeritasReview(item.optInt("id")) }, fullWidth().also { it.topMargin = dp(7) })
+                content.addView(card, fullWidth().also { it.bottomMargin = dp(8) })
+            }
+        }
+    }
+
+    private fun resolveVeritasReview(itemId: Int) {
+        if (itemId <= 0) return
+        val field = inputField().apply { hint = "Justification de la résolution"; minLines = 2 }
+        AlertDialog.Builder(this).setTitle("Résoudre la revue #$itemId").setView(field)
+            .setNegativeButton("Annuler", null)
+            .setPositiveButton("Résoudre") { _, _ ->
+                val resolution = field.text.toString().trim()
+                if (resolution.isEmpty()) {
+                    Toast.makeText(this, "Une justification est requise.", Toast.LENGTH_LONG).show()
+                    return@setPositiveButton
+                }
+                request("Résolution…", { api.post("/api/admin/veritas/reviews/$itemId/resolve", JSONObject().put("resolution", resolution)) }) { result ->
+                    if (!result.ok) Toast.makeText(this, result.errorMessage("Résolution impossible."), Toast.LENGTH_LONG).show()
+                    showAdminVeritas()
+                }
+            }.show()
     }
 
     private fun showAdminUsersNative() {

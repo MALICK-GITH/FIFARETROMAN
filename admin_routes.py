@@ -14,8 +14,11 @@ from models import (
     db, User, Prediction, SystemLog, Notification,
     UserPredictionAccess, FreePredictionAccess, PredictionCreditBalance,
     PredictionCreditTransaction, Notification, PersistentSession, BackupLog,
-    PredictionSchedule, Alert, CollectedMatch, MatchCollectionLog
+    PredictionSchedule, Alert, CollectedMatch, MatchCollectionLog,
+    VeritasAuditLog, VeritasReviewQueue, VeritasSettlement,
 )
+from veritas import stats as veritas_stats
+from veritas import store as veritas_store
 from oracxpred_utils import (
     save_profile_photo, delete_profile_photo, create_persistent_session,
     get_user_from_session_token, create_backup, cleanup_expired_sessions,
@@ -1242,6 +1245,178 @@ def admin_matchs_stats():
         
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)}), 500
+
+
+# ========== VERITAS : VÉRIFICATION DES PRONOSTICS ==========
+
+VERITAS_TEMPLATE = """
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>VERITAS - Vérification des pronostics</title>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #0b0f14; color: #e8eef5; margin: 0; padding: 20px; }
+        h1 { font-size: 24px; margin-bottom: 4px; }
+        .sub { color: #8fa3b8; font-size: 13px; margin-bottom: 18px; }
+        .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 22px; }
+        .card { background: #131c26; border: 1px solid #1f2d3c; border-radius: 10px; padding: 12px; }
+        .card .value { font-size: 22px; font-weight: 700; color: #9ef01a; }
+        .card .name { font-size: 11px; color: #8fa3b8; text-transform: uppercase; letter-spacing: .04em; }
+        h2 { font-size: 15px; margin: 22px 0 8px; color: #9ef01a; text-transform: uppercase; letter-spacing: .05em; }
+        table { width: 100%; border-collapse: collapse; background: #131c26; border-radius: 8px; overflow: hidden; font-size: 12px; }
+        th, td { padding: 7px 9px; text-align: left; border-bottom: 1px solid #1f2d3c; }
+        th { background: #17222e; color: #8fa3b8; font-weight: 600; font-size: 11px; text-transform: uppercase; }
+        tr:last-child td { border-bottom: none; }
+        .empty { color: #8fa3b8; font-size: 13px; }
+        form { margin: 0; display: flex; gap: 6px; }
+        input[type=text] { flex: 1; min-width: 120px; background: #0b0f14; color: #e8eef5; border: 1px solid #26384a; border-radius: 6px; padding: 6px 8px; }
+        button { background: #9ef01a; color: #0b0f14; border: 0; border-radius: 6px; padding: 6px 10px; font-weight: 700; cursor: pointer; }
+        .tag { display: inline-block; padding: 2px 7px; border-radius: 10px; background: #1f2d3c; font-size: 11px; }
+        .warn { background: #3a2a12; color: #f5c26b; }
+        .ok { background: #14301d; color: #9ef01a; }
+        a { color: #6dc8ff; }
+    </style>
+</head>
+<body>
+    <h1>VERITAS — Vérification des pronostics</h1>
+    <div class="sub">Résultats validés par marqueur de fin, règlements append-only et file de revue.</div>
+    <div class="cards">
+        <div class="card"><div class="value">{{ report.summary.total }}</div><div class="name">Sélections</div></div>
+        <div class="card"><div class="value">{{ report.summary.decided }}</div><div class="name">Tranchées</div></div>
+        <div class="card"><div class="value">{{ (report.summary.coverage * 100) | round(1) }}%</div><div class="name">Couverture</div></div>
+        <div class="card"><div class="value">{{ (report.summary.win_rate * 100) | round(1) }}%</div><div class="name">Réussite</div></div>
+        <div class="card"><div class="value">{{ (report.summary.roi * 100) | round(1) }}%</div><div class="name">ROI</div></div>
+        <div class="card"><div class="value">{{ report.summary.profit_units }}</div><div class="name">Unités</div></div>
+        <div class="card"><div class="value">{{ report.open_reviews }}</div><div class="name">Revues ouvertes</div></div>
+        <div class="card"><div class="value">{{ report.settlements }}</div><div class="name">Règlements</div></div>
+    </div>
+
+    <h2>Répartition des statuts</h2>
+    <table>
+        <tr><th>Statut</th><th>Nombre</th></tr>
+        {% for status in ['won', 'lost', 'void', 'half_won', 'half_lost', 'pending', 'verifying', 'review_required', 'unverifiable', 'unknown'] %}
+        <tr><td>{{ status }}</td><td>{{ report.summary[status] }}</td></tr>
+        {% endfor %}
+    </table>
+
+    <h2>Calibration (probabilité annoncée vs observée)</h2>
+    {% if report.calibration.buckets %}
+    <table>
+        <tr><th>Tranche</th><th>Sélections</th><th>Probabilité annoncée</th><th>Réussite observée</th><th>Écart</th></tr>
+        {% for bucket in report.calibration.buckets %}
+        <tr>
+            <td>{{ bucket.bucket }}</td><td>{{ bucket.n }}</td>
+            <td>{{ (bucket.predicted * 100) | round(1) }}%</td>
+            <td>{{ (bucket.observed * 100) | round(1) }}%</td>
+            <td>{{ ((bucket.observed - bucket.predicted) * 100) | round(1) }} pts</td>
+        </tr>
+        {% endfor %}
+    </table>
+    <div class="sub">Brier score : {{ report.calibration.brier_score | round(4) }} sur {{ report.calibration.brier_n }} sélections binaires.</div>
+    {% else %}<div class="empty">Aucune sélection tranchée pour l’instant.</div>{% endif %}
+
+    {% for title, rows in [('Par compétition', report.by_competition), ('Par marché', report.by_market), ('Par probabilité', report.by_probability), ('Par version de modèle', report.by_model_version), ('Par cote', report.by_odds), ('Par version de règle', report.by_rule_version)] %}
+    <h2>{{ title }}</h2>
+    {% if rows %}
+    <table>
+        <tr><th>Libellé</th><th>Total</th><th>Tranchées</th><th>Réussite</th><th>ROI</th></tr>
+        {% for row in rows %}
+        <tr>
+            <td>{{ row.key }}</td><td>{{ row.total }}</td><td>{{ row.decided }}</td>
+            <td>{{ (row.win_rate * 100) | round(1) }}%</td>
+            <td>{{ (row.roi * 100) | round(1) }}%</td>
+        </tr>
+        {% endfor %}
+    </table>
+    {% else %}<div class="empty">Aucune donnée.</div>{% endif %}
+    {% endfor %}
+
+    <h2>File de revue</h2>
+    {% if reviews %}
+    <table>
+        <tr><th>Match</th><th>Sélection</th><th>Motif</th><th>Créée</th><th>Résolution</th></tr>
+        {% for review in reviews %}
+        <tr>
+            <td>{{ review.match_id }}</td><td>{{ review.prediction_id or '—' }}</td>
+            <td><span class="tag warn">{{ review.reason }}</span></td>
+            <td>{{ review.created_at.strftime('%Y-%m-%d %H:%M') if review.created_at else '—' }}</td>
+            <td>
+                <form method="post" action="/admin/veritas/reviews/{{ review.id }}/resolve">
+                    <input type="text" name="resolution" placeholder="Justification" required maxlength="2000">
+                    <button type="submit">Résoudre</button>
+                </form>
+            </td>
+        </tr>
+        {% endfor %}
+    </table>
+    {% else %}<div class="empty">Aucune revue ouverte.</div>{% endif %}
+
+    <h2>Derniers règlements</h2>
+    {% if settlements %}
+    <table>
+        <tr><th>Match</th><th>Marché</th><th>Statut</th><th>Score</th><th>Règle</th><th>Date</th></tr>
+        {% for settlement in settlements %}
+        <tr>
+            <td>{{ settlement.match_id }}</td><td>{{ settlement.market_key }}</td>
+            <td><span class="tag ok">{{ settlement.status }}</span></td>
+            <td>{{ settlement.home_score }} : {{ settlement.away_score }}</td>
+            <td>{{ settlement.rule_version }}</td>
+            <td>{{ settlement.created_at.strftime('%Y-%m-%d %H:%M') if settlement.created_at else '—' }}</td>
+        </tr>
+        {% endfor %}
+    </table>
+    {% else %}<div class="empty">Aucun règlement enregistré.</div>{% endif %}
+
+    <h2>Journal d’audit</h2>
+    {% if audit %}
+    <table>
+        <tr><th>Événement</th><th>Entité</th><th>Acteur</th><th>Détail</th><th>Date</th></tr>
+        {% for entry in audit %}
+        <tr>
+            <td>{{ entry.event }}</td>
+            <td>{{ entry.entity_type or '—' }} {{ entry.entity_id or '' }}</td>
+            <td>{{ entry.actor }}</td>
+            <td>{{ (entry.payload or '')[:160] }}</td>
+            <td>{{ entry.created_at.strftime('%Y-%m-%d %H:%M') if entry.created_at else '—' }}</td>
+        </tr>
+        {% endfor %}
+    </table>
+    {% else %}<div class="empty">Journal vide.</div>{% endif %}
+
+    <p><a href="/admin/dashboard">Retour au dashboard</a></p>
+</body>
+</html>
+"""
+
+
+@admin_bp.route('/veritas')
+@require_admin
+def admin_veritas():
+    """Tableau de bord de vérification : couverture, ROI, calibration, revues."""
+    report = veritas_stats.build_report()
+    report['open_reviews'] = VeritasReviewQueue.query.filter_by(status='open').count()
+    report['settlements'] = VeritasSettlement.query.count()
+    return render_template_string(
+        VERITAS_TEMPLATE, report=report,
+        reviews=veritas_store.open_reviews(limit=100),
+        settlements=VeritasSettlement.query.order_by(VeritasSettlement.created_at.desc()).limit(30).all(),
+        audit=VeritasAuditLog.query.order_by(VeritasAuditLog.created_at.desc()).limit(30).all())
+
+
+@admin_bp.route('/veritas/reviews/<int:item_id>/resolve', methods=['POST'])
+@require_admin
+def admin_veritas_resolve_review(item_id):
+    """Résout une entrée de revue avec justification ; ne modifie jamais un résultat passé."""
+    resolution = (request.form.get('resolution') or '').strip()
+    if not resolution:
+        return redirect(url_for('admin.admin_veritas'))
+    reviewer = (User.query.get(session.get('user_id')) or None)
+    reviewer = reviewer.username if reviewer else 'admin'
+    if veritas_store.resolve_review(db.session, item_id, resolution, by=reviewer):
+        db.session.commit()
+    return redirect(url_for('admin.admin_veritas'))
 
 
 # Les fonctions sont maintenant définies au début du fichier
