@@ -108,6 +108,9 @@ private const val THEME_MODE_LIGHT = "light"
 private const val THEME_MODE_DARK = "dark"
 private const val TUTORIAL_DONE_KEY = "tutorial_done"
 private const val TUTORIAL_STEP_KEY = "tutorial_step"
+// Compte dont la progression est suivie : un même téléphone peut servir
+// plusieurs comptes, chacun garde donc son propre état de visite.
+private const val TUTORIAL_ACCOUNT_KEY = "tutorial_account"
 private const val EXTRA_REOPEN_SCREEN = "com.oracxpred.android.REOPEN_SCREEN"
 // Deux palettes ORACXPRED : la variante claire alignée sur le site, la variante
 // sombre pour l'usage nocturne et les écrans OLED. Les noms historiques sont
@@ -1387,6 +1390,7 @@ class MainActivity : Activity() {
             else showLogin("Connectez-vous pour utiliser l’assistant.")
         })
         content.addView(actionGroup(actions), fullWidth())
+        tutorialAnchors["match.follow"] = actions.firstOrNull() ?: content
     }
 
     private fun shareMatch(match: JSONObject) {
@@ -2953,7 +2957,9 @@ class MainActivity : Activity() {
             content.addView(label("Mon compte", 15f, WHITE, bold = true).withMargin(top = 2, bottom = 8))
             val accountRows = mutableListOf<View>()
             accountRows.add(menuRow(R.drawable.ic_person, "Modifier mon profil", "Nom, e-mail et photo") { openPortal("/profile") })
-            accountRows.add(menuRow(R.drawable.ic_card, "Crédits et forfaits", "Solde et rechargement des prédictions") { openPortal("/subscription") })
+            val creditsRow = menuRow(R.drawable.ic_card, "Crédits et forfaits", "Solde et rechargement des prédictions") { openPortal("/subscription") }
+            accountRows.add(creditsRow)
+            tutorialAnchors["profile.credits"] = creditsRow
             accountRows.add(menuRow(R.drawable.ic_bell, "Alertes et notifications", "Messages du compte et rappels de match") { showNotifications() })
             accountRows.add(menuRow(R.drawable.ic_history, "Historique des prédictions", "Vos coupons et leurs résultats") { showHistory() })
             accountRows.add(menuRow(R.drawable.ic_settings, "Paramètres et sécurité", "Alertes, mot de passe et session") { showSettings() })
@@ -3972,6 +3978,9 @@ class MainActivity : Activity() {
                 }
                 isAdminAccount = admin
                 if (userId != null) currentUserId = userId
+                // Une session restaurée sans nouvelle connexion garde elle
+                // aussi sa progression de tutoriel propre au compte.
+                if (username != null) rememberTutorialAccount(username)
                 if (admin) statusText.text = "Admin"
                 else if (username != null) statusText.text = username
                 applyAuthNavigation()
@@ -4146,6 +4155,8 @@ class MainActivity : Activity() {
         currentUserId = null
         profileAvatarUrl = null
         profileDisplayName = ""
+        // La prochaine connexion choisira elle-même son état de tutoriel.
+        tutorialPrefs().edit().remove(TUTORIAL_ACCOUNT_KEY).apply()
         // Les caches de compte ne doivent jamais survivre à la session.
         invalidateSessionCaches()
         // L’analyse en mémoire appartient au compte précédent : on la retire.
@@ -4536,6 +4547,7 @@ class MainActivity : Activity() {
                         NotificationScheduler.onLogin(this)
                         registerDevice()
                         refreshAccountRole { showMatches(true) }
+                        rememberTutorialAccount(user)
                         queueTutorialAfterLogin()
                     } else {
                         statusText.text = "Connexion requise"
@@ -4587,6 +4599,7 @@ class MainActivity : Activity() {
                             NotificationScheduler.onLogin(this)
                             registerDevice()
                             refreshAccountRole { showMatches(true) }
+                            rememberTutorialAccount(user)
                             queueTutorialAfterLogin()
                         } else showLogin("Compte créé. Connectez-vous avec vos nouveaux identifiants.")
                     }
@@ -5153,10 +5166,41 @@ class MainActivity : Activity() {
 
     private fun tutorialPrefs() = getSharedPreferences(THEME_PREFS, MODE_PRIVATE)
 
-    private fun tutorialDone(): Boolean = tutorialPrefs().getBoolean(TUTORIAL_DONE_KEY, false)
+    /** Retient le compte courant ; sans compte, l'état reste commun à l'appareil. */
+    private fun rememberTutorialAccount(username: String) {
+        val account = tutorialAccount(username)
+        val prefs = tutorialPrefs()
+        if (prefs.getString(TUTORIAL_ACCOUNT_KEY, "") == account) return
+        prefs.edit().putString(TUTORIAL_ACCOUNT_KEY, account).apply()
+        // Reprend la progression enregistrée avant le suivi par compte, puis
+        // retire l'ancienne clé commune pour qu'un autre compte ne l'hérite pas.
+        val doneKey = "${TUTORIAL_DONE_KEY}_$account"
+        val legacyDone = prefs.getBoolean(TUTORIAL_DONE_KEY, false)
+        val legacyStep = prefs.getInt(TUTORIAL_STEP_KEY, 0)
+        if (account.isNotBlank() && !prefs.contains(doneKey) && (legacyDone || legacyStep > 0)) {
+            prefs.edit()
+                .putBoolean(doneKey, legacyDone)
+                .putInt("${TUTORIAL_STEP_KEY}_$account", legacyStep)
+                .remove(TUTORIAL_DONE_KEY)
+                .remove(TUTORIAL_STEP_KEY)
+                .apply()
+        }
+    }
+
+    private fun tutorialAccount(username: String = ""): String {
+        val raw = username.ifBlank { tutorialPrefs().getString(TUTORIAL_ACCOUNT_KEY, "").orEmpty() }
+        return raw.trim().lowercase(java.util.Locale.ROOT)
+    }
+
+    private fun tutorialKey(base: String): String {
+        val account = tutorialAccount()
+        return if (account.isBlank()) base else "${base}_$account"
+    }
+
+    private fun tutorialDone(): Boolean = tutorialPrefs().getBoolean(tutorialKey(TUTORIAL_DONE_KEY), false)
 
     private fun saveTutorialProgress(step: Int) {
-        tutorialPrefs().edit().putInt(TUTORIAL_STEP_KEY, step).apply()
+        tutorialPrefs().edit().putInt(tutorialKey(TUTORIAL_STEP_KEY), step).apply()
     }
 
     /** Proposé une seule fois, après une connexion réussie ; la reprise suit l'étape quittée. */
@@ -5186,7 +5230,7 @@ class MainActivity : Activity() {
             ?.hideSoftInputFromWindow(window.decorView.windowToken, 0)
         if (currentRoute != "home") showMatches(true)
         feedScroll?.scrollTo(0, 0)
-        val saved = if (resume) tutorialPrefs().getInt(TUTORIAL_STEP_KEY, 0) else 0
+        val saved = if (resume) tutorialPrefs().getInt(tutorialKey(TUTORIAL_STEP_KEY), 0) else 0
         if (!resume) saveTutorialProgress(0)
         mainHandler.postDelayed({
             if (isFinishing || isDestroyed || tutorialOverlay != null) return@postDelayed
@@ -5235,6 +5279,20 @@ class MainActivity : Activity() {
             { tutorialAnchors["feed.card"] }
         ),
         TutorialStep(
+            "Suivre un match",
+            "Dans le détail d’un match, « Suivre ce match » l’ajoute à votre onglet Suivi et programme un rappel du coup d’envoi. Les autres actions permettent de consulter les cotes, créer l’affiche, partager le lien ou interroger l’assistant.",
+            { tutorialAnchors["match.follow"] ?: tutorialAnchors["feed.card"] },
+            {
+                val match = currentMatches.optJSONObject(0)
+                if (match != null) {
+                    showMatchDetail(match)
+                    feedScroll?.scrollTo(0, 0)
+                } else if (currentRoute != "home") {
+                    showMatches(true)
+                }
+            }
+        ),
+        TutorialStep(
             "Générer un pronostic",
             "Choisissez la famille de ligues, le marché, le moteur et le niveau de risque, puis « Générer le coupon ». Le bandeau du haut indique vos prédictions restantes ou l’essai gratuit ; chaque génération consomme un crédit après confirmation.",
             { tutorialAnchors["coupon.generate"] ?: tutorialAnchors["coupon.balance"] },
@@ -5258,11 +5316,17 @@ class MainActivity : Activity() {
             "Profil, crédits et alertes",
             "Votre Profil réunit les statistiques du compte, « Crédits et forfaits » pour recharger des prédictions, « Alertes et notifications » pour les rappels de match et « Paramètres et sécurité ». La rubrique Services contient l’apparence (clair ou sombre) et ce tutoriel.",
             { tutorialAnchors["profile.account"] ?: tutorialAnchors["profile.services"] },
-            { if (currentRoute != "profile") showMore() }
+            { if (tutorialAnchors["profile.account"] == null) showMore() }
+        ),
+        TutorialStep(
+            "Crédits et alertes",
+            "« Crédits et forfaits » affiche votre solde et permet de recharger des prédictions. Juste en dessous, « Alertes et notifications » règle les messages du compte et les rappels de match. Les alertes système se choisissent aussi dans les paramètres Android de l’application.",
+            { tutorialAnchors["profile.credits"] ?: tutorialAnchors["profile.account"] },
+            { if (tutorialAnchors["profile.credits"] == null) showMore() }
         ),
         TutorialStep(
             "Vous êtes prêt",
-            "Le tutoriel ne se relancera plus automatiquement après connexion. Pour le revoir, ouvrez Profil › Tutoriel de prise en main. Bonne découverte et bons pronostics avec ORACXPRED.",
+            "Le tutoriel ne se relancera plus automatiquement après connexion. Pour le revoir, ouvrez Profil › Tutoriel de prise en main. Vous pouvez dès maintenant générer votre premier coupon, ou terminer la visite et explorer l’application à votre rythme.",
             { null }
         )
     )
@@ -5307,6 +5371,8 @@ class MainActivity : Activity() {
         }
         private val prevButton = tutorialButton("Précédent", false)
         private val nextButton = tutorialButton("Suivant", true)
+        private val progressRow = LinearLayout(this@MainActivity)
+        private val finalCta = tutorialButton("Générer mon premier coupon", true)
         private var index = -1
         private var aim: RectF? = null
         private var finished = false
@@ -5345,7 +5411,7 @@ class MainActivity : Activity() {
             removeCallbacks(ticker)
             holeAnimator?.cancel()
             saveTutorialProgress(0)
-            tutorialPrefs().edit().putBoolean(TUTORIAL_DONE_KEY, true).apply()
+            tutorialPrefs().edit().putBoolean(tutorialKey(TUTORIAL_DONE_KEY), true).apply()
             animate().alpha(0f).setDuration(180).withEndAction {
                 (parent as? ViewGroup)?.removeView(this)
                 if (tutorialOverlay === this) tutorialOverlay = null
@@ -5376,10 +5442,27 @@ class MainActivity : Activity() {
             skipButton.setOnClickListener { dismiss(skipped = true) }
             header.addView(skipButton)
             bubble.addView(header)
+            progressRow.orientation = LinearLayout.HORIZONTAL
+            steps.indices.forEach { i ->
+                progressRow.addView(View(this@MainActivity), LinearLayout.LayoutParams(0, -1, 1f).apply {
+                    rightMargin = if (i == steps.lastIndex) 0 else dp(4)
+                })
+            }
+            bubble.addView(progressRow, LinearLayout.LayoutParams(-1, dp(3)).apply { topMargin = dp(10) })
             titleLabel.setPadding(0, dp(4), 0, 0)
             bubble.addView(titleLabel)
             bodyLabel.setPadding(0, dp(6), 0, 0)
             bubble.addView(bodyLabel)
+            finalCta.visibility = View.GONE
+            finalCta.setOnClickListener {
+                if (finished) return@setOnClickListener
+                dismiss(skipped = false)
+                // Laisse le fondu de l'overlay se terminer avant d'ouvrir Pronostics.
+                mainHandler.postDelayed({
+                    if (!isFinishing && !isDestroyed) showCouponForm()
+                }, 260)
+            }
+            bubble.addView(finalCta, LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(14) })
             val footer = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -5404,7 +5487,22 @@ class MainActivity : Activity() {
             titleLabel.text = step.title
             bodyLabel.text = step.body
             prevButton.visibility = if (target == 0) View.INVISIBLE else View.VISIBLE
-            nextButton.text = if (target == steps.lastIndex) "Terminer" else "Suivant"
+            val last = target == steps.lastIndex
+            nextButton.text = if (last) "Terminer" else "Suivant"
+            // Le CTA de fin devient l'action principale ; Terminer reste disponible en secondaire.
+            nextButton.background = if (last) softBox(12) else GradientDrawable().apply {
+                setColor(LIME)
+                cornerRadius = dp(12).toFloat()
+            }
+            nextButton.setTextColor(if (last) ACCENT_DARK else PANEL)
+            finalCta.visibility = if (last) View.VISIBLE else View.GONE
+            for (i in 0 until progressRow.childCount) {
+                progressRow.getChildAt(i).background = GradientDrawable().apply {
+                    setColor(if (i <= target) LIME else LINE)
+                    cornerRadius = dp(2).toFloat()
+                }
+            }
+            progressRow.contentDescription = "Progression : étape ${target + 1} sur ${steps.size}"
             contentDescription = "Tutoriel, étape ${target + 1} sur ${steps.size} : ${step.title}"
             bubble.alpha = 0.7f
             // Le nouvel écran doit être mesuré avant de calculer le repère, puis
@@ -5412,8 +5510,14 @@ class MainActivity : Activity() {
             post {
                 if (index != target) return@post
                 val anchor = anchorOrNull(step.anchor())
-                if (anchor != null && anchor.descendsFrom(content)) {
-                    feedScroll?.scrollTo(0, (anchor.top - dp(16)).coerceAtLeast(0))
+                val scroll = feedScroll
+                if (anchor != null && scroll != null && anchor.descendsFrom(content)) {
+                    // anchor.top est relatif à son parent : on repasse par l'écran
+                    // pour obtenir la position réelle dans le contenu défilant.
+                    val anchorPos = IntArray(2).also { anchor.getLocationOnScreen(it) }
+                    val scrollPos = IntArray(2).also { scroll.getLocationOnScreen(it) }
+                    val relativeTop = anchorPos[1] - scrollPos[1] + scroll.scrollY
+                    scroll.scrollTo(0, (relativeTop - dp(16)).coerceAtLeast(0))
                 }
                 post { if (index == target) position() }
             }
