@@ -22,6 +22,13 @@ def _utcnow():
 # virtuels observés durent au plus une vingtaine de minutes.
 VANISHED_GRACE = dt.timedelta(minutes=20)
 
+# Fenêtre de capture accélérée. Ces seuils ne décident que de la fréquence des
+# photos : le score et la fin restent prouvés par le flux, jamais par l'heure.
+FAST_POLL_MIN_AFTER_KICKOFF = dt.timedelta(minutes=2)
+FAST_POLL_MAX_AFTER_KICKOFF = dt.timedelta(minutes=15)
+FAST_POLL_VISIBLE_GRACE = dt.timedelta(minutes=3)
+FAST_POLL_HARD_CAP = dt.timedelta(hours=1)
+
 
 def _finished_hint(match):
     """Preuve explicite de fin ; aucune durée théorique n'est acceptée."""
@@ -594,6 +601,60 @@ def refresh_saved_results(matches, stale=False, observed_at=None):
     notify_settled_coupons(pending_pushes)
     notify_match_results(match_pushes)
     return {"matches": len(fixtures), "settled": settled, "reconciled": reconciled}
+
+
+def fast_poll_candidates(now=None):
+    """Matchs suivis dont la fin approche, à photographier plus souvent.
+
+    Un match est candidat s'il porte une sélection encore ouverte ou figure
+    dans une liste de surveillance, qu'aucune preuve de fin n'est stockée, et
+    que son coup d'envoi le place dans la fenêtre de fin — ou qu'il est encore
+    visible récemment dans le flux (match retardé). L'heure ne sert qu'à
+    choisir la cadence : elle ne prouve ni score ni fin.
+    """
+    now = now or _utcnow()
+    window_start = now - FAST_POLL_HARD_CAP
+    window_end = now - FAST_POLL_MIN_AFTER_KICKOFF
+    watched = {}
+    for match_id, kickoff in db.session.query(
+            TrackedPrediction.match_id, TrackedPrediction.kickoff).filter(
+                TrackedPrediction.status.in_(store.PENDING_STATES),
+                TrackedPrediction.kickoff.isnot(None),
+                TrackedPrediction.kickoff >= window_start,
+                TrackedPrediction.kickoff <= window_end,
+            ).distinct():
+        if match_id:
+            watched.setdefault(str(match_id), kickoff)
+    for match_id, kickoff in db.session.query(
+            UserMatchFollow.match_id, UserMatchFollow.kickoff).filter(
+                UserMatchFollow.kickoff.isnot(None),
+                UserMatchFollow.kickoff >= window_start,
+                UserMatchFollow.kickoff <= window_end,
+            ).distinct():
+        if match_id:
+            watched.setdefault(str(match_id), kickoff)
+    if not watched:
+        return []
+    results = {row.match_id: row for row in TrackingMatchResult.query.filter(
+        TrackingMatchResult.match_id.in_(watched)).all()}
+    candidates = []
+    for match_id, scheduled in watched.items():
+        row = results.get(match_id)
+        if row is not None and row.finish_marker:
+            continue
+        kickoff = (row.kickoff if row is not None else None) or scheduled
+        if kickoff is None:
+            continue
+        elapsed = now - kickoff
+        if elapsed < FAST_POLL_MIN_AFTER_KICKOFF:
+            continue
+        if elapsed <= FAST_POLL_MAX_AFTER_KICKOFF:
+            candidates.append(match_id)
+        elif (elapsed <= FAST_POLL_HARD_CAP and row is not None
+              and row.last_seen_at is not None
+              and now - row.last_seen_at <= FAST_POLL_VISIBLE_GRACE):
+            candidates.append(match_id)
+    return sorted(candidates)
 
 
 def sync_tracking(matches, analyzer, analyze_limit=3, stale=False, observed_at=None):

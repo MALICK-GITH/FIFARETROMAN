@@ -51,6 +51,12 @@ python fifa1.py
 - **But**: Mettre à jour les résultats des matchs terminés
 - **Méthode**: GET ou POST
 
+### `/cron/fast-results`
+- **Fréquence**: Toutes les 60 secondes (pendant les heures de matchs)
+- **But**: Capturer plus finement la fin des matchs suivis (sélection ouverte ou watchlist)
+- **Méthode**: GET ou POST
+- **Note**: n'interroge le flux que si un match suivi approche de sa fin ; sinon la réponse est immédiate, sans appel réseau. L'heure ne choisit que la cadence — le score et la fin restent prouvés par le flux.
+
 ### `/cron/settle-pending`
 - **Fréquence**: Toutes les 10-15 minutes
 - **But**: Finaliser les prédictions en attente
@@ -100,6 +106,13 @@ Execution times: Every 5 minutes
 Title: FIFA Update Results
 URL: https://votre-domaine.com/cron/update-results?secret=VOTRE_SECRET_KEY
 Execution times: Every 3 minutes
+```
+
+**Exemple pour /cron/fast-results :**
+```
+Title: FIFA Fast Results
+URL: https://votre-domaine.com/cron/fast-results?secret=VOTRE_SECRET_KEY
+Execution times: Every 1 minute
 ```
 
 **Exemple pour /cron/cleanup :**
@@ -181,6 +194,7 @@ crontab -e
 |----------|-----------|--------|
 | /cron/sync-matches | 5 min | 14h-00h |
 | /cron/update-results | 3 min | 14h-00h |
+| /cron/fast-results | 1 min | 14h-00h |
 | /cron/settle-pending | 10 min | 14h-00h |
 | /cron/collect-matches | 15 min | 14h-00h |
 

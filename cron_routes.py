@@ -22,7 +22,7 @@ from flask import request, jsonify
 from models import (db, TrackingMatchResult, TrackedPrediction, TrackingCoupon,
                     VeritasReviewQueue, VeritasSettlement)
 from tracking_service import (sync_tracking, refresh_saved_results,
-                              record_external_results)
+                              record_external_results, fast_poll_candidates)
 from match_prediction_consensus import analyze_match
 from engine_reconciliation import EngineReconciliationService
 from veritas import results_api, store as veritas_store
@@ -31,6 +31,16 @@ DEFAULT_FEED_URL = (
     "https://starz-relay-dash.lovable.app/api/888/live"
     "?sports=85&count=200&lng=fr&country=96"
 )
+
+MATCH_API_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/139.0.0.0 Mobile Safari/537.36"
+    ),
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7",
+    "Cache-Control": "public, max-age=5",
+}
 
 
 def _matches_from_feed(payload):
@@ -44,6 +54,15 @@ def _matches_from_feed(payload):
     if not isinstance(matches, list):
         raise ValueError("Le flux 888Starz ne contient pas de liste Value valide.")
     return [match for match in matches if isinstance(match, dict)]
+
+
+def _fetch_feed_matches():
+    """Télécharge le flux 888Starz et renvoie ses matchs validés."""
+    url = os.getenv("MATCH_API_URL", DEFAULT_FEED_URL).strip()
+    response = requests.get(url, headers=MATCH_API_HEADERS, timeout=30)
+    if response.status_code != 200:
+        raise ValueError(f"Le flux 888Starz a répondu HTTP {response.status_code}.")
+    return _matches_from_feed(response.json())
 
 
 # Clé secrète pour sécuriser les endpoints cron
@@ -102,25 +121,8 @@ def register_cron_routes(app):
             return jsonify({"error": "Unauthorized"}), 401
         
         try:
-            # Récupérer les matchs depuis l'API
-            MATCH_API_URL = os.getenv("MATCH_API_URL", DEFAULT_FEED_URL).strip()
-            
-            MATCH_API_HEADERS = {
-                "User-Agent": (
-                    "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
-                    "(KHTML, like Gecko) Chrome/139.0.0.0 Mobile Safari/537.36"
-                ),
-                "Accept": "application/json, text/plain, */*",
-                "Accept-Language": "fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7",
-                "Cache-Control": "public, max-age=5",
-            }
-            
             try:
-                response = requests.get(MATCH_API_URL, headers=MATCH_API_HEADERS, timeout=30)
-                if response.status_code == 200:
-                    matches = _matches_from_feed(response.json())
-                else:
-                    raise ValueError(f"Le flux 888Starz a répondu HTTP {response.status_code}.")
+                matches = _fetch_feed_matches()
             except Exception as e:
                 return jsonify({
                     "success": False,
@@ -177,24 +179,8 @@ def register_cron_routes(app):
             return jsonify({"error": "Unauthorized"}), 401
         
         try:
-            MATCH_API_URL = os.getenv("MATCH_API_URL", DEFAULT_FEED_URL).strip()
-            
-            MATCH_API_HEADERS = {
-                "User-Agent": (
-                    "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
-                    "(KHTML, like Gecko) Chrome/139.0.0.0 Mobile Safari/537.36"
-                ),
-                "Accept": "application/json, text/plain, */*",
-                "Accept-Language": "fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7",
-                "Cache-Control": "public, max-age=5",
-            }
-            
             try:
-                response = requests.get(MATCH_API_URL, headers=MATCH_API_HEADERS, timeout=30)
-                if response.status_code == 200:
-                    matches = _matches_from_feed(response.json())
-                else:
-                    raise ValueError(f"Le flux 888Starz a répondu HTTP {response.status_code}.")
+                matches = _fetch_feed_matches()
             except Exception as e:
                 return jsonify({
                     "success": False,
@@ -252,6 +238,76 @@ def register_cron_routes(app):
                     payload["results_api"] = {"status": "disabled"}
                 return jsonify(payload)
                 
+        except Exception as e:
+            return jsonify({
+                "success": False,
+                "error": str(e),
+                "timestamp": datetime.utcnow().isoformat()
+            }), 500
+
+
+    @app.route("/cron/fast-results", methods=["POST", "GET"])
+    def cron_fast_results():
+        """
+        Capture accélérée autour de la fin des matchs suivis.
+
+        À appeler toutes les minutes. Le flux n'est interrogé que si une
+        sélection ouverte ou un match suivi approche de sa fin ; sinon la
+        réponse est immédiate, sans appel réseau. L'heure ne choisit que la
+        cadence : le score et la fin restent prouvés par le flux.
+
+        Exemple: https://votre-site.com/cron/fast-results?secret=VOTRE_SECRET
+        """
+        if not verify_cron_secret():
+            return jsonify({"error": "Unauthorized"}), 401
+
+        try:
+            with app.app_context():
+                candidates = fast_poll_candidates()
+            if not candidates:
+                return jsonify({
+                    "success": True,
+                    "accelerated": False,
+                    "timestamp": datetime.utcnow().isoformat(),
+                    "reason": "aucun match suivi près de sa fin",
+                })
+
+            try:
+                matches = _fetch_feed_matches()
+            except Exception as e:
+                return jsonify({
+                    "success": False,
+                    "accelerated": True,
+                    "error": f"Failed to fetch matches: {str(e)}",
+                    "timestamp": datetime.utcnow().isoformat()
+                }), 500
+
+            with app.app_context():
+                owner = veritas_store.acquire_lock(db.session, veritas_store.LOCK_NAME, 240)
+                if not owner:
+                    return jsonify({
+                        "success": True,
+                        "accelerated": True,
+                        "skipped": "un autre passage travaille déjà",
+                    }), 202
+                try:
+                    result = refresh_saved_results(matches)
+                finally:
+                    veritas_store.release_lock(db.session, veritas_store.LOCK_NAME, owner)
+
+            app.logger.info(
+                "Capture accélérée : %d match(s) suivi(s), %d sélection(s) réglée(s)",
+                len(candidates), result.get("settled", 0))
+            return jsonify({
+                "success": True,
+                "accelerated": True,
+                "timestamp": datetime.utcnow().isoformat(),
+                "candidates": len(candidates),
+                "matches_updated": len(matches),
+                "predictions_settled": result.get("settled", 0),
+                "coupons_updated": result.get("reconciled", 0),
+            })
+
         except Exception as e:
             return jsonify({
                 "success": False,
@@ -473,6 +529,7 @@ def register_cron_routes(app):
     print("  - /cron/health (vérification santé)")
     print("  - /cron/sync-matches (synchronisation matchs)")
     print("  - /cron/update-results (mise à jour résultats)")
+    print("  - /cron/fast-results (capture accélérée des fins de matchs suivis)")
     print("  - /cron/settle-pending (finalisation prédictions)")
     print("  - /cron/collect-matches (collecte matchs)")
     print("  - /cron/cleanup (nettoyage)")
