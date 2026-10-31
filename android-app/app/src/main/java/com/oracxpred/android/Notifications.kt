@@ -340,6 +340,7 @@ internal object NotificationHelper {
     const val CHANNEL_CREDITS = "oracxpred_credits"
     const val CHANNEL_ANALYSIS = "oracxpred_analysis"
     const val CHANNEL_MATCH = "oracxpred_match"
+    const val CHANNEL_UPDATE = "oracxpred_update"
     const val CHANNEL_GENERAL = "oracxpred_general"
 
     fun ensureChannels(context: Context) {
@@ -368,6 +369,10 @@ internal object NotificationHelper {
                 description = "Vous donne le score final des matchs ajoutés à votre suivi."
                 setShowBadge(true)
                 enableVibration(true)
+            },
+            NotificationChannel(CHANNEL_UPDATE, "Mises à jour de l’application", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = "Vous prévient quand une nouvelle version d’ORACXPRED est disponible."
+                setShowBadge(true)
             },
             NotificationChannel(CHANNEL_GENERAL, "Alertes générales", NotificationManager.IMPORTANCE_DEFAULT).apply {
                 description = "Alertes de test et informations générales ORACXPRED."
@@ -549,7 +554,7 @@ internal object NotificationHelper {
         if (alreadyHandled(context, key)) return false
         val safeRoute = when (route) {
             ROUTE_TRACKING, ROUTE_HISTORY, ROUTE_SUBSCRIPTION, ROUTE_NOTIFICATIONS,
-            "home", "coupon", "profile" -> route
+            "home", "coupon", "profile", "update" -> route
             else -> ROUTE_NOTIFICATIONS
         }
         val channelId = when (channel) {
@@ -573,6 +578,23 @@ internal object NotificationHelper {
         )
         rememberHandled(context, key, shown)
         return shown
+    }
+
+    /** Rappel persistant tant que la version publiée n'est pas installée. */
+    fun showUpdateAvailable(context: Context, version: String): Boolean = post(
+        context = context,
+        channel = CHANNEL_UPDATE,
+        tag = "update",
+        notificationId = stableId("update"),
+        title = "Mise à jour ORACXPRED $version",
+        message = "Une nouvelle version est prête. Touchez pour l’installer.",
+        route = "update",
+        highPriority = false
+    )
+
+    fun cancelUpdate(context: Context) {
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        runCatching { manager.cancel("update", stableId("update")) }
     }
 
     fun showTest(context: Context): Boolean = post(

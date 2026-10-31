@@ -321,6 +321,9 @@ class MainActivity : Activity() {
     // Le premier contrôle de la session ignore les fenêtres anti-répétition :
     // une version publiée entre deux lancements doit être proposée au démarrage.
     @Volatile private var updateCheckedSinceLaunch = false
+    // Demandé en touchant la notification de mise à jour : le dialogue doit
+    // sortir même après un « Plus tard ».
+    @Volatile private var forceUpdatePrompt = false
     // File dédiée : une vérification de mise à jour lente ne doit jamais
     // retarder le chargement du flux de matchs.
     private val updateExecutor = Executors.newSingleThreadExecutor()
@@ -504,6 +507,9 @@ class MainActivity : Activity() {
                     pullHint?.alpha = 1f
                     showMatches(load = true, force = true, silent = true)
                 }
+                // Chaque tirage revérifie la version publiée, hors du thread
+                // d'interface : une mise à jour sort en notification et en carte.
+                checkForAppUpdate(force = true)
             }
             setOnScrollChangeListener { view, _, top, _, _ ->
                 feedAtTop = top == 0
@@ -3603,16 +3609,25 @@ class MainActivity : Activity() {
         return if (withoutQuery.endsWith("/telecharger")) base + APK_DOWNLOAD_PATH else absolute
     }
 
-    /** Compare la version installée à celle publiée et propose la mise à jour. */
-    private fun checkForAppUpdate() {
+    /** Compare la version installée à celle publiée et propose la mise à jour.
+     *
+     *  Tourne toujours sur `updateExecutor` : le démarrage et les gestes ne
+     *  bloquent jamais l'interface. `force` ignore les intervalles (geste de
+     *  tirage ou notification touchée), pas le contrôle déjà en cours.
+     */
+    private fun checkForAppUpdate(force: Boolean = false) {
         if (updateCheckInFlight || updateExecutor.isShutdown) return
         val prefs = updatePrefs()
         val now = System.currentTimeMillis()
         val firstOfSession = !updateCheckedSinceLaunch
         updateCheckedSinceLaunch = true
-        if (!firstOfSession && now - prefs.getLong("last_check_at", 0L) < UPDATE_CHECK_INTERVAL_MS) return
-        if (!firstOfSession && now - prefs.getLong("last_attempt_at", 0L) < UPDATE_RETRY_INTERVAL_MS) return
+        if (!force && !firstOfSession && now - prefs.getLong("last_check_at", 0L) < UPDATE_CHECK_INTERVAL_MS) return
+        if (!force && !firstOfSession && now - prefs.getLong("last_attempt_at", 0L) < UPDATE_RETRY_INTERVAL_MS) return
         updateCheckInFlight = true
+        // Toucher la notification de mise à jour est une demande explicite :
+        // elle passe outre le report de 3 jours choisi avec « Plus tard ».
+        val promptEvenIfSnoozed = forceUpdatePrompt
+        forceUpdatePrompt = false
         prefs.edit().putLong("last_attempt_at", now).apply()
         runCatching {
             updateExecutor.execute {
@@ -3626,12 +3641,26 @@ class MainActivity : Activity() {
                         return@execute
                     }
                     prefs.edit().putLong("last_check_at", System.currentTimeMillis()).apply()
-                    if (info.versionCode <= installedVersionCode()) return@execute
-                    val snoozed = prefs.getLong("dismissed_code", 0L) >= info.versionCode &&
+                    if (info.versionCode <= installedVersionCode()) {
+                        // Version installée : la pastille de rappel n'a plus lieu d'être.
+                        prefs.edit().remove("notified_code").apply()
+                        NotificationHelper.cancelUpdate(this)
+                        return@execute
+                    }
+                    val snoozed = !promptEvenIfSnoozed &&
+                        prefs.getLong("dismissed_code", 0L) >= info.versionCode &&
                         System.currentTimeMillis() - prefs.getLong("dismissed_at", 0L) < UPDATE_SNOOZE_MS
                     if (snoozed) return@execute
+                    // Une seule pastille par version : les contrôles suivants ne
+                    // la recréent pas, mais le dialogue reste proposé.
+                    if (prefs.getLong("notified_code", 0L) < info.versionCode) {
+                        NotificationHelper.showUpdateAvailable(this, info.version)
+                        prefs.edit().putLong("notified_code", info.versionCode).apply()
+                    }
                     mainHandler.post {
-                        if (!isFinishing && !isDestroyed) showUpdateDialog(info)
+                        if (!isFinishing && !isDestroyed && updateDialog?.isShowing != true) {
+                            showUpdateDialog(info)
+                        }
                     }
                 } finally {
                     updateCheckInFlight = false
@@ -5356,6 +5385,10 @@ class MainActivity : Activity() {
             path == "/subscription" || path == "subscription" -> showOffers(origin = "profile")
             path == "history" || path == "/history" -> showHistory()
             path == "notifications" || path == "/notifications" || path == "/notifications/center" -> showNotifications()
+            path == "update" || path == "/update" -> {
+                forceUpdatePrompt = true
+                checkForAppUpdate(force = true)
+            }
             path.startsWith("/admin/") -> openAdminPage(path)
             else -> openPortal(path)
         }
