@@ -72,9 +72,30 @@ class TestEtat(unittest.TestCase):
         observation = extract(with_score(away=3, CPS="2ème mi-temps"))
         self.assertEqual((observation.home_score, observation.away_score), (0, 3))
 
-    def test_score_vide_une_fois_commence_vaut_zero_zero(self):
+    def test_score_vide_une_fois_commence_reste_inconnu(self):
+        # Le flux omet les zéros : un FS vide ne prouve pas un 0-0.
         observation = extract(with_score(CPS="1ère mi-temps"))
+        self.assertIsNone(observation.home_score)
+        self.assertIsNone(observation.away_score)
+        self.assertFalse(observation.scores_ready)
+        self.assertIn("score absent du flux", observation.warnings)
+
+    def test_score_vide_reconstruit_par_les_periodes(self):
+        periods = [
+            {"Key": 1, "Value": {"S1": 0, "S2": 0}},
+            {"Key": 2, "Value": {"S1": 0, "S2": 0}},
+        ]
+        observation = extract(with_score(periods=periods, CPS="2ème mi-temps"))
         self.assertEqual((observation.home_score, observation.away_score), (0, 0))
+        self.assertIn("score reconstruit à partir des périodes", observation.warnings)
+
+    def test_zero_zero_reel_periode_sans_but(self):
+        # Relevé réel : une mi-temps sans but s'écrit FS={} et
+        # PS=[{NF: "1ère mi-temps"}], sans S1/S2. La période documentée prouve 0-0.
+        periods = [{"Key": 1, "Value": {"NF": "1ère mi-temps"}}]
+        observation = extract(with_score(periods=periods, CPS="1ère mi-temps"))
+        self.assertEqual((observation.home_score, observation.away_score), (0, 0))
+        self.assertIn("score reconstruit à partir des périodes", observation.warnings)
 
     def test_score_hors_limites(self):
         observation = extract(with_score(home=-1, away=2, CPS="1ère mi-temps"))
@@ -117,7 +138,36 @@ class TestFinDeMatch(unittest.TestCase):
     def test_termine_sans_fs(self):
         observation = extract(match(SC={"CPS": "Jeu terminé", "PS": []}))
         self.assertTrue(observation.finished)
+        # Un match terminé sans score lisible n'est pas un 0-0.
+        self.assertIsNone(observation.home_score)
+        self.assertIsNone(observation.away_score)
+        self.assertIn("match terminé sans score exploitable", observation.warnings)
+
+    def test_termine_sans_fs_mais_avec_periodes(self):
+        periods = [
+            {"Key": 1, "Value": {"S1": 1, "S2": 0}},
+            {"Key": 2, "Value": {"S1": 1, "S2": 1}},
+        ]
+        observation = extract(match(SC={"CPS": "Jeu terminé", "PS": periods}))
+        self.assertTrue(observation.finished)
+        self.assertEqual((observation.home_score, observation.away_score), (2, 1))
+
+    def test_termine_zero_zero_deux_periodes_sans_but(self):
+        periods = [
+            {"Key": 1, "Value": {"NF": "1ère mi-temps"}},
+            {"Key": 2, "Value": {"NF": "2ème mi-temps"}},
+        ]
+        observation = extract(match(SC={"CPS": "Jeu terminé", "PS": periods}))
+        self.assertTrue(observation.finished)
         self.assertEqual((observation.home_score, observation.away_score), (0, 0))
+
+    def test_termine_avec_une_seule_periode_reste_inconnu(self):
+        periods = [{"Key": 1, "Value": {"NF": "1ère mi-temps"}}]
+        observation = extract(match(SC={"CPS": "Jeu terminé", "PS": periods}))
+        self.assertTrue(observation.finished)
+        self.assertIsNone(observation.home_score)
+        self.assertIsNone(observation.away_score)
+        self.assertIn("match terminé sans score exploitable", observation.warnings)
 
 
 class TestPeriodes(unittest.TestCase):

@@ -152,11 +152,13 @@ def is_started(match) -> bool:
     return normalise_name(status["CPS"]) in LIVE_PERIODS | FINISH_STATUS
 
 
-def _scores(match, trusted_started, warnings):
-    """Score exploitable uniquement si la phase de jeu autorise à le lire.
+def _scores(match, trusted_started, warnings, periods=None, finished=False):
+    """Score exploitable uniquement si le flux le documente.
 
-    Avant le coup d'envoi, `SC.FS` peut encore contenir le score du tour
-    précédent sur le même créneau : il est rejeté, jamais publié.
+    Le flux omet les zéros : une équipe absente de `SC.FS` n'a pas marqué. Un
+    `SC.FS` vide n'est reconnu comme 0-0 que si les périodes (`SC.PS`) le
+    confirment — une période documentée sans but est une période à zéro. Aucun
+    score n'est jamais inventé : sans confirmation il reste inconnu (`None`).
     """
     sc = match.get("SC") if isinstance(match.get("SC"), dict) else {}
     full = sc.get("FS")
@@ -164,21 +166,34 @@ def _scores(match, trusted_started, warnings):
         if isinstance(full, dict) and full:
             warnings.append("score antérieur au coup d'envoi ignoré")
         return None, None
-    if full is None:
-        return 0, 0
-    if not isinstance(full, dict):
+    if full is not None and not isinstance(full, dict):
         warnings.append("SC.FS de forme inattendue")
         return None, None
-    home = _as_int(full.get("S1"), "score domicile", warnings)
-    away = _as_int(full.get("S2"), "score extérieur", warnings)
-    if home is None and "S1" in full:
-        return None, None
-    if away is None and "S2" in full:
-        return None, None
-    return (0 if home is None else home), (0 if away is None else away)
+    if isinstance(full, dict) and ("S1" in full or "S2" in full):
+        home = _as_int(full.get("S1"), "score domicile", warnings)
+        away = _as_int(full.get("S2"), "score extérieur", warnings)
+        if home is None and "S1" in full:
+            return None, None
+        if away is None and "S2" in full:
+            return None, None
+        return (0 if home is None else home), (0 if away is None else away)
+    period_home, period_away, period_count = periods or (None, None, 0)
+    # Une rencontre se joue en deux périodes : une seule période documentée à la
+    # fin ne suffit pas à clore un 0-0.
+    if period_count >= (2 if finished else 1):
+        warnings.append("score reconstruit à partir des périodes")
+        return period_home, period_away
+    warnings.append("score absent du flux")
+    return None, None
 
 
 def _periods(match, warnings):
+    """Périodes documentées et buts qui y sont inscrits.
+
+    `SC.PS` liste les périodes jouées ; une entrée sans `S1`/`S2` est une
+    période sans but, ce qui compte comme une preuve de zéro et non comme une
+    absence d'information.
+    """
     sc = match.get("SC") if isinstance(match.get("SC"), dict) else {}
     periods = sc.get("PS")
     if not isinstance(periods, list) or not periods:
@@ -189,16 +204,27 @@ def _periods(match, warnings):
         value = period.get("Value") if isinstance(period, dict) else None
         if not isinstance(value, dict):
             continue
+        count += 1
         first = _as_int(value.get("S1"), "score période domicile", warnings)
         second = _as_int(value.get("S2"), "score période extérieur", warnings)
-        if first is None and second is None:
-            continue
         home += first or 0
         away += second or 0
-        count += 1
     if not count:
         return None, None, 0
     return home, away, count
+
+
+def scores(match) -> tuple:
+    """Score exploitable d'un match du flux, `(None, None)` s'il n'est pas prouvé.
+
+    Point d'entrée unique pour le site et l'app : la même règle que VERITAS,
+    sans résolution d'identité (un nom inconnu ne doit pas masquer un score).
+    """
+    warnings = []
+    finished = bool(finish_evidence(match))
+    period_home, period_away, period_count = _periods(match, warnings)
+    return _scores(match, is_started(match) or finished, warnings,
+                   (period_home, period_away, period_count), finished=finished)
 
 
 def raw_fingerprint(match) -> str:
@@ -219,10 +245,12 @@ def extract(match, observed_at=None) -> FeedObservation | None:
     started = is_started(match)
     evidence = finish_evidence(match)
     finished = bool(evidence)
-    home_score, away_score = _scores(match, started or finished, warnings)
+    period_home, period_away, period_count = _periods(match, warnings)
+    home_score, away_score = _scores(match, started or finished, warnings,
+                                     (period_home, period_away, period_count),
+                                     finished=finished)
     if finished and (home_score is None or away_score is None):
         warnings.append("match terminé sans score exploitable")
-    period_home, period_away, period_count = _periods(match, warnings)
     status = _status_parts(match)
     return FeedObservation(
         match_id=identity.match_id,

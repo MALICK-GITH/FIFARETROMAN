@@ -247,6 +247,18 @@ private val DANGER: Int get() = palette.danger
 private val LIVE_BG: Int get() = palette.liveBg
 private val LIVE_TEXT: Int get() = palette.liveText
 
+// États du flux lus en texte exact, comme le collecteur VERITAS : HS et l'heure
+// théorique ne prouvent ni un direct ni une fin.
+private val FEED_FINISH_WORDS = setOf("jeu termine", "match termine")
+private val FEED_LIVE_WORDS = setOf("1ere mi temps", "2eme mi temps")
+
+private fun feedStatusWord(value: String?): String =
+    java.text.Normalizer.normalize(value.orEmpty(), java.text.Normalizer.Form.NFKD)
+        .replace(Regex("\\p{M}+"), "")
+        .lowercase(java.util.Locale.ROOT)
+        .replace(Regex("[^0-9a-z]+"), " ")
+        .trim()
+
 class MainActivity : Activity() {
     // Deux files distinctes : les interactions (feed, profil) restent réactives
     // pendant qu'un calcul long (coupon, analyse) occupe le serveur.
@@ -1301,7 +1313,6 @@ class MainActivity : Activity() {
         val home = match.optString("O1", "Domicile")
         val away = match.optString("O2", "Extérieur")
         val status = matchStatus(match)
-        val score = match.optJSONObject("SC")?.optJSONObject("FS")
 
         // En-tête : ligue, sport et pastille de statut, comme les cartes du site.
         val leagueRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -1324,7 +1335,7 @@ class MainActivity : Activity() {
             orientation = if (largeTeams) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
             gravity = if (largeTeams) Gravity.CENTER_HORIZONTAL else Gravity.CENTER_VERTICAL
         }
-        val scoreText = if (status != "À venir" && score != null) "${score.optString("S1", "–")} : ${score.optString("S2", "–")}" else "VS"
+        val scoreText = feedScoreText(match, status)
         val scoreView = label(scoreText, 15f, ACCENT_DARK, bold = true).apply {
             gravity = Gravity.CENTER
             setPadding(dp(10), dp(7), dp(10), dp(7))
@@ -1546,8 +1557,9 @@ class MainActivity : Activity() {
         leagueRow.addView(label("${leagueOf(match)} · ${sportOf(match)}", 11f, LIME).apply { setPadding(dp(6), 0, 0, 0) })
         card.addView(leagueRow)
         card.addView(label("${matchStatus(match)} · ${kickoff(match.optLong("S", 0))}", 12f, MUTED).withMargin(top = 8))
-        val score = match.optJSONObject("SC")?.optJSONObject("FS")
-        if (matchStatus(match) != "À venir" && score != null) card.addView(label("Score · ${score.optString("S1", "–")} : ${score.optString("S2", "–")}", 15f, LIME, bold = true).withMargin(top = 8))
+        feedScoreText(match, matchStatus(match)).takeIf { it != "VS" }?.let { text ->
+            card.addView(label("Score · $text", 15f, LIME, bold = true).withMargin(top = 8))
+        }
         val odds = odds1x2(match)
         card.addView(label("Cotes 1X2 · ${odds.ifBlank { "indisponibles" }}", 13f, WHITE).withMargin(top = 8))
         content.addView(card, fullWidth().also { it.bottomMargin = dp(12) })
@@ -2154,19 +2166,51 @@ class MainActivity : Activity() {
     private fun matchStatus(match: JSONObject): String {
         val now = System.currentTimeMillis() / 1000
         val start = match.optLong("S", 0)
-        val status = match.optInt("HS", 0)
         val sc = match.optJSONObject("SC")
-        val cps = sc?.optString("CPS", "")?.lowercase().orEmpty()
-        val tn = match.optString("TN", "").lowercase()
-        val tns = match.optString("TNS", "").lowercase()
-        val minute = sc?.optInt("TS", 0)?.div(60) ?: match.optInt("T", 0)
-        val future = start > now
+        // Même règle que le collecteur : seuls F et les libellés exacts de CPS/I
+        // prouvent une fin ; « 1ère mi-temps terminée » n'est pas une fin de match.
+        val cps = feedStatusWord(sc?.optString("CPS", ""))
+        val inner = feedStatusWord(sc?.optString("I", ""))
+        val finished = match.optBoolean("F", false) ||
+            cps in FEED_FINISH_WORDS || inner in FEED_FINISH_WORDS
+        val live = cps in FEED_LIVE_WORDS
         return when {
-            status == 3 || cps.contains("final") || cps.contains("finished") || tn.contains("termin") || tns.contains("finished") || (!future && minute >= 90) -> "Terminé"
-            future -> "À venir"
-            status == 1 || cps.contains("live") || minute > 0 -> "En direct"
+            finished -> "Terminé"
+            start > now -> "À venir"
+            live -> "En direct"
             else -> "À venir"
         }
+    }
+
+    // Même règle que le collecteur VERITAS : un côté absent de SC.FS n'a pas
+    // marqué, un SC.FS vide n'est un 0-0 que si les périodes (SC.PS) le
+    // documentent — jamais de score inventé.
+    private fun feedScoreText(match: JSONObject, status: String): String {
+        if (status == "À venir") return "VS"
+        val sc = match.optJSONObject("SC")
+        fun number(value: Any?): Int? = when (value) {
+            is Number -> value.toInt().takeIf { it in 0..99 }
+            is String -> value.toIntOrNull()?.takeIf { it in 0..99 }
+            else -> null
+        }
+        val fs = sc?.optJSONObject("FS")
+        if (fs != null && (fs.has("S1") || fs.has("S2"))) {
+            val home = if (fs.has("S1")) number(fs.opt("S1")) ?: return "VS" else 0
+            val away = if (fs.has("S2")) number(fs.opt("S2")) ?: return "VS" else 0
+            return "$home : $away"
+        }
+        val periods = sc?.optJSONArray("PS")
+        var home = 0
+        var away = 0
+        var count = 0
+        if (periods != null) for (index in 0 until periods.length()) {
+            val value = periods.optJSONObject(index)?.optJSONObject("Value") ?: continue
+            count++
+            home += number(value.opt("S1")) ?: 0
+            away += number(value.opt("S2")) ?: 0
+        }
+        if (count < (if (status == "Terminé") 2 else 1)) return "VS"
+        return "$home : $away"
     }
 
     private fun oddsMap(match: JSONObject): LinkedHashMap<Int, String> {

@@ -67,10 +67,13 @@ class VanishedPickCase(unittest.TestCase):
         db.session.commit()
 
         self.assertEqual(pick.status, "unverifiable")
-        self.assertEqual((pick.home_score, pick.away_score), (2, 1))
+        # Le score du match interrompu reste un score live : il n'est pas recopié
+        # sur la sélection comme s'il s'agissait d'un résultat.
+        self.assertEqual((pick.home_score, pick.away_score), (None, None))
         self.assertEqual(coupon.status, "unknown")
         audit = VeritasAuditLog.query.filter_by(event="pick_unverifiable").one()
         self.assertIn("sans preuve de fin", audit.payload)
+        self.assertIn("live_score", audit.payload)
 
     def test_recent_match_stays_pending(self):
         coupon = self.make_coupon()

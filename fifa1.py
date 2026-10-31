@@ -28,6 +28,7 @@ from tracking_service import (market_key_for, refresh_saved_results,
                               save_coupon as save_tracked_coupon, side_for, sync_tracking, tracking_data,
                               followed_matches_data, announce_coupon_created,
                               _settle_saved_rows, notify_match_results, notify_settled_coupons)
+from veritas import collector as feed_rules
 from tracking_template import TRACKING_TEMPLATE
 from contest_template import CONTEST_TEMPLATE
 from engine_contest import EngineContestService
@@ -1091,6 +1092,11 @@ def _render_feed_logo(url, alt="", fallback=None, class_name="feed-logo", image_
     if fallback is None:
         return f'<span class="{class_name}">{image}</span>'
     return f'<span class="{class_name}">{image}<span class="feed-logo-fallback" hidden>{fallback_html}</span></span>'
+
+
+def _feed_scoreboard(match):
+    """Score du flux via la règle unique de VERITAS : jamais de zéro inventé."""
+    return feed_rules.scores(match)
 
 
 def fetch_live_matches(with_metadata=False):
@@ -2202,7 +2208,7 @@ def api_generate_coupon():
             kickoff = float(match.get("S") or 0)
         except (TypeError, ValueError):
             kickoff = 0
-        if kickoff and kickoff >= now and match.get("HS") != 3:
+        if kickoff and kickoff >= now and not feed_rules.finish_evidence(match):
             upcoming.append(match)
     upcoming.sort(key=lambda match: float(match.get("S") or 0))
     if not upcoming:
@@ -2540,49 +2546,9 @@ def home():
                 )
                 match_is_future = match_ts > datetime.datetime.now(timezone.utc).timestamp() if match_ts else False
 
-                # --- Score --- (Structure corrigée selon l'API)
-                sc = match.get("SC")
-                sc = sc if isinstance(sc, dict) else {}
-                fs = sc.get("FS")
-                fs = fs if isinstance(fs, (dict, list)) else {}
-
-                # Essayer différentes structures possibles pour les scores
-                score1 = 0
-                score2 = 0
-
-                if isinstance(fs, dict):
-                    score1 = fs.get("S1", 0) or fs.get("1", 0) or 0
-                    score2 = fs.get("S2", 0) or fs.get("2", 0) or 0
-                elif isinstance(fs, list) and len(fs) >= 2:
-                    score1 = fs[0] if fs[0] is not None else 0
-                    score2 = fs[1] if fs[1] is not None else 0
-
-                # Conversion sécurisée en entier
-                try:
-                    score1 = int(score1) if score1 is not None else 0
-                except (ValueError, TypeError):
-                    score1 = 0
-                try:
-                    score2 = int(score2) if score2 is not None else 0
-                except (ValueError, TypeError):
-                    score2 = 0
-
-                # --- Minute et Statut --- (Structure corrigée selon l'API)
-                minute = None
-                sc = match.get("SC")
-                sc = sc if isinstance(sc, dict) else {}
-
-                # Récupération du temps (TS = timestamp en secondes)
-                if "TS" in sc and isinstance(sc["TS"], int):
-                    minute = sc["TS"] // 60
-                elif "T" in match and isinstance(match["T"], int):
-                    minute = match["T"]
-
-                # Récupération du statut du match
-                hs = match.get("HS", 0)  # Statut principal
-                tn = str(match.get("TN") or "").lower()
-                tns = str(match.get("TNS") or "").lower()
-                cps = str(sc.get("CPS") or "").lower()  # Statut du match dans SC
+                # --- Score --- (structure corrigée selon l'API)
+                # Aucun zéro par défaut : un score absent reste inconnu.
+                score1, score2 = _feed_scoreboard(match)
 
                 # Détermination du statut
                 statut = "À venir"
@@ -2590,9 +2556,11 @@ def home():
                 is_finished = False
                 is_upcoming = False
 
-                # 🎮 LOGIQUE STATUTS FIFA CORRIGÉE AVEC VÉRIFICATION HEURE
-                # 🕐 LOGIQUE DE STATUT AVEC VÉRIFICATION TEMPORELLE
-                if hs == 3 or "terminé" in tn or "finished" in tns or "final" in cps or (minute is not None and minute >= 90 and not match_is_future):
+                # 🎮 LOGIQUE STATUTS : une fin de match n'est retenue que sur un
+                # marqueur explicite du flux ; ni l'heure théorique ni HS ne prouvent rien.
+                finished_by_feed = bool(feed_rules.finish_evidence(match))
+                started_by_feed = feed_rules.is_started(match)
+                if finished_by_feed:
                     # Match terminé
                     statut = "TERMINÉ"
                     is_finished = True
@@ -2604,9 +2572,9 @@ def home():
                     is_upcoming = True
                     is_live = False
                     is_finished = False
-                elif hs == 1 or "live" in cps.lower() or (minute is not None and minute > 0):
+                elif started_by_feed:
                     # Match en cours
-                    statut = f"EN COURS ({minute}′)" if minute else "EN COURS"
+                    statut = "EN COURS"
                     is_live = True
                     is_finished = False
                     is_upcoming = False
@@ -3343,30 +3311,9 @@ def match_details(match_id):
         team2_logo_html = _render_feed_logo(logo_assets["team2_logo"], team2, team2_initial, "team-logo", logo_assets["team2_logo_fallback"])
         league_logo_html = _render_feed_logo(logo_assets["league_logo"], league, class_name="competition-logo")
         sport_logo_html = _render_feed_logo(logo_assets["sport_logo"], sport, class_name="competition-logo")
-        # Scores (structure corrigée)
-        sc = match.get("SC", {})
-        if not isinstance(sc, dict):
-            sc = {}
-        fs = sc.get("FS", {})
-
-        score1 = 0
-        score2 = 0
-
-        if isinstance(fs, dict):
-            score1 = fs.get("S1", 0) or fs.get("1", 0) or 0
-            score2 = fs.get("S2", 0) or fs.get("2", 0) or 0
-        elif isinstance(fs, list) and len(fs) >= 2:
-            score1 = fs[0] if fs[0] is not None else 0
-            score2 = fs[1] if fs[1] is not None else 0
-
-        try:
-            score1 = int(score1) if score1 is not None else 0
-        except (ValueError, TypeError):
-            score1 = 0
-        try:
-            score2 = int(score2) if score2 is not None else 0
-        except (ValueError, TypeError):
-            score2 = 0
+        # Scores (structure corrigée) — un score absent reste inconnu.
+        score1, score2 = _feed_scoreboard(match)
+        score_text = "– : –" if score1 is None or score2 is None else f"{score1} : {score2}"
 
         # EXTRACTION DU TEMPS DE JEU (MINUTE)
         minute = 0
@@ -3386,31 +3333,13 @@ def match_details(match_id):
         except (ValueError, TypeError):
             minute = 0
 
-        # 🎮 CALCUL DU STATUT DU MATCH FIFA AVEC VÉRIFICATION HEURE
-        from datetime import datetime as datetime_class
-
-        # Vérifier si le match est dans le futur (basé sur l'heure de début calculée)
-        maintenant = datetime_class.now()
-
-        # Dans la logique des heures, on a déjà calculé heure_debut
-        # Si le match n'a pas encore commencé selon l'heure
-        if minute >= 90:
+        # 🎮 CALCUL DU STATUT DU MATCH : la fin vient du flux, jamais du temps.
+        finished_by_feed = bool(feed_rules.finish_evidence(match))
+        started_by_feed = feed_rules.is_started(match)
+        if finished_by_feed:
             statut_match = "TERMINÉ"
-        elif minute > 0:
-            # Vérifier si l'heure de début est dans le futur
-            try:
-                # Si on a une heure de début dans le futur, c'est que le match n'a pas commencé
-                if 'heure_debut' in locals() and isinstance(heure_debut, str):
-                    # Reconvertir pour vérification
-                    heure_debut_dt = datetime_class.strptime(f"{maintenant.strftime('%Y-%m-%d')} {heure_debut}", "%Y-%m-%d %H:%M:%S")
-                    if heure_debut_dt > maintenant:
-                        statut_match = "PAS DÉBUTÉ"
-                    else:
-                        statut_match = f"EN COURS ({minute}′)"
-                else:
-                    statut_match = f"EN COURS ({minute}′)"
-            except:
-                statut_match = f"EN COURS ({minute}′)"
+        elif started_by_feed:
+            statut_match = "EN COURS"
         else:
             statut_match = "PAS DÉBUTÉ"
 
@@ -3495,7 +3424,7 @@ def match_details(match_id):
         heure_fin = heure_fin.strftime("%H:%M:%S")
 
         # Ajustement si le match est terminé
-        if minute >= 90:
+        if finished_by_feed:
             if is_penalty_match:
                 duree_match = "TERMINÉ (1.5min)"
             else:
@@ -3537,7 +3466,7 @@ def match_details(match_id):
         # Si pas de statistiques, ajouter des stats basiques
         if not stats:
             stats = [
-                {"nom": "Score", "s1": str(score1), "s2": str(score2)},
+                {"nom": "Score", "s1": "–" if score1 is None else str(score1), "s2": "–" if score2 is None else str(score2)},
                 {"nom": "Statut", "s1": "–", "s2": "–"}
             ]
         # Explication prédiction (simple)
@@ -4273,7 +4202,7 @@ def match_details(match_id):
                        if isinstance(visible_prediction, dict) else 0)
         match_image_payload = {
             "home": str(team1), "away": str(team2), "league": str(league), "sport": str(sport),
-            "status": str(statut_match), "score": f"{score1} : {score2}" if statut_match != "PAS DÉBUTÉ" else "– : –",
+            "status": str(statut_match), "score": score_text,
             "kickoff": kickoff_label,
             "home_logo": _same_origin_888starz_logo(logo_assets["team1_logo"]),
             "away_logo": _same_origin_888starz_logo(logo_assets["team2_logo"]),
@@ -4692,10 +4621,10 @@ def match_details(match_id):
                 <nav class="detail-jump-nav" aria-label="Sections du détail"><a href="#match-card">Match</a><a href="#prediction-zone">Prédictions</a><a href="#detail-image">Image</a><a href="#detail-analytics">Cotes & données</a></nav>
                 <div class="match-overview" id="match-card">
                     <div class="match-overview-meta"><span class="match-overview-competition">{league_logo_html}{html.escape(str(league))} · {sport_logo_html}{html.escape(str(sport))}</span><strong id="match-status-live" class="match-status-badge {'live' if 'EN COURS' in statut_match else 'finished' if statut_match == 'TERMINÉ' else 'upcoming'}">{statut_match}</strong></div>
-                    <h1 class="match-overview-title"><span class="match-overview-team home">{team1_logo_html}<span>{html.escape(str(team1))}</span></span><span class="match-overview-score" id="match-score-live">{score1 if statut_match != 'PAS DÉBUTÉ' else '–'} : {score2 if statut_match != 'PAS DÉBUTÉ' else '–'}</span><span class="match-overview-team away">{team2_logo_html}<span>{html.escape(str(team2))}</span></span></h1>
+                    <h1 class="match-overview-title"><span class="match-overview-team home">{team1_logo_html}<span>{html.escape(str(team1))}</span></span><span class="match-overview-score" id="match-score-live">{score_text}</span><span class="match-overview-team away">{team2_logo_html}<span>{html.escape(str(team2))}</span></span></h1>
                     <div class="match-overview-foot"><span>{html.escape(kickoff_label)}</span><span id="match-updated-label">Flux 888Starz · actualisé à l’ouverture</span><button type="button" id="refresh-match-score" aria-label="Actualiser le score">↻ Actualiser</button></div>
                 </div>
-                <script>(function(){{const data=JSON.parse(document.getElementById('match-follow-data').textContent),score=document.getElementById('match-score-live'),status=document.getElementById('match-status-live'),updated=document.getElementById('match-updated-label'),refresh=document.getElementById('refresh-match-score');if(!score||!status)return;async function refreshScore(){{if(document.hidden)return;if(refresh)refresh.disabled=true;try{{const response=await fetch('/api/feed',{{headers:{{Accept:'application/json'}},cache:'no-store'}});if(!response.ok)throw new Error();const feed=await response.json(),match=(feed.Value||[]).find(item=>String(item.I)===String(data.match_id));if(!match)throw new Error();const sc=match.SC&&typeof match.SC==='object'?match.SC:{{}},fs=sc.FS&&typeof sc.FS==='object'?sc.FS:{{}},parse=value=>value===null||value===undefined||value===''?null:Number(value),home=parse(fs.S1??fs['1']),away=parse(fs.S2??fs['2']),clock=String(sc.TSS||sc.SLS||sc.CPS||sc.I||''),minute=Number(sc.TS)>0?Math.floor(Number(sc.TS)/60):((clock.match(/(\\d+)\\s*['′]/)||[])[1]?Number((clock.match(/(\\d+)\\s*['′]/)||[])[1]):0),terminal=match.F===true||/(finished|final|termin|terminé|termine|ended|full time)/i.test(clock),live=minute>0||/(live|en cours|1st half|2nd half|mi-temps)/i.test(clock),nextStatus=terminal?'TERMINÉ':live?('EN COURS'+(minute?' ('+minute+'′)':'')):'PAS DÉBUTÉ';if(home!==null&&away!==null&&Number.isFinite(home)&&Number.isFinite(away))score.textContent=(live||terminal)?home+' : '+away:'– : –';status.textContent=nextStatus;status.className='match-status-badge '+(terminal?'finished':live?'live':'upcoming');if(updated)updated.textContent=(feed.stale?'Cache 888Starz · ':'Flux actualisé · ')+new Date(feed.updated_at||Date.now()).toLocaleTimeString('fr-FR',{{hour:'2-digit',minute:'2-digit'}})}}catch(_){{if(updated)updated.textContent='Actualisation momentanément indisponible'}}finally{{if(refresh)refresh.disabled=false}}}}if(refresh)refresh.addEventListener('click',refreshScore);setInterval(refreshScore,30000);document.addEventListener('visibilitychange',()=>{{if(!document.hidden)refreshScore()}})}})();</script>
+                <script>(function(){{const data=JSON.parse(document.getElementById('match-follow-data').textContent),score=document.getElementById('match-score-live'),status=document.getElementById('match-status-live'),updated=document.getElementById('match-updated-label'),refresh=document.getElementById('refresh-match-score');if(!score||!status)return;async function refreshScore(){{if(document.hidden)return;if(refresh)refresh.disabled=true;try{{const response=await fetch('/api/feed',{{headers:{{Accept:'application/json'}},cache:'no-store'}});if(!response.ok)throw new Error();const feed=await response.json(),match=(feed.Value||[]).find(item=>String(item.I)===String(data.match_id));if(!match)throw new Error();const sc=match.SC&&typeof match.SC==='object'?match.SC:{{}},fs=sc.FS&&typeof sc.FS==='object'?sc.FS:{{}},parse=value=>value===null||value===undefined||value===''?null:Number(value),periods=Array.isArray(sc.PS)?sc.PS:[],marks=new RegExp('['+String.fromCharCode(768)+'-'+String.fromCharCode(879)+']','g'),norm=v=>String(v||'').normalize('NFKD').replace(marks,'').toLowerCase().replace(/[^0-9a-z]+/g,' ').trim(),cps=norm(sc.CPS),inner=norm(sc.I),terminal=match.F===true||cps==='jeu termine'||cps==='match termine'||inner==='jeu termine'||inner==='match termine',live=cps==='1ere mi temps'||cps==='2eme mi temps',nextStatus=terminal?'TERMINÉ':live?'EN COURS':'PAS DÉBUTÉ';let home=null,away=null;if(fs.hasOwnProperty('S1')||fs.hasOwnProperty('S2')){{const h=parse(fs.S1??fs['1']),a=parse(fs.S2??fs['2']);if((h===null||Number.isFinite(h))&&(a===null||Number.isFinite(a))){{home=h===null?0:h;away=a===null?0:a}}}}if(home===null&&periods.length){{let ph=0,pa=0,pn=0;periods.forEach(p=>{{const v=p&&typeof p.Value==='object'&&p.Value?p.Value:null;if(!v)return;pn++;const vh=parse(v.S1),va=parse(v.S2);ph+=Number.isFinite(vh)?vh:0;pa+=Number.isFinite(va)?va:0}});if(pn>=(terminal?2:1)){{home=ph;away=pa}}}}if(home!==null&&away!==null)score.textContent=(live||terminal)?home+' : '+away:'– : –';status.textContent=nextStatus;status.className='match-status-badge '+(terminal?'finished':live?'live':'upcoming');if(updated)updated.textContent=(feed.stale?'Cache 888Starz · ':'Flux actualisé · ')+new Date(feed.updated_at||Date.now()).toLocaleTimeString('fr-FR',{{hour:'2-digit',minute:'2-digit'}})}}catch(_){{if(updated)updated.textContent='Actualisation momentanément indisponible'}}finally{{if(refresh)refresh.disabled=false}}}}if(refresh)refresh.addEventListener('click',refreshScore);setInterval(refreshScore,30000);document.addEventListener('visibilitychange',()=>{{if(!document.hidden)refreshScore()}})}})();</script>
 
                 <!-- 🕐 HEURES DE COMMENCEMENT ET FIN -->
                 <div class='match-time-card'>
@@ -7630,7 +7559,7 @@ TEMPLATE = """<!DOCTYPE html>
                     {% else %}<span class="team-logo">{{ m.team1_initial }}</span>{% endif %}
                     <span class="fixture-team-name">{{ m.team1 }}</span>
                 </div>
-                <div class="fixture-score">{{ m.score1 if m.has_started else '–' }} : {{ m.score2 if m.has_started else '–' }}</div>
+                <div class="fixture-score">{{ m.score1 if m.has_started and m.score1 is not none else '–' }} : {{ m.score2 if m.has_started and m.score2 is not none else '–' }}</div>
                 <div class="fixture-team fixture-team-away">
                     {% if m.team2_logo %}<span class="team-logo"><img src="{{ m.team2_logo }}" alt="{{ m.team2 }}" data-fallback="{{ m.team2_logo_fallback }}" loading="lazy" decoding="async" onerror="if(this.dataset.fallback&&!this.dataset.triedFallback){this.dataset.triedFallback='1';this.src=this.dataset.fallback}else{this.hidden=true;this.nextElementSibling.hidden=false}"><span class="feed-logo-fallback" hidden>{{ m.team2_initial }}</span></span>
                     {% else %}<span class="team-logo">{{ m.team2_initial }}</span>{% endif %}

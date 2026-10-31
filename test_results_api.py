@@ -9,7 +9,7 @@ from unittest import mock
 from flask import Flask
 
 from models import (db, TrackingCoupon, TrackingMatchResult, TrackedPrediction,
-                    VeritasResultSource, VeritasReviewQueue)
+                    UserMatchFollow, VeritasResultSource, VeritasReviewQueue)
 from tracking_service import (record_external_results, _resolve_vanished_picks,
                               _settle_saved_rows)
 from veritas import results_api
@@ -149,6 +149,27 @@ class ResultsApiCase(unittest.TestCase):
         db.session.commit()
         self.assertEqual(pick.status, "won")
 
+    def test_external_api_fills_a_final_without_score(self):
+        coupon, pick = self.make_pick(kickoff=self.now - dt.timedelta(minutes=40))
+        db.session.add(TrackingMatchResult(
+            match_id="766694859", home="Arsenal", away="Lyon",
+            league="FC 26. Ligue des champions", kickoff=self.now - dt.timedelta(minutes=40),
+            home_score=None, away_score=None, finished=True,
+            finish_marker=json.dumps(["F=True"]),
+            finish_observed_at=self.now - dt.timedelta(minutes=30),
+            last_seen_at=self.now - dt.timedelta(minutes=30)))
+        db.session.commit()
+
+        self.assertEqual(record_external_results([self.observation()]), 1)
+        db.session.commit()
+        stored = db.session.get(TrackingMatchResult, "766694859")
+        self.assertEqual((stored.home_score, stored.away_score), (2, 1))
+
+        self.assertEqual(_settle_saved_rows(), 1)
+        db.session.commit()
+        self.assertEqual(pick.status, "won")
+        self.assertEqual(coupon.status, "won")
+
     def test_snapshot_never_creates_a_result(self):
         coupon, pick = self.make_pick(kickoff=self.now - dt.timedelta(minutes=40))
         snapshot = self.observation(final_source="last_live_snapshot")
@@ -164,6 +185,18 @@ class ResultsApiCase(unittest.TestCase):
         self.assertEqual(record_external_results([other]), 0)
         db.session.commit()
         self.assertIsNone(db.session.get(TrackingMatchResult, "999000111"))
+
+    def test_followed_match_receives_its_final(self):
+        db.session.add(UserMatchFollow(
+            user_id=7, match_id="766694859", home="Arsenal", away="Lyon",
+            league="FC 26. Ligue des champions"))
+        db.session.commit()
+
+        self.assertEqual(record_external_results([self.observation()]), 1)
+        db.session.commit()
+        stored = db.session.get(TrackingMatchResult, "766694859")
+        self.assertEqual((stored.home_score, stored.away_score), (2, 1))
+        self.assertTrue(stored.finish_marker)
 
     def test_late_proof_upgrades_unverifiable_pick(self):
         coupon, pick = self.make_pick(kickoff=self.now - dt.timedelta(minutes=60))

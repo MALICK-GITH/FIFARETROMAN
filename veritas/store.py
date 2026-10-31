@@ -186,18 +186,20 @@ def settle_pick_row(session, pick, observation, verdict, payload_hash=""):
     if verdict.status == REVIEW_REQUIRED:
         enqueue_review(session, pick.match_id, " · ".join(verdict.reasons) or "revue requise",
                        prediction_id=pick.id, detail={"reasons": list(verdict.reasons)})
-        if pick.status not in DECIDED:
+        # L'audit ne consigne que le passage dans l'état : un cron toutes les
+        # deux minutes réécrivait sinon le même événement à chaque passage.
+        if pick.status != "review_required":
             pick.status = "review_required"
             pick.settled_by = ACTOR
-        audit(session, "pick_review_required", "prediction", pick.id,
-              {"reasons": list(verdict.reasons)})
+            audit(session, "pick_review_required", "prediction", pick.id,
+                  {"reasons": list(verdict.reasons)})
         return {"status": pick.status, "created": False}
     if verdict.status == UNVERIFIABLE:
-        if pick.status not in DECIDED:
+        if pick.status != "unverifiable":
             pick.status = "unverifiable"
             pick.settled_by = ACTOR
-        audit(session, "pick_unverifiable", "prediction", pick.id,
-              {"reasons": list(verdict.reasons)})
+            audit(session, "pick_unverifiable", "prediction", pick.id,
+                  {"reasons": list(verdict.reasons)})
         return {"status": pick.status, "created": False}
     if verdict.status == READY:
         return {"status": pick.status, "created": False}

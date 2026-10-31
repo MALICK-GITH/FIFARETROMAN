@@ -139,6 +139,20 @@ class TestReglement(DatabaseCase):
         self.assertEqual(pick.status, "unverifiable")
         self.assertEqual(VeritasSettlement.query.count(), 0)
 
+    def test_unverifiable_audite_une_seule_fois(self):
+        pick = self.make_pick()
+        observation = extract({
+            "I": 766543294, "O1": "Manchester City", "O2": "Wolverhampton Wanderers",
+            "LE": "FC 26. 5x5 Rush. Superleague", "S": KICKOFF_TS,
+            "SC": {"FS": {"S1": None, "S2": None}, "CPS": "Jeu terminé", "PS": []},
+        })
+        verdict = validator.validate_observation(observation)
+        for _ in range(3):
+            store.settle_pick_row(db.session, pick, observation, verdict)
+            db.session.commit()
+        self.assertEqual(pick.status, "unverifiable")
+        self.assertEqual(VeritasAuditLog.query.filter_by(event="pick_unverifiable").count(), 1)
+
     def test_periodes_incoherentes_partent_en_revue(self):
         pick = self.make_pick()
         observation = finished_observation(4, 0, periods=[{"Key": 1, "Value": {"S1": 1, "S2": 0}}])
@@ -151,6 +165,7 @@ class TestReglement(DatabaseCase):
         store.settle_pick_row(db.session, pick, observation, verdict)
         db.session.commit()
         self.assertEqual(VeritasReviewQueue.query.count(), 1)
+        self.assertEqual(VeritasAuditLog.query.filter_by(event="pick_review_required").count(), 1)
 
     def test_handicap_quart(self):
         pick = self.make_pick(market="Handicap", market_key="handicap",
@@ -187,6 +202,30 @@ class TestFluxStrict(DatabaseCase):
         self.assertEqual(_settle_saved_rows(), 0)
         db.session.commit()
         self.assertEqual(pick.status, "unverifiable")
+
+    def test_final_sans_score_complete_par_le_flux(self):
+        from tracking_service import _record_match_results, _settle_saved_rows
+        pick = self.make_pick()
+        self.make_result(marker=True, home=None, away=None)
+        _record_match_results([payload(2, 1, cps="Jeu terminé", F=True)])
+        db.session.commit()
+        stored = db.session.get(TrackingMatchResult, "766543294")
+        self.assertEqual((stored.home_score, stored.away_score), (2, 1))
+        self.assertEqual(_settle_saved_rows(), 1)
+        db.session.commit()
+        self.assertEqual(pick.status, "won")
+
+    def test_but_et_preuve_de_fin_dans_le_meme_flux(self):
+        from tracking_service import _record_match_results, _settle_saved_rows
+        pick = self.make_pick()
+        self.make_result(marker=False, home=1, away=0)
+        _record_match_results([payload(2, 0, cps="Jeu terminé", F=True)])
+        db.session.commit()
+        stored = db.session.get(TrackingMatchResult, "766543294")
+        self.assertEqual((stored.home_score, stored.away_score), (2, 0))
+        self.assertEqual(_settle_saved_rows(), 1)
+        db.session.commit()
+        self.assertEqual(pick.status, "won")
 
     def test_coupon_avec_demi_gain_reste_inconnu(self):
         from tracking_service import _settle_saved_rows

@@ -11,6 +11,7 @@ from models import (db, MatchArchive, TrackingCoupon, TrackingMatchObservation,
                     TrackingMatchResult, TrackedPrediction, TrackingSyncState, Notification,
                     PushEvent, UserMatchFollow)
 from veritas import collector, results_api, store, validator
+from veritas.resolver import normalise_name
 
 
 def _utcnow():
@@ -206,14 +207,17 @@ def notify_match_results(items):
 def _resolve_vanished_picks(now=None):
     """Clôt en « non vérifiable » une sélection dont le match a quitté le flux.
 
-    Ce n'est pas un résultat : ni gain ni perte n'est décidé, le score affiché
-    reste celui réellement observé, et la ligne reste réexaminable (elle est
-    dans PENDING_STATES) si une preuve de fin arrive plus tard. Sans cette
-    sortie, une sélection dont le match disparaît du flux reste « en attente »
+    Ce n'est pas un résultat : ni gain ni perte n'est décidé, et aucun score
+    n'est recopié sur la sélection — un score de match interrompu ressemblerait
+    à un final. Le score réellement observé reste disponible comme score live
+    sur la ligne de match. La ligne reste réexaminable (elle est dans
+    PENDING_STATES) si une preuve de fin arrive plus tard. Sans cette sortie,
+    une sélection dont le match disparaît du flux reste « en attente »
     indéfiniment et bloque son coupon.
     """
     now = now or _utcnow()
-    pick_rows = TrackedPrediction.query.filter_by(status="pending").all()
+    pick_rows = TrackedPrediction.query.filter(
+        TrackedPrediction.status.in_(("pending", "verifying"))).all()
     if not pick_rows:
         return 0
     results = {result.match_id: result for result in TrackingMatchResult.query.filter(
@@ -231,14 +235,12 @@ def _resolve_vanished_picks(now=None):
             continue
         pick.status = "unverifiable"
         pick.settled_by = "veritas-v1"
-        if result.home_score is not None and result.away_score is not None:
-            pick.home_score, pick.away_score = result.home_score, result.away_score
         store.audit(db.session, "pick_unverifiable", "prediction", pick.id, {
             "reason": "match absent du flux sans preuve de fin",
             "kickoff": kickoff.isoformat(),
             "last_seen_at": last_seen.isoformat(),
-            "score": (f"{result.home_score}-{result.away_score}"
-                      if result.home_score is not None and result.away_score is not None else None),
+            "live_score": (f"{result.home_score}-{result.away_score}"
+                           if result.home_score is not None and result.away_score is not None else None),
         })
         resolved += 1
     return resolved
@@ -379,6 +381,7 @@ def _record_match_results(fixtures, observed_at=None, source="888Starz"):
         row.home, row.away = observation.home, observation.away
         row.league = observation.league or row.league
         row.kickoff = observation.kickoff or row.kickoff
+        had_final = bool(row.finish_marker)
 
         if observation.finished:
             if not row.finish_marker:
@@ -397,8 +400,18 @@ def _record_match_results(fixtures, observed_at=None, source="888Starz"):
                                              "observed": [observation.home_score, observation.away_score],
                                              "payload_hash": observation.raw_hash})
 
-        if observation.scores_ready and not row.finish_marker:
+        if observation.scores_ready and not had_final:
+            # Tant qu'aucune fin n'est prouvée, le score observé reste courant :
+            # c'est celui du passage qui apporte la preuve de fin qui fait foi,
+            # même si un but tombe dans la même réponse que le marqueur.
             row.home_score, row.away_score = observation.home_score, observation.away_score
+        elif observation.scores_ready and (row.home_score is None or row.away_score is None):
+            # Un final prouvé sans score lisible était figé sans résultat :
+            # toute observation ultérieure du même score le complète.
+            row.home_score, row.away_score = observation.home_score, observation.away_score
+            store.audit(db.session, "result_score_backfilled", "match", match_id,
+                        {"source": source, "score": [row.home_score, row.away_score],
+                         "payload_hash": observation.raw_hash})
 
         now_epoch = now.replace(tzinfo=dt.timezone.utc).timestamp()
         if row.finish_marker:
@@ -424,15 +437,19 @@ def _record_match_results(fixtures, observed_at=None, source="888Starz"):
 
 
 def record_external_results(observations, source=results_api.SOURCE_NAME):
-    """Complète les résultats des sélections encore ouvertes avec une preuve externe.
+    """Complète les résultats des matchs suivis avec une preuve externe.
 
-    Ne crée aucune ligne pour un match non suivi et ne remplace jamais une
-    preuve déjà stockée : un score différent part en revue, la sélection reste
-    réglée sur ce qui a été prouvé en premier.
+    Un match est « suivi » s'il porte une sélection encore ouverte ou s'il est
+    dans la liste de surveillance d'un utilisateur. Aucune ligne n'est créée
+    pour un match étranger, et une preuve déjà stockée n'est jamais remplacée :
+    un score différent part en revue, la sélection reste réglée sur ce qui a
+    été prouvé en premier.
     """
     pending_ids = {row[0] for row in db.session.query(TrackedPrediction.match_id)
                    .filter(TrackedPrediction.status.in_(store.PENDING_STATES))
                    .distinct().all()}
+    pending_ids.update(row[0] for row in db.session.query(UserMatchFollow.match_id)
+                       .distinct().all())
     imported = 0
     for observation in observations:
         if not observation.finished or not observation.scores_ready:
@@ -452,8 +469,28 @@ def record_external_results(observations, source=results_api.SOURCE_NAME):
         observed_at = observation.observed_at or _utcnow()
 
         if row.finish_marker:
-            if (row.home_score is not None
-                    and (observation.home_score, observation.away_score) != (row.home_score, row.away_score)):
+            if row.home_score is None or row.away_score is None:
+                # Le flux a prouvé la fin sans publier le score : l'API de
+                # résultats complète le final sans contredire la preuve.
+                row.home_score, row.away_score = observation.home_score, observation.away_score
+                row.finished = True
+                row.source_payload_hash = row.source_payload_hash or observation.raw_hash
+                store.record_provenance(db.session, observation,
+                                        evidence=observation.finish_evidence, source=source)
+                store.audit(db.session, "result_score_backfilled", "match", observation.match_id,
+                            {"source": source, "score": [row.home_score, row.away_score],
+                             "payload_hash": observation.raw_hash})
+                latest = (TrackingMatchObservation.query
+                          .filter_by(match_id=observation.match_id)
+                          .order_by(TrackingMatchObservation.id.desc()).first())
+                if (latest is None or (latest.home_score, latest.away_score) !=
+                        (row.home_score, row.away_score)):
+                    db.session.add(TrackingMatchObservation(
+                        match_id=observation.match_id, home_score=row.home_score,
+                        away_score=row.away_score, state="Terminé",
+                        source="Résultats DB", observed_at=observed_at))
+                imported += 1
+            elif (observation.home_score, observation.away_score) != (row.home_score, row.away_score):
                 store.enqueue_review(db.session, observation.match_id, "scores finaux contradictoires",
                                      detail={"stored": [row.home_score, row.away_score],
                                              "observed": [observation.home_score, observation.away_score],
@@ -507,11 +544,12 @@ def _reconcile_archived_results(current_match_ids=()):
     if not numeric_ids:
         return 0
     archived = MatchArchive.query.filter(MatchArchive.match_id.in_(numeric_ids)).all()
+    final_statuses = {"termine", "terminé", "finished", "ended", "ft", "full time"}
     reconciled = 0
     for archived_match in archived:
         home_score, away_score = archived_match.score_final_equipe_1, archived_match.score_final_equipe_2
-        final_status = str(archived_match.statut_final or "").strip().lower()
-        is_final = any(token in final_status for token in ("termin", "finished", "final", "ended"))
+        # Correspondance exacte : « finale » ou « demi-finale » ne sont pas des fins.
+        is_final = normalise_name(archived_match.statut_final) in final_statuses
         if home_score is None or away_score is None or not is_final:
             continue
         match_id = numeric_ids.get(archived_match.match_id)
