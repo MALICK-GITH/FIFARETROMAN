@@ -4,7 +4,8 @@ import datetime as dt
 import json
 import secrets
 
-from sqlalchemy import or_
+from sqlalchemy import case, func, or_
+from sqlalchemy.orm import load_only
 
 from models import (db, MatchArchive, TrackingCoupon, TrackingMatchObservation,
                     TrackingMatchResult, TrackedPrediction, TrackingSyncState, Notification,
@@ -504,18 +505,89 @@ def tracking_data(status="all", league="all", limit=500, user_id=None,
         query = query.filter_by(status=status)
     if league and league != "all":
         query = query.filter_by(league=league)
-    rows = query.order_by(TrackedPrediction.created_at.desc()).limit(max(1, min(int(limit), 1000))).all()
-    all_rows = scoped_query.all()
-    counts = {key: sum(1 for row in all_rows if row.status == key)
-              for key in ("won", "lost", "pending", "void", "unknown", "half_won", "half_lost",
-                          "unverifiable", "review_required")}
+    rows = (query.options(load_only(
+                TrackedPrediction.id, TrackedPrediction.match_id, TrackedPrediction.home,
+                TrackedPrediction.away, TrackedPrediction.league, TrackedPrediction.kickoff,
+                TrackedPrediction.market, TrackedPrediction.market_key,
+                TrackedPrediction.selection, TrackedPrediction.probability,
+                TrackedPrediction.fair_odds, TrackedPrediction.book_odds,
+                TrackedPrediction.market_quote_snapshot, TrackedPrediction.engine,
+                TrackedPrediction.source, TrackedPrediction.status,
+                TrackedPrediction.home_score, TrackedPrediction.away_score,
+                TrackedPrediction.settled_at, TrackedPrediction.coupon_id,
+                TrackedPrediction.created_at))
+            .order_by(TrackedPrediction.created_at.desc())
+            .limit(max(1, min(int(limit), 1000))).all())
+
+    # Les agrégats sont calculés par la base : charger toutes les sélections et
+    # tous les résultats de matchs à chaque rafraîchissement saturait le pool de
+    # connexions partagé du suivi (page actualisée toutes les 45 s).
+    status_counts = (scoped_query.with_entities(TrackedPrediction.status, func.count())
+                     .group_by(TrackedPrediction.status).all())
+    counts = {key: 0 for key in ("won", "lost", "pending", "void", "unknown", "half_won",
+                                 "half_lost", "unverifiable", "review_required")}
+    for name, count in status_counts:
+        if name in counts:
+            counts[name] = count
+    total_rows = sum(count for _, count in status_counts)
     decided = counts["won"] + counts["lost"] + counts["half_won"] + counts["half_lost"]
-    resolved_rows = [row for row in all_rows if row.status in ("won", "lost")]
-    brier_score = (sum((row.probability - (1.0 if row.status == "won" else 0.0)) ** 2
-                       for row in resolved_rows) / len(resolved_rows)) if resolved_rows else None
-    odds = [row.book_odds or row.fair_odds for row in all_rows if row.book_odds or row.fair_odds]
-    leagues = sorted({row.league for row in all_rows if row.league})
-    result_by_id = {row.match_id: row for row in TrackingMatchResult.query.all()}
+
+    won_target = case((TrackedPrediction.status == "won", 1.0), else_=0.0)
+    odds_value = case(
+        ((TrackedPrediction.book_odds.isnot(None)) & (TrackedPrediction.book_odds != 0),
+         TrackedPrediction.book_odds),
+        else_=TrackedPrediction.fair_odds)
+    brier_score, avg_odds = (scoped_query.with_entities(
+        func.avg(case((TrackedPrediction.status.in_(("won", "lost")),
+                       (TrackedPrediction.probability - won_target) ** 2))),
+        func.avg(odds_value)).one())
+
+    league_rows = (scoped_query
+                   .with_entities(TrackedPrediction.league, func.count(),
+                                  func.sum(case((TrackedPrediction.status == "won", 1), else_=0)),
+                                  func.sum(case((TrackedPrediction.status == "lost", 1), else_=0)),
+                                  func.sum(case((TrackedPrediction.status == "pending", 1), else_=0)),
+                                  func.sum(case((TrackedPrediction.status == "void", 1), else_=0)))
+                   .group_by(TrackedPrediction.league).all())
+    leagues = sorted(name for (name, *_rest) in league_rows if name)
+    league_stats = {
+        name: {"total": total, "won": won or 0, "lost": lost or 0,
+               "pending": pending or 0, "void": void or 0}
+        for name, total, won, lost, pending, void in league_rows}
+    # Un « live » n'est retenu que s'il a été vu récemment : un match resté
+    # bloqué en « En cours » des heures plus tôt n'est plus en jeu.
+    live_by_league = {}
+    for name, home, away, home_score, away_score in (
+            db.session.query(TrackingMatchResult.league, TrackingMatchResult.home,
+                             TrackingMatchResult.away, TrackingMatchResult.home_score,
+                             TrackingMatchResult.away_score)
+            .filter(TrackingMatchResult.finished.is_(False),
+                    TrackingMatchResult.home_score.isnot(None),
+                    TrackingMatchResult.away_score.isnot(None),
+                    TrackingMatchResult.last_seen_at > _utcnow() - dt.timedelta(hours=6))
+            .all()):
+        live_by_league.setdefault(name, {"home": home, "away": away,
+                                         "home_score": home_score, "away_score": away_score})
+    now = _utcnow()
+    next_by_league = {}
+    for name, home, away, kickoff in (
+            db.session.query(TrackingMatchResult.league, TrackingMatchResult.home,
+                             TrackingMatchResult.away, TrackingMatchResult.kickoff)
+            .filter(TrackingMatchResult.kickoff > now).all()):
+        current = next_by_league.get(name)
+        if current is None or kickoff < current["kickoff"]:
+            next_by_league[name] = {"home": home, "away": away, "kickoff": kickoff}
+
+    result_ids = {row.match_id for row in rows}
+    result_by_id = {}
+    if result_ids:
+        result_by_id = {result.match_id: result for result in
+                        TrackingMatchResult.query.filter(
+                            TrackingMatchResult.match_id.in_(result_ids)).all()}
+    coupon_ids = {row.coupon_id for row in rows if row.coupon_id}
+    coupon_codes = (dict(db.session.query(TrackingCoupon.id, TrackingCoupon.code)
+                         .filter(TrackingCoupon.id.in_(coupon_ids)).all())
+                    if coupon_ids else {})
     output = []
     revealed = {str(match_id) for match_id in (revealed_match_ids or ())}
     for row in rows:
@@ -530,7 +602,7 @@ def tracking_data(status="all", league="all", limit=500, user_id=None,
             "source": row.source, "engine": row.engine, "locked": locked,
             "status": row.status, "home_score": row.home_score, "away_score": row.away_score,
             "settled_at": row.settled_at.isoformat() if row.settled_at else None,
-            "coupon_code": row.coupon.code if row.coupon_id and row.coupon else None,
+            "coupon_code": coupon_codes.get(row.coupon_id),
             "live_home": match.home_score if match and not match.finished else None,
             "live_away": match.away_score if match and not match.finished else None,
             "live": bool(match and not match.finished and match.home_score is not None),
@@ -548,29 +620,23 @@ def tracking_data(status="all", league="all", limit=500, user_id=None,
         output.append(payload)
     by_league = []
     for name in leagues:
-        group = [row for row in all_rows if row.league == name]
-        won = sum(row.status == "won" for row in group)
-        lost = sum(row.status == "lost" for row in group)
-        league_matches = [row for row in result_by_id.values() if row.league == name]
-        live_match = next((row for row in league_matches
-                           if not row.finished and row.home_score is not None and row.away_score is not None), None)
-        next_match = min((row for row in league_matches if row.kickoff and row.kickoff > _utcnow()),
-                         key=lambda row: row.kickoff, default=None)
-        by_league.append({"league": name, "total": len(group), "won": won, "lost": lost,
-                          "pending": sum(row.status == "pending" for row in group),
-                          "void": sum(row.status == "void" for row in group),
+        stats = league_stats.get(name, {})
+        won, lost = stats.get("won", 0), stats.get("lost", 0)
+        live_match = live_by_league.get(name)
+        next_match = next_by_league.get(name)
+        by_league.append({"league": name, "total": stats.get("total", 0),
+                          "won": won, "lost": lost,
+                          "pending": stats.get("pending", 0), "void": stats.get("void", 0),
                           "win_rate": won / (won + lost) if won + lost else 0,
-                          "live_match": ({"home": live_match.home, "away": live_match.away,
-                                          "home_score": live_match.home_score, "away_score": live_match.away_score}
-                                         if live_match else None),
-                          "next_match": ({"home": next_match.home, "away": next_match.away,
-                                          "kickoff": next_match.kickoff.isoformat()}
+                          "live_match": live_match,
+                          "next_match": ({"home": next_match["home"], "away": next_match["away"],
+                                          "kickoff": next_match["kickoff"].isoformat()}
                                          if next_match else None)})
     return {"rows": output, "leagues": leagues, "by_league": by_league,
-            "stats": {"total": len(all_rows), **counts,
+            "stats": {"total": total_rows, **counts,
                       "win_rate": ((counts["won"] + 0.5 * counts["half_won"]) / decided) if decided else 0,
                       "brier_score": brier_score,
-                      "avg_odds": sum(odds) / len(odds) if odds else 0}}
+                      "avg_odds": avg_odds or 0}}
 
 
 def followed_matches_data(user_id):

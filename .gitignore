@@ -24,3 +24,6 @@ serviceAccountKey*.json
 
 # Sauvegardes locales de production (données utilisateurs)
 backups/
+
+# Fichier local contenant le secret des crons (ne jamais versionner)
+cron-job-org.txt
