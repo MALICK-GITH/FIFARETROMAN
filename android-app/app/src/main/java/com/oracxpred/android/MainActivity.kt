@@ -313,8 +313,8 @@ class MainActivity : Activity() {
         val sha256: String?,
         val sizeBytes: Long,
     )
-    private var updateDialog: AlertDialog? = null
-    private var updateProgress: AlertDialog? = null
+    private var updateDialog: Dialog? = null
+    private var updateProgress: Dialog? = null
     private var pendingUpdate: UpdateInfo? = null
     @Volatile private var updateDownloadId = 0
     @Volatile private var updateCheckInFlight = false
@@ -3649,23 +3649,165 @@ class MainActivity : Activity() {
     private fun showUpdateDialog(info: UpdateInfo) {
         if (isFinishing || isDestroyed || updateProgress?.isShowing == true) return
         runCatching { updateDialog?.dismiss() }
-        val size = formatUpdateSize(info.sizeBytes).takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
-        updateDialog = AlertDialog.Builder(this)
-            .setTitle("Mise à jour disponible")
-            .setMessage(
-                "ORACXPRED ${info.version}$size est disponible.\n" +
-                    "Version installée : ${installedVersionName()}.\n\n" +
-                    "L’application télécharge l’installateur, puis Android demande une dernière confirmation d’installation."
-            )
-            .setNegativeButton("Plus tard") { _, _ ->
-                updatePrefs().edit()
-                    .putLong("dismissed_code", info.versionCode)
-                    .putLong("dismissed_at", System.currentTimeMillis())
-                    .apply()
+        var dialog: Dialog? = null
+        dialog = updateCardDialog("ORACXPRED ${info.version}") { body ->
+            body.addView(label("Version installée · ${installedVersionName()}", 12f, palette.muted))
+            body.addView(View(this).apply { setBackgroundColor(palette.border) },
+                LinearLayout.LayoutParams(-1, dp(1)).apply { topMargin = dp(14) })
+            body.addView(updateSectionLabel("À savoir"))
+            updateFacts(info).forEach { fact ->
+                body.addView(updateFactRow(fact), fullWidth().also { it.topMargin = dp(6) })
             }
-            .setPositiveButton("Mettre à jour") { _, _ -> installUpdate(info) }
-            .setNeutralButton("Ouvrir le site") { _, _ -> openDownloadPage() }
-            .show()
+            body.addView(actionButton("Mettre à jour") {
+                dialog?.dismiss()
+                installUpdate(info)
+            }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(18) })
+            val footer = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+            }
+            footer.addView(textButton("Plus tard", palette.muted) {
+                dialog?.dismiss()
+                snoozeUpdate(info)
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            footer.addView(textButton("Ouvrir le site", palette.accentDark) {
+                dialog?.dismiss()
+                openDownloadPage()
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            body.addView(footer, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2) })
+        }
+        // Fermer la carte (retour, appui à côté) vaut « Plus tard ».
+        dialog?.setOnCancelListener { snoozeUpdate(info) }
+        dialog?.show()
+        updateDialog = dialog
+    }
+
+    /**
+     * Carte commune aux fenêtres de mise à jour : en-tête teinté avec l'icône
+     * et le numéro de version, puis un corps libre. Les couleurs suivent la
+     * palette active, donc la carte reste lisible en thème clair comme sombre.
+     */
+    private fun updateCardDialog(title: String, build: (LinearLayout) -> Unit): Dialog {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(palette.panel)
+                cornerRadius = dp(24).toFloat()
+                setStroke(dp(1), palette.border)
+            }
+        }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(18), dp(18), dp(18), dp(16))
+            // Dégradé très léger : le haut de la carte prend la teinte de la marque.
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(withAlpha(palette.accent, 0x2E), withAlpha(palette.gradientEnd, 0x12)),
+            ).apply {
+                cornerRadii = floatArrayOf(
+                    dp(23).toFloat(), dp(23).toFloat(), dp(23).toFloat(), dp(23).toFloat(),
+                    0f, 0f, 0f, 0f
+                )
+            }
+        }
+        val badge = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(palette.gradientStart, palette.gradientEnd),
+            ).apply {
+                cornerRadius = dp(15).toFloat()
+            }
+        }
+        badge.addView(iconView(R.drawable.ic_update, 22, Color.WHITE), LinearLayout.LayoutParams(dp(22), dp(22)))
+        header.addView(badge, LinearLayout.LayoutParams(dp(46), dp(46)))
+        val texts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(13), 0, 0, 0)
+        }
+        texts.addView(label("Mise à jour", 9.5f, palette.accentPillText, bold = true).apply { letterSpacing = 0.14f })
+        texts.addView(label(title, 20f, palette.text, bold = true).withMargin(top = 3))
+        header.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+        card.addView(header)
+
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(16), dp(18), dp(10))
+        }
+        build(body)
+        card.addView(body)
+
+        return Dialog(this, R.style.Theme_ORACXPRED_Card).apply {
+            setContentView(card)
+            setCancelable(true)
+            setCanceledOnTouchOutside(true)
+            window?.apply {
+                setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+                setLayout(cardWidth(), ViewGroup.LayoutParams.WRAP_CONTENT)
+                setGravity(Gravity.CENTER)
+                addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                setDimAmount(0.55f)
+            }
+        }
+    }
+
+    private fun cardWidth(): Int = minOf(resources.displayMetrics.widthPixels - dp(44), dp(400))
+
+    private fun updateSectionLabel(text: String): TextView =
+        label(text.uppercase(java.util.Locale.FRENCH), 9.5f, palette.muted, bold = true).apply {
+            letterSpacing = 0.14f
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                topMargin = dp(16)
+                bottomMargin = dp(2)
+            }
+        }
+
+    /** Faits vérifiables de l'opération : rien qui dépende d'une note serveur. */
+    private fun updateFacts(info: UpdateInfo): List<String> {
+        val size = formatUpdateSize(info.sizeBytes)
+        return listOf(
+            if (size.isBlank()) "Installateur officiel ORACXPRED" else "Installateur officiel · $size",
+            "Fichier vérifié avant l’installation",
+            "Android demande une dernière confirmation",
+        )
+    }
+
+    private fun updateFactRow(text: String): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        row.addView(View(this).apply { background = roundedFill(withAlpha(palette.accent, 0x80), 3) },
+            LinearLayout.LayoutParams(dp(6), dp(6)).apply { rightMargin = dp(10) })
+        row.addView(label(text, 12.5f, palette.muted), LinearLayout.LayoutParams(0, -2, 1f))
+        return row
+    }
+
+    private fun textButton(text: String, color: Int, action: () -> Unit): TextView =
+        label(text, 13f, color, bold = true).apply {
+            gravity = Gravity.CENTER
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(8), dp(13), dp(8), dp(13))
+            background = tapRipple()
+            setOnClickListener { action() }
+        }
+
+    private fun tapRipple(): android.graphics.drawable.Drawable? {
+        val value = android.util.TypedValue()
+        theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, value, true)
+        return if (value.resourceId != 0) resources.getDrawable(value.resourceId, theme) else null
+    }
+
+    private fun withAlpha(color: Int, alpha: Int): Int =
+        Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color))
+
+    private fun snoozeUpdate(info: UpdateInfo) {
+        updatePrefs().edit()
+            .putLong("dismissed_code", info.versionCode)
+            .putLong("dismissed_at", System.currentTimeMillis())
+            .apply()
     }
 
     private fun openDownloadPage() {
@@ -3708,29 +3850,56 @@ class MainActivity : Activity() {
         val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
             isIndeterminate = true
+            progressTintList = android.content.res.ColorStateList.valueOf(palette.accent)
+            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(palette.field)
+            indeterminateTintList = android.content.res.ColorStateList.valueOf(palette.accent)
         }
-        val detail = label("Préparation du téléchargement…", 13f, MUTED)
-        val body = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(24), dp(6), dp(24), dp(4))
-            addView(bar, LinearLayout.LayoutParams(-1, -2))
-            addView(detail, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
-        }
+        val percentLabel = label("…", 28f, palette.text, bold = true)
+        val sizeLabel = label("", 11f, palette.muted)
+        val detailView = label("Préparation du téléchargement…", 11.5f, palette.muted)
         val downloadId = ++updateDownloadId
-        updateProgress = AlertDialog.Builder(this)
-            .setTitle("Mise à jour ORACXPRED ${info.version}")
-            .setView(body)
-            .setCancelable(false)
-            .setNegativeButton("Annuler") { dialog, _ ->
+        var dialog: Dialog? = null
+        dialog = updateCardDialog("ORACXPRED ${info.version}") { body ->
+            body.addView(bar, LinearLayout.LayoutParams(-1, dp(8)).apply { topMargin = dp(4) })
+            val numbers = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.BOTTOM
+            }
+            numbers.addView(percentLabel, LinearLayout.LayoutParams(0, -2, 1f))
+            numbers.addView(sizeLabel, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(6) })
+            body.addView(numbers, fullWidth().also { it.topMargin = dp(10) })
+            body.addView(detailView, fullWidth().also { it.topMargin = dp(2) })
+            body.addView(textButton("Annuler", palette.muted) {
                 updateDownloadId++
                 updateProgress = null
-                dialog.dismiss()
-            }
-            .show()
+                dialog?.dismiss()
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+        }
+        // Un appui à côté ne doit pas laisser croire que le téléchargement s'arrête.
+        dialog?.setCancelable(false)
+        dialog?.setCanceledOnTouchOutside(false)
+        dialog?.show()
+        updateProgress = dialog
         runCatching {
             updateExecutor.execute {
+                var lastSampleAt = System.nanoTime()
+                var lastSampleBytes = 0L
+                var speed = 0.0
                 val outcome = runCatching {
-                    fetchUpdateApk(downloadId, info) { percent, text ->
+                    fetchUpdateApk(downloadId, info) { percent, written, total, status ->
+                        val now = System.nanoTime()
+                        val elapsed = (now - lastSampleAt) / 1_000_000_000.0
+                        if (elapsed >= 0.5) {
+                            val instant = (written - lastSampleBytes) / elapsed
+                            if (instant > 0) speed = if (speed <= 0.0) instant else speed * 0.55 + instant * 0.45
+                            lastSampleAt = now
+                            lastSampleBytes = written
+                        }
+                        val speedText = if (speed > 0.0 && (percent ?: 0) < 100) {
+                            String.format(java.util.Locale.FRANCE, " · %.1f Mo/s", speed / 1_048_576.0)
+                        } else {
+                            ""
+                        }
                         mainHandler.post {
                             if (downloadId != updateDownloadId) return@post
                             if (percent == null) {
@@ -3739,7 +3908,15 @@ class MainActivity : Activity() {
                                 bar.isIndeterminate = false
                                 bar.progress = percent
                             }
-                            detail.text = text
+                            percentLabel.text = if (percent == null) "…" else "$percent %"
+                            sizeLabel.text = when {
+                                total > 0 -> String.format(
+                                    java.util.Locale.FRANCE, "%.1f / %.1f Mo", written / 1_048_576.0, total / 1_048_576.0
+                                )
+                                written > 0 -> String.format(java.util.Locale.FRANCE, "%.1f Mo reçus", written / 1_048_576.0)
+                                else -> ""
+                            }
+                            detailView.text = (status ?: "Téléchargement sécurisé…") + speedText
                         }
                     }
                 }
@@ -3768,7 +3945,11 @@ class MainActivity : Activity() {
      * Le fichier est d'abord écrit dans un .part : une coupure réseau peut être
      * reprise avec HTTP Range, et Android ne voit jamais un APK à moitié écrit.
      */
-    private fun fetchUpdateApk(downloadId: Int, info: UpdateInfo, onProgress: (Int?, String) -> Unit): File {
+    private fun fetchUpdateApk(
+        downloadId: Int,
+        info: UpdateInfo,
+        onProgress: (percent: Int?, written: Long, total: Long, status: String?) -> Unit,
+    ): File {
         val directory = File(filesDir, UPDATE_DIRECTORY).apply { mkdirs() }
         val safeVersion = info.version.filter { it.isDigit() || it == '.' }.trim('.')
             .ifBlank { info.versionCode.toString() }
@@ -3784,7 +3965,10 @@ class MainActivity : Activity() {
         }
 
         var resumeFrom = if (part.isFile) part.length() else 0L
-        onProgress(null, if (resumeFrom > 0) "Reprise du téléchargement…" else "Connexion au serveur…")
+        onProgress(
+            null, resumeFrom, 0L,
+            if (resumeFrom > 0) "Reprise du téléchargement…" else "Connexion au serveur…",
+        )
         var connection = openUpdateConnection(info, resumeFrom)
         var code = connection.responseCode
         if (resumeFrom > 0 && code == 416) { // Range non satisfaisable : on repart de zéro.
@@ -3842,7 +4026,7 @@ class MainActivity : Activity() {
                             } else {
                                 null
                             }
-                            onProgress(percent, updateProgressText(written, total))
+                            onProgress(percent, written, total, null)
                         }
                     }
                 }
@@ -3860,7 +4044,7 @@ class MainActivity : Activity() {
                 part.copyTo(target, overwrite = true)
                 part.delete()
             }
-            onProgress(100, "Installateur prêt")
+            onProgress(100, if (total > 0) total else written, total, "Installateur prêt")
             return target
         } catch (error: Throwable) {
             // Un téléchargement annulé ne doit pas laisser de fichier partiel.
@@ -3971,21 +4155,28 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun updateProgressText(written: Long, total: Long): String = if (total > 0) {
-        String.format(java.util.Locale.FRANCE, "%.1f Mo sur %.1f Mo", written / 1_048_576.0, total / 1_048_576.0)
-    } else {
-        String.format(java.util.Locale.FRANCE, "%.1f Mo téléchargés", written / 1_048_576.0)
-    }
-
     private fun showUpdateFailure(message: String, info: UpdateInfo) {
         if (isFinishing || isDestroyed) return
-        AlertDialog.Builder(this)
-            .setTitle("Mise à jour interrompue")
-            .setMessage(message)
-            .setNegativeButton("Plus tard", null)
-            .setNeutralButton("Ouvrir le site") { _, _ -> openDownloadPage() }
-            .setPositiveButton("Réessayer") { _, _ -> installUpdate(info) }
-            .show()
+        var dialog: Dialog? = null
+        dialog = updateCardDialog("Téléchargement interrompu") { body ->
+            body.addView(label(message, 12.5f, palette.muted))
+            body.addView(actionButton("Réessayer") {
+                dialog?.dismiss()
+                installUpdate(info)
+            }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(18) })
+            val footer = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+            }
+            footer.addView(textButton("Plus tard", palette.muted) { dialog?.dismiss() },
+                LinearLayout.LayoutParams(0, -2, 1f))
+            footer.addView(textButton("Ouvrir le site", palette.accentDark) {
+                dialog?.dismiss()
+                openDownloadPage()
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            body.addView(footer, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2) })
+        }
+        dialog?.show()
     }
 
     private fun launchUpdateInstaller(file: File) {
