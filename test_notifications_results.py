@@ -140,6 +140,10 @@ class MatchResultAlertsCase(unittest.TestCase):
         self.assertEqual(kwargs["channel"], "match")
         self.assertEqual(kwargs["dedupe_key"], "match:766694859:2-1")
         self.assertEqual(kwargs["message_id"], "match-766694859-2-1")
+        # Le push porte l'identifiant du message stocké : le tap ouvre sa fiche.
+        stored = Notification.query.filter_by(user_id=user.id,
+                                              notification_type="match_result").one()
+        self.assertEqual(kwargs["notification_id"], stored.id)
 
     def test_sync_paths_forward_alerts_after_commit(self):
         user = self.make_user("alice")

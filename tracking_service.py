@@ -178,16 +178,19 @@ def _notify_followed_results(match_pushes=None):
         title = f"Match terminé · {result.home} {result.home_score}–{result.away_score} {result.away}"
         message = (f"{result.league}. Score final {result.home_score}–{result.away_score}. "
                    f"Le suivi de votre match est à jour.")
-        if not Notification.query.filter_by(user_id=user_id, title=title,
-                                            notification_type="match_result").first():
-            db.session.add(Notification(
+        notification = Notification.query.filter_by(
+            user_id=user_id, title=title, notification_type="match_result").first()
+        if notification is None:
+            notification = Notification(
                 user_id=user_id, is_global=False, title=title, message=message,
                 notification_type="match_result", priority="normal", display_duration=8000,
-                is_read=False, created_by=user_id))
+                is_read=False, created_by=user_id)
+            db.session.add(notification)
         if match_pushes is not None:
             match_pushes.append({
                 "user_id": user_id, "title": title, "message": message,
                 "match_id": match_id, "score": score, "dedupe_key": event_key,
+                "notification": notification,
             })
         created += 1
     return created
@@ -201,11 +204,13 @@ def notify_match_results(items):
 
     for item in items:
         try:
+            notification = item.get("notification")
             send_push_to_user(
                 item["user_id"], item["title"], item["message"],
                 route="tracking", channel="match",
                 message_id=f"match-{item['match_id']}-{item['score']}",
-                dedupe_key=item["dedupe_key"])
+                dedupe_key=item["dedupe_key"],
+                notification_id=getattr(notification, "id", None))
         except Exception:
             # Une alerte manquée ne doit jamais annuler le suivi.
             continue
@@ -287,15 +292,17 @@ def _refresh_coupons(pending_pushes=None):
             duplicate = Notification.query.filter_by(
                 user_id=coupon.user_id, title=title, notification_type="coupon_result").first()
             if not duplicate:
-                db.session.add(Notification(
+                notification = Notification(
                     user_id=coupon.user_id, is_global=False, title=title, message=message,
                     notification_type="coupon_result", priority="normal", display_duration=8000,
                     is_read=False, created_by=coupon.user_id,
-                ))
+                )
+                db.session.add(notification)
                 if pending_pushes is not None:
                     pending_pushes.append({
                         "user_id": coupon.user_id, "code": coupon.code,
                         "status": coupon.status, "title": title, "message": message,
+                        "notification": notification,
                     })
     return None
 
@@ -308,11 +315,13 @@ def notify_settled_coupons(items):
 
     for item in items:
         try:
+            notification = item.get("notification")
             send_push_to_user(
                 item["user_id"], item["title"], item["message"],
                 route="history", channel="coupon",
                 message_id=f"coupon-{item['code']}-{item['status']}",
-                dedupe_key=f"coupon:{item['code']}:{item['status']}")
+                dedupe_key=f"coupon:{item['code']}:{item['status']}",
+                notification_id=getattr(notification, "id", None))
         except Exception:
             # Un échec push ne doit jamais annuler le règlement des coupons.
             continue
@@ -354,19 +363,29 @@ def announce_coupon_created(user_id, coupon, picks, market_label="Automatique", 
         if len(legs) > 3:
             message += f" · +{len(legs) - 3} autre(s)"
     title = f"Coupon {coupon.code} enregistré"
+    notification = Notification.query.filter_by(
+        user_id=user_id, title=title, notification_type="coupon_created").first()
+    created = notification is None
+    if created:
+        notification = Notification(
+            user_id=user_id, is_global=False, title=title, message=message,
+            notification_type="coupon_created", priority="normal", display_duration=6000,
+            is_read=False, created_by=user_id)
+        db.session.add(notification)
+        # L'identifiant part avec le push : le tap ouvrira ce message précis.
+        db.session.flush()
     push = send_push_to_user(
         user_id, title, message[:900], route="history", channel="coupon",
         message_id=f"coupon-created-{coupon.code}",
-        dedupe_key=f"coupon:{coupon.code}:created")
+        dedupe_key=f"coupon:{coupon.code}:created",
+        notification_id=notification.id)
     if not push.get("attempted"):
+        # Aucun push émis : le centre ne garde pas une ligne orpheline.
+        if created:
+            db.session.delete(notification)
+            db.session.commit()
         return push
-    duplicate = Notification.query.filter_by(
-        user_id=user_id, title=title, notification_type="coupon_created").first()
-    if duplicate is None:
-        db.session.add(Notification(
-            user_id=user_id, is_global=False, title=title, message=message,
-            notification_type="coupon_created", priority="normal", display_duration=6000,
-            is_read=False, created_by=user_id))
+    if created:
         try:
             db.session.commit()
         except Exception:

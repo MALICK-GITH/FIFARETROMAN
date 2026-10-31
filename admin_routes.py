@@ -298,17 +298,19 @@ def admin_add_prediction_credits(user_id):
     admin_id = session.get('user_id')
     credit_title = 'Crédits de prédiction ajoutés'
     credit_message = f'{amount} prédiction(s) ajoutée(s) à votre compte. Nouveau solde : {balance_after}.'
-    db.session.add(Notification(
+    notification = Notification(
         user_id=user.id, is_global=False,
         title=credit_title, message=credit_message,
         notification_type='credits', priority='normal', display_duration=7000,
         is_read=False, created_by=admin_id,
-    ))
+    )
+    db.session.add(notification)
     db.session.commit()
     from push_notifications import send_push_to_user
     send_push_to_user(user.id, credit_title, credit_message,
                       route='subscription', channel='credits',
-                      dedupe_key=f'credits-{int(datetime.utcnow().timestamp() * 1000)}')
+                      dedupe_key=f'credits-{int(datetime.utcnow().timestamp() * 1000)}',
+                      notification_id=notification.id)
     log_action('admin_action', f"{amount} prédictions {('personnalisées ' if custom_offer else '')}ajoutées au compte {user.username}",
                user_id=user.id, admin_id=session.get('user_id'), severity='info',
                extra_data={'target_user_id': user.id, 'target_username': user.username,
@@ -356,16 +358,18 @@ def admin_remove_prediction_credits(user_id):
                                                 reason='admin_revoke', admin_id=admin_id))
     credit_title = 'Crédits de prédiction retirés'
     credit_message = f'{amount} prédiction(s) retirée(s) de votre compte. Nouveau solde : {balance_after}.'
-    db.session.add(Notification(
+    notification = Notification(
         user_id=user.id, is_global=False, title=credit_title, message=credit_message,
         notification_type='credits', priority='normal', display_duration=7000,
         is_read=False, created_by=admin_id,
-    ))
+    )
+    db.session.add(notification)
     db.session.commit()
     from push_notifications import send_push_to_user
     send_push_to_user(user.id, credit_title, credit_message,
                       route='subscription', channel='credits',
-                      dedupe_key=f'credits-{int(datetime.utcnow().timestamp() * 1000)}')
+                      dedupe_key=f'credits-{int(datetime.utcnow().timestamp() * 1000)}',
+                      notification_id=notification.id)
     log_action('admin_action', f"{amount} prédictions retirées du compte {user.username}",
                user_id=user.id, admin_id=admin_id, severity='warning',
                extra_data={'target_user_id': user.id, 'target_username': user.username,
@@ -730,7 +734,8 @@ def admin_create_notification():
         if push_user_id is not None:
             dedupe_key = f'admin-{notification.id}'
             send_push_to_user(push_user_id, title, message, route=route, channel=channel,
-                              message_id=dedupe_key, dedupe_key=dedupe_key)
+                              message_id=dedupe_key, dedupe_key=dedupe_key,
+                              notification_id=notification.id)
 
     log_action('admin_action', f"Notification créée: {title}", admin_id=admin_id, severity='info')
 

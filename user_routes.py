@@ -139,6 +139,7 @@ def user_login():
             session['persistent_token'] = token
 
             user.last_login_at = datetime.utcnow()
+            user.last_seen_at = user.last_login_at
             ensure_user_unique_id(user)
             db.session.commit()
 

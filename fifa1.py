@@ -73,7 +73,7 @@ from prediction_manager import (
 )
 from oracxpred_utils import (
     get_user_from_session_token, ensure_user_unique_id, check_and_expire_subscriptions,
-    cleanup_expired_sessions, prediction_contact_details
+    cleanup_expired_sessions, prediction_contact_details, touch_user_activity
 )
 from user_purge import UserPurgeError, purge_user
 from app_version import ANDROID_APP_VERSION, ANDROID_APP_PACKAGE, ANDROID_APK_FILENAME
@@ -1258,6 +1258,8 @@ with app.app_context():
                     connection.exec_driver_sql(f'ALTER TABLE users ADD COLUMN profile_photo_data {binary_type}')
                 if 'profile_photo_mimetype' not in existing_columns:
                     connection.exec_driver_sql('ALTER TABLE users ADD COLUMN profile_photo_mimetype VARCHAR(80)')
+                if 'last_seen_at' not in existing_columns:
+                    connection.exec_driver_sql('ALTER TABLE users ADD COLUMN last_seen_at TIMESTAMP')
         inspector = inspect(db.engine)
         if 'tracked_predictions' in inspector.get_table_names():
             existing_columns = {column['name'] for column in inspector.get_columns('tracked_predictions')}
@@ -1403,6 +1405,7 @@ def require_login(f):
             if request.path.startswith('/api/'):
                 return jsonify(success=False, error='Authentification requise.'), 401
             return redirect(url_for('user_login'))
+        touch_user_activity(user)
         return f(*args, **kwargs)
     return decorated_function
 
@@ -6015,6 +6018,8 @@ ADMIN_DASHBOARD_TEMPLATE = """<!DOCTYPE html>
                     <th>Prédictions disponibles</th>
                     <th>Créé le</th>
                     <th>Dernière connexion</th>
+                    <th>Dernière activité</th>
+                    <th>Statut</th>
                     <th>Actions</th>
                 </tr>
             </thead>
@@ -6042,7 +6047,9 @@ ADMIN_DASHBOARD_TEMPLATE = """<!DOCTYPE html>
                     <strong>{{ credit_balances.get(u.id, 0) }}</strong>
                 </td>
                 <td>{{ u.created_at.strftime('%d/%m/%Y') if u.created_at else '—' }}</td>
-                <td>{{ u.last_login_at.strftime('%d/%m/%Y %H:%M') if u.last_login_at else 'Jamais' }}</td>
+                <td>{% if u.last_login_at %}<time data-utc="{{ u.last_login_at.isoformat() }}Z">{{ u.last_login_at.strftime('%d/%m/%Y %H:%M') }}</time>{% else %}Jamais{% endif %}</td>
+                <td>{% if u.last_seen_at %}<time data-utc="{{ u.last_seen_at.isoformat() }}Z">{{ u.last_seen_at.strftime('%d/%m/%Y %H:%M') }}</time>{% else %}—{% endif %}</td>
+                <td>{% if u.is_active %}<span class="badge-user">Actif</span>{% else %}<span class="badge-admin">Désactivé</span>{% endif %}</td>
                 <td class="actions">
                     {% if not u.is_admin %}
                     <form method="post" action="/admin/user/{{ u.id }}/toggle_active" style="display:inline;">
@@ -6090,6 +6097,18 @@ ADMIN_DASHBOARD_TEMPLATE = """<!DOCTYPE html>
         </div>
         {% endif %}
     </div>
+<script>
+// Les heures sont stockées en UTC : l'administrateur doit voir l'heure de son appareil.
+document.querySelectorAll('time[data-utc]').forEach(function (node) {
+    var date = new Date(node.getAttribute('data-utc'));
+    if (!date || isNaN(date.getTime())) return;
+    node.textContent = date.toLocaleString('fr-FR', {
+        day: '2-digit', month: '2-digit', year: 'numeric',
+        hour: '2-digit', minute: '2-digit'
+    });
+    node.title = 'Heure locale de votre appareil';
+});
+</script>
 </body>
 </html>"""
 

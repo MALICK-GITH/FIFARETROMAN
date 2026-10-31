@@ -309,6 +309,28 @@ def ensure_user_unique_id(user):
     return user.unique_id
 
 
+# Une écriture au plus toutes les deux minutes : assez fin pour dire « en
+# ligne », assez rare pour ne pas marteler la base à chaque requête.
+ACTIVITY_WRITE_INTERVAL = timedelta(minutes=2)
+
+
+def touch_user_activity(user, now=None):
+    """Mémorise la dernière activité authentifiée d'un utilisateur."""
+    if user is None or user.id is None:
+        return False
+    now = now or datetime.utcnow()
+    previous = user.last_seen_at
+    if previous is not None and now - previous < ACTIVITY_WRITE_INTERVAL:
+        return False
+    user.last_seen_at = now
+    try:
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        return False
+    return True
+
+
 def initialize_user_unique_ids():
     """Initialise les unique_id pour tous les utilisateurs qui n'en ont pas"""
     try:

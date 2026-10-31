@@ -41,6 +41,7 @@ import java.util.concurrent.TimeUnit
 
 internal const val NOTIFICATION_PREFS = "oracxpred_notifications"
 internal const val EXTRA_NOTIFICATION_ROUTE = "com.oracxpred.android.NOTIFICATION_ROUTE"
+internal const val EXTRA_NOTIFICATION_ID = "com.oracxpred.android.NOTIFICATION_ID"
 internal const val LOW_CREDIT_THRESHOLD = 2
 
 internal const val ROUTE_TRACKING = "tracking"
@@ -568,7 +569,8 @@ internal object NotificationHelper {
         route: String,
         channel: String,
         messageId: String,
-        dedupeKey: String = ""
+        dedupeKey: String = "",
+        notificationId: String = ""
     ): Boolean {
         if (title.isBlank()) return false
         if (!alertsEnabled(context, preferenceForChannel(channel))) return false
@@ -597,7 +599,8 @@ internal object NotificationHelper {
             message = message.ifBlank { "Ouvrez ORACXPRED pour consulter le détail." },
             route = safeRoute,
             highPriority = channelId == CHANNEL_KICKOFF || channelId == CHANNEL_CREDITS ||
-                channelId == CHANNEL_MATCH
+                channelId == CHANNEL_MATCH,
+            messageNotificationId = notificationId
         )
         rememberHandled(context, key, shown)
         return shown
@@ -639,7 +642,8 @@ internal object NotificationHelper {
         title: String,
         message: String,
         route: String,
-        highPriority: Boolean
+        highPriority: Boolean,
+        messageNotificationId: String = ""
     ): Boolean {
         if (!notificationsEnabled(context)) return false
         ensureChannels(context)
@@ -647,6 +651,10 @@ internal object NotificationHelper {
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_NOTIFICATION_ROUTE, route)
+            if (messageNotificationId.isNotBlank()) {
+                // Le message stocké côté serveur s'ouvre directement, pas l'écran générique.
+                putExtra(EXTRA_NOTIFICATION_ID, messageNotificationId)
+            }
         }
         val pendingIntent = PendingIntent.getActivity(
             context,

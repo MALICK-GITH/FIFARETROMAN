@@ -21,6 +21,8 @@ import android.os.Looper
 import android.os.Build
 import android.provider.MediaStore
 import android.provider.Settings
+import android.text.Editable
+import android.text.TextWatcher
 import android.util.Base64
 import android.util.LruCache
 import android.view.Gravity
@@ -323,6 +325,8 @@ class MainActivity : Activity() {
     private var adminWebView: WebView? = null
     private var lastCouponSettings = JSONObject()
     private var currentRoute = "home"
+    private var messageDetailOpen = false
+    private var adminUsersSearch = ""
     private val navItems = LinkedHashMap<String, View>()
     private val preferenceSwitches = LinkedHashMap<String, CheckBox>()
     private var contentGeneration = 0
@@ -421,6 +425,7 @@ class MainActivity : Activity() {
         checkForAppUpdate()
         DeviceRegistrar.refresh(this)
         val launchRoute = intent?.getStringExtra(EXTRA_NOTIFICATION_ROUTE)
+        val launchMessageId = intent?.getStringExtra(EXTRA_NOTIFICATION_ID)
         // Après un changement d’apparence l’activité est recréée : on revient
         // sur l’écran quitté plutôt que de renvoyer l’utilisateur à l’accueil.
         val reopenScreen = intent?.getStringExtra(EXTRA_REOPEN_SCREEN)
@@ -431,7 +436,7 @@ class MainActivity : Activity() {
             NotificationScheduler.scheduleImmediate(this)
             NotificationScheduler.syncKickoffSchedules(this)
             val launchGeneration = contentGeneration
-            val homeLaunch = reopenScreen == null && launchRoute.isNullOrBlank()
+            val homeLaunch = reopenScreen == null && launchRoute.isNullOrBlank() && launchMessageId.isNullOrBlank()
             // Le flux part avant le rafraîchissement du compte : profil + résumé
             // sont deux appels réseau qui laissaient la page vide plusieurs
             // secondes. Le bouton Admin et le bandeau d'essai, eux, se posent
@@ -442,6 +447,11 @@ class MainActivity : Activity() {
             refreshAccountRole {
                 if (reopenScreen != null) {
                     if (reopenScreen == "profile") showMore() else showSettings()
+                } else if (!launchMessageId.isNullOrBlank()) {
+                    // Le push désigne un message précis : on ouvre sa fiche.
+                    intent?.removeExtra(EXTRA_NOTIFICATION_ID)
+                    intent?.removeExtra(EXTRA_NOTIFICATION_ROUTE)
+                    showMessageDetail(launchMessageId.toIntOrNull() ?: 0)
                 } else if (!launchRoute.isNullOrBlank()) {
                     intent?.removeExtra(EXTRA_NOTIFICATION_ROUTE)
                     navigateNative(launchRoute)
@@ -452,6 +462,7 @@ class MainActivity : Activity() {
         } else {
             when {
                 reopenScreen != null -> showMore()
+                !launchMessageId.isNullOrBlank() -> showNotifications()
                 launchRoute.isNullOrBlank() -> showMatches(load = true)
                 else -> {
                     intent?.removeExtra(EXTRA_NOTIFICATION_ROUTE)
@@ -3470,7 +3481,7 @@ class MainActivity : Activity() {
             val creditsRow = menuRow(R.drawable.ic_card, "Crédits et forfaits", "Choisir une offre et contacter l’administrateur") { showOffers(origin = "profile") }
             accountRows.add(creditsRow)
             tutorialAnchors["profile.credits"] = creditsRow
-            accountRows.add(menuRow(R.drawable.ic_bell, "Alertes et notifications", "Messages du compte et rappels de match") { showNotifications() })
+            accountRows.add(menuRow(R.drawable.ic_bell, "Messages", "Résultats, coupons, compte et annonces") { showNotifications() })
             accountRows.add(menuRow(R.drawable.ic_history, "Historique des prédictions", "Vos coupons et leurs résultats") { showHistory() })
             accountRows.add(menuRow(R.drawable.ic_settings, "Paramètres et sécurité", "Alertes, mot de passe et session") { showSettings() })
             if (isAdminAccount) accountRows.add(menuRow(R.drawable.ic_shield, "Espace administrateur", "Gestion complète de la plateforme") { showAdminMenu() })
@@ -4490,65 +4501,335 @@ class MainActivity : Activity() {
 
     private fun showNotifications() {
         updateNavActive("profile")
+        messageDetailOpen = false
         clearContent()
-        sectionTitle("Notifications", "Messages du compte et alertes de l’application")
+        sectionTitle("Messages", "Résultats, coupons, compte et annonces")
         if (!hasSession()) {
-            content.addView(messageCard("Connectez-vous pour consulter les notifications de votre compte et activer le suivi des matchs."), fullWidth().also { it.bottomMargin = dp(9) })
-            content.addView(actionButton("Se connecter") { showLogin("Connectez-vous pour consulter vos notifications.") }, fullWidth().also { it.bottomMargin = dp(8) })
+            content.addView(messageCard("Connectez-vous pour consulter vos messages et activer le suivi des matchs."), fullWidth().also { it.bottomMargin = dp(9) })
+            content.addView(actionButton("Se connecter") { showLogin("Connectez-vous pour consulter vos messages.") }, fullWidth().also { it.bottomMargin = dp(8) })
             content.addView(secondaryButton("Créer un compte") { showRegister() }, fullWidth())
             return
         }
-        content.addView(notificationSettingsCard(), fullWidth().also { it.bottomMargin = dp(12) })
-        content.addView(secondaryButton("Tout marquer comme lu") {
-            request("Mise à jour des notifications…", {
+
+        val allMessages = ArrayList<JSONObject>()
+        var activeFilter = "all"
+        val listHost = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val unreadView = label("—", 30f, LIME, bold = true).apply { gravity = Gravity.CENTER }
+        val unreadCaption = label("non lus", 11f, MUTED).apply { gravity = Gravity.CENTER }
+
+        fun renderList() {
+            listHost.removeAllViews()
+            val visible = allMessages.filter { row ->
+                when (activeFilter) {
+                    "unread" -> !row.optBoolean("is_read", true)
+                    "match", "coupon", "account", "update" -> messageCategory(row) == activeFilter
+                    else -> true
+                }
+            }
+            if (visible.isEmpty()) {
+                listHost.addView(messageCard("Aucun message pour ce filtre."), fullWidth())
+                return
+            }
+            visible.forEachIndexed { index, row ->
+                val item = messageRow(row) {
+                    val id = row.optInt("id", 0)
+                    if (id > 0) showMessageDetail(id, row) else showNotifications()
+                }
+                listHost.addView(item, fullWidth().also { it.bottomMargin = dp(8) })
+                item.riseIn(index)
+            }
+        }
+
+        val inboxCard = cardColumn()
+        val inboxRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val countBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(8), dp(18), dp(8))
+            background = GradientDrawable().apply {
+                setColor(SOFT_PURPLE)
+                cornerRadius = dp(14).toFloat()
+            }
+        }
+        countBox.addView(unreadView)
+        countBox.addView(unreadCaption)
+        inboxRow.addView(countBox, LinearLayout.LayoutParams(-2, -2))
+        val inboxTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), 0, 0, 0)
+        }
+        inboxTexts.addView(label("Boîte de réception", 17f, WHITE, bold = true))
+        inboxTexts.addView(label("Messages du compte et alertes de suivi", 12f, MUTED).withMargin(top = 3))
+        inboxRow.addView(inboxTexts, LinearLayout.LayoutParams(0, -2, 1f))
+        inboxCard.addView(inboxRow, fullWidth())
+        inboxCard.addView(secondaryButton("Tout marquer comme lu") {
+            request("Mise à jour des messages…", {
                 // Route JSON dédiée, avec repli sur l’ancienne route web.
                 val apiResult = api.post("/api/notifications/read-all", JSONObject())
                 if (apiResult.ok) apiResult else api.post("/notifications/read-all", JSONObject())
             }) { showNotifications() }
-        }, fullWidth())
-        request("Chargement des notifications…", {
+        }, fullWidth().also { it.topMargin = dp(12) })
+        content.addView(inboxCard, fullWidth().also { it.bottomMargin = dp(10) })
+
+        val filterHost = FlowRow(this)
+        fun rebuildFilters() {
+            filterHost.removeAllViews()
+            listOf(
+                "all" to "Tout",
+                "unread" to "Non lus",
+                "match" to "Matchs",
+                "coupon" to "Coupons",
+                "account" to "Compte",
+                "update" to "Mises à jour"
+            ).forEach { (key, text) ->
+                filterHost.addView(filterChip(text, activeFilter == key) {
+                    activeFilter = key
+                    rebuildFilters()
+                    renderList()
+                })
+            }
+        }
+        rebuildFilters()
+        content.addView(filterHost, fullWidth().also { it.bottomMargin = dp(6) })
+
+        listHost.addView(messageCard("Chargement des messages…"), fullWidth())
+        content.addView(listHost, fullWidth().also { it.bottomMargin = dp(6) })
+
+        var settingsShown = false
+        val settingsHost = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            addView(notificationSettingsCard(), fullWidth().also { it.topMargin = dp(10) })
+        }
+        content.addView(settingsHost, fullWidth())
+        content.addView(actionGroup(listOf(
+            menuRow(R.drawable.ic_settings, "Réglages des alertes", "Choisir les alertes reçues et les rappels") {
+                settingsShown = !settingsShown
+                settingsHost.visibility = if (settingsShown) View.VISIBLE else View.GONE
+                if (settingsShown) settingsHost.riseIn()
+            }
+        )), fullWidth().also { it.topMargin = dp(6) })
+
+        request("Chargement des messages…", {
             syncPushPreferences(NotificationStore(this))
-            // L’API mobile renvoie les événements du compte ; l’ancien flux
-            // reste disponible si le serveur n’est pas encore à jour.
-            val apiResult = api.get("/api/notifications/events?limit=50")
-            val apiJson = apiResult.jsonOrNull()
-            if (apiResult.ok && apiJson?.optBoolean("success") == true) {
-                ApiResult(true, apiResult.status, apiJson.toString())
-            } else api.get("/notifications/feed?page=1&per_page=50")
+            // Boîte de réception dédiée ; repli sur les anciennes routes.
+            val inbox = api.get("/api/notifications/inbox?limit=100")
+            val inboxJson = inbox.jsonOrNull()
+            if (inbox.ok && inboxJson?.optBoolean("success") == true) {
+                ApiResult(true, inbox.status, inboxJson.toString())
+            } else {
+                val events = api.get("/api/notifications/events?limit=100")
+                val eventsJson = events.jsonOrNull()
+                if (events.ok && eventsJson?.optBoolean("success") == true) {
+                    ApiResult(true, events.status, eventsJson.toString())
+                } else api.get("/notifications/feed?page=1&per_page=50")
+            }
         }) { result ->
             val json = result.jsonOrNull()
             if (!result.ok || json == null || !json.optBoolean("success")) {
-                content.addView(messageCard(result.errorMessage("Notifications indisponibles.")), fullWidth().also { it.topMargin = dp(10) })
+                listHost.removeAllViews()
+                listHost.addView(messageCard(result.errorMessage("Messages indisponibles.")), fullWidth())
                 return@request
             }
-            val list = json.optJSONArray("events") ?: json.optJSONArray("notifications") ?: JSONArray()
+            val rows = json.optJSONArray("notifications") ?: json.optJSONArray("events") ?: JSONArray()
+            allMessages.clear()
+            for (i in 0 until rows.length()) {
+                rows.optJSONObject(i)?.let { allMessages.add(it) }
+            }
+            // L'ancien flux d'événements est chronologique : la boîte affiche le récent en haut.
+            if (json.has("events")) allMessages.reverse()
             var unread = json.optInt("unread_count", -1)
-            if (unread < 0) {
-                unread = 0
-                for (i in 0 until list.length()) {
-                    if (!(list.optJSONObject(i)?.optBoolean("is_read", true) ?: true)) unread++
-                }
+            if (unread < 0) unread = allMessages.count { !it.optBoolean("is_read", true) }
+            unreadView.text = unread.toString()
+            unreadCaption.text = if (unread == 1) "non lu" else "non lus"
+            renderList()
+        }
+    }
+
+    /** Fiche complète d'un message : lecture nette, date et action utile. */
+    private fun showMessageDetail(notificationId: Int, preview: JSONObject? = null) {
+        updateNavActive("profile")
+        messageDetailOpen = true
+        clearContent()
+        sectionTitle("Message", "ORACXPRED · boîte de réception")
+        if (notificationId <= 0) {
+            content.addView(messageCard("Ce message n’est plus disponible."), fullWidth().also { it.topMargin = dp(4) })
+            content.addView(secondaryButton("Retour aux messages") { showNotifications() }, fullWidth().also { it.topMargin = dp(10) })
+            return
+        }
+        if (preview != null) {
+            markMessageRead(notificationId)
+            renderMessageDetail(preview)
+            return
+        }
+        request("Ouverture du message…", { api.get("/api/notifications/$notificationId") }) { result ->
+            val json = result.jsonOrNull()
+            val item = json?.optJSONObject("notification")
+            if (!result.ok || json?.optBoolean("success") != true || item == null) {
+                content.addView(messageCard(result.errorMessage("Ce message n’est plus disponible.")), fullWidth().also { it.topMargin = dp(4) })
+                content.addView(secondaryButton("Retour aux messages") { showNotifications() }, fullWidth().also { it.topMargin = dp(10) })
+                return@request
             }
-            content.addView(label("$unread non lue(s)", 12f, MUTED).withMargin(top = 10, bottom = 8))
-            if (list.length() == 0) content.addView(messageCard("Aucune notification."))
-            // L’API renvoie les événements du plus ancien au plus récent pour la
-            // synchronisation ; l’écran affiche les plus récents en premier.
-            for (i in list.length() - 1 downTo 0) {
-                val row = list.optJSONObject(i) ?: continue
-                val id = row.optInt("id")
-                val card = cardColumn()
-                card.addView(label(row.optString("title"), 15f, if (row.optBoolean("is_read")) MUTED else LIME, bold = true))
-                card.addView(label(row.optString("message"), 13f, WHITE).withMargin(top = 6))
-                card.addView(label(row.optString("created_at"), 10f, MUTED).withMargin(top = 6))
-                if (!row.optBoolean("is_read")) card.addView(secondaryButton("Marquer comme lu") {
-                    request("Mise à jour…", {
-                        // Route JSON dédiée, avec repli sur l’ancienne route web.
-                        val apiResult = api.post("/api/notifications/$id/read", JSONObject())
-                        if (apiResult.ok) apiResult else api.post("/notification/$id/read", JSONObject())
-                    }) { showNotifications() }
-                }, fullWidth().also { it.topMargin = dp(7) })
-                content.addView(card, fullWidth().also { it.bottomMargin = dp(8) })
+            markMessageRead(notificationId)
+            renderMessageDetail(item)
+        }
+    }
+
+    private fun renderMessageDetail(item: JSONObject) {
+        val category = messageCategory(item)
+        val card = cardColumn()
+        card.addView(label(messageFamily(category), 10f, LIME, bold = true))
+        card.addView(label(item.optString("title").ifBlank { "Message ORACXPRED" }, 21f, WHITE, bold = true).apply {
+            setLineSpacing(dp(2).toFloat(), 1.05f)
+        }.withMargin(top = 6))
+        card.addView(label(absoluteMessageTime(item.optString("created_at")), 12f, MUTED).withMargin(top = 6))
+        card.addView(View(this).apply { setBackgroundColor(LINE) },
+            LinearLayout.LayoutParams(-1, dp(1)).apply { topMargin = dp(14); bottomMargin = dp(12) })
+        card.addView(label(item.optString("message").ifBlank { "Ce message ne contient pas de texte." }, 15f, WHITE).apply {
+            setLineSpacing(dp(3).toFloat(), 1.12f)
+            setTextIsSelectable(true)
+        })
+        content.addView(card, fullWidth().also { it.topMargin = dp(2); it.bottomMargin = dp(12) })
+
+        messageAction(category)?.let { (labelText, route) ->
+            content.addView(actionButton(labelText) { navigateNative(route) }, fullWidth().also { it.bottomMargin = dp(8) })
+        }
+        content.addView(secondaryButton("Retour aux messages") { showNotifications() }, fullWidth())
+    }
+
+    private fun messageRow(item: JSONObject, onClick: () -> Unit): View {
+        val category = messageCategory(item)
+        val unread = !item.optBoolean("is_read", true)
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(14), dp(13), dp(14), dp(13))
+            background = GradientDrawable().apply {
+                setColor(PANEL)
+                cornerRadius = dp(16).toFloat()
+                setStroke(dp(1), if (unread) LIME else LINE)
             }
+            elevation = dp(1).toFloat()
+            isClickable = true
+            isFocusable = true
+            contentDescription = (if (unread) "Non lu. " else "") + item.optString("title")
+            setOnClickListener { onClick() }
+            tactile(0.98f)
+        }
+        val iconBadge = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                setColor(SOFT_PURPLE)
+                cornerRadius = dp(12).toFloat()
+            }
+        }
+        iconBadge.addView(ImageView(this).apply {
+            setImageResource(messageIcon(category))
+            setColorFilter(if (unread) ACCENT_DARK else MUTED)
+            contentDescription = null
+        }, FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
+        card.addView(iconBadge, LinearLayout.LayoutParams(dp(40), dp(40)).apply {
+            rightMargin = dp(12)
+            topMargin = dp(1)
+        })
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        head.addView(label(messageFamily(category), 10f, if (unread) LIME else MUTED, bold = true),
+            LinearLayout.LayoutParams(0, -2, 1f))
+        head.addView(label(relativeMessageTime(item.optString("created_at")), 10f, MUTED))
+        body.addView(head, fullWidth())
+        body.addView(label(item.optString("title").ifBlank { "Message ORACXPRED" },
+            if (unread) 15f else 14f, WHITE, bold = unread).apply {
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }.withMargin(top = 4))
+        body.addView(label(item.optString("message").replace("\n", " · "), 12f, MUTED).apply {
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setLineSpacing(dp(1).toFloat(), 1.08f)
+        }.withMargin(top = 3))
+        card.addView(body, LinearLayout.LayoutParams(0, -2, 1f))
+        val dot = View(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(LIME)
+            }
+            visibility = if (unread) View.VISIBLE else View.INVISIBLE
+        }
+        card.addView(dot, LinearLayout.LayoutParams(dp(8), dp(8)).apply {
+            leftMargin = dp(8)
+            topMargin = dp(7)
+        })
+        return card
+    }
+
+    private fun messageCategory(item: JSONObject): String {
+        val category = item.optString("category").trim().lowercase()
+        if (category.isNotBlank()) return category
+        val type = item.optString("type").trim().lowercase()
+        return when {
+            type.contains("coupon") -> "coupon"
+            type.contains("match") || type.contains("prediction") || type.contains("result") -> "match"
+            type.contains("credit") || type.contains("account") -> "account"
+            type.contains("update") || type.contains("version") -> "update"
+            item.optBoolean("is_global", false) -> "announcement"
+            else -> "info"
+        }
+    }
+
+    private fun messageFamily(category: String): String = when (category) {
+        "match" -> "MATCHS"
+        "coupon" -> "COUPONS"
+        "account" -> "COMPTE"
+        "update" -> "MISES À JOUR"
+        "announcement" -> "ANNONCES"
+        else -> "INFORMATION"
+    }
+
+    private fun messageIcon(category: String): Int = when (category) {
+        "match" -> R.drawable.ic_trophy
+        "coupon" -> R.drawable.ic_receipt
+        "account" -> R.drawable.ic_card
+        "update" -> R.drawable.ic_update
+        else -> R.drawable.ic_bell
+    }
+
+    private fun messageAction(category: String): Pair<String, String>? = when (category) {
+        "match" -> "Ouvrir le suivi" to "tracking"
+        "coupon" -> "Voir mes coupons" to "history"
+        "account" -> "Voir mes crédits" to "subscription"
+        "update" -> "Installer la mise à jour" to "update"
+        else -> null
+    }
+
+    private fun relativeMessageTime(value: String): String {
+        val epoch = parseKickoffEpoch(value)
+        if (epoch <= 0) return value.replace("T", " · ").take(16)
+        val seconds = System.currentTimeMillis() / 1000L - epoch
+        return when {
+            seconds < 60 -> "à l’instant"
+            seconds < 3600 -> "il y a ${seconds / 60} min"
+            seconds < 86400 -> "il y a ${seconds / 3600} h"
+            seconds < 172800 -> "hier"
+            seconds < 604800 -> "il y a ${seconds / 86400} j"
+            else -> java.text.SimpleDateFormat("dd/MM/yy", java.util.Locale.FRANCE)
+                .format(java.util.Date(epoch * 1000))
+        }
+    }
+
+    private fun absoluteMessageTime(value: String): String {
+        val epoch = parseKickoffEpoch(value)
+        if (epoch <= 0) return "Date indisponible"
+        return java.text.SimpleDateFormat("d MMMM yyyy · HH:mm", java.util.Locale.FRANCE)
+            .format(java.util.Date(epoch * 1000))
+    }
+
+    private fun markMessageRead(notificationId: Int) {
+        executor.execute {
+            runCatching { api.post("/api/notifications/$notificationId/read", JSONObject()) }
         }
     }
 
@@ -4949,8 +5230,10 @@ class MainActivity : Activity() {
             }.show()
     }
 
-    private fun showAdminUsersNative() {
+    private fun showAdminUsersNative(keepSearch: Boolean = false) {
         if (!hasSession()) { showLogin("Connectez-vous avec un compte administrateur."); return }
+        // Une action sur un compte recharge la liste sans perdre la recherche.
+        if (!keepSearch) adminUsersSearch = ""
         updateNavActive("profile")
         request("Chargement des comptes…", {
             // API JSON prioritaire : plus de lecture fragile du tableau HTML.
@@ -4977,13 +5260,65 @@ class MainActivity : Activity() {
             content.addView(messageCard("Aucun compte à afficher."))
             return
         }
-        for (index in 0 until users.length()) {
-            val user = users.optJSONObject(index) ?: continue
-            addAdminUserCard(user)
+
+        // La liste complète reste en mémoire : le filtre ne relance aucune requête.
+        val search = inputField().apply {
+            hint = "Rechercher un pseudo, un e-mail ou un n° de compte"
+            setSingleLine(true)
+            setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_search, 0, 0, 0)
+            compoundDrawablePadding = dp(10)
+            setText(adminUsersSearch)
+            setSelection(text.length)
         }
+        content.addView(search, fullWidth().also { it.bottomMargin = dp(6) })
+
+        val counter = label("", 12f, MUTED)
+        content.addView(counter, fullWidth().also { it.bottomMargin = dp(6) })
+
+        val listHost = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(listHost, fullWidth())
+
+        fun render() {
+            val query = search.text.toString().trim().lowercase()
+            adminUsersSearch = query
+            listHost.removeAllViews()
+            var shown = 0
+            for (index in 0 until users.length()) {
+                val user = users.optJSONObject(index) ?: continue
+                if (query.isNotEmpty() && !adminUserMatches(user, query)) continue
+                shown++
+                addAdminUserCard(user, listHost)
+            }
+            val total = users.length()
+            counter.text = when {
+                query.isEmpty() -> if (total == 1) "1 compte" else "$total comptes"
+                shown == 0 -> "Aucun compte pour « $query »"
+                shown == 1 -> "1 compte sur $total"
+                else -> "$shown comptes sur $total"
+            }
+            if (shown == 0 && query.isNotEmpty()) {
+                listHost.addView(messageCard("Aucun pseudo, e-mail ou numéro ne correspond à « $query »."))
+            }
+        }
+
+        search.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = render()
+            override fun afterTextChanged(s: Editable?) {}
+        })
+        render()
     }
 
-    private fun addAdminUserCard(user: JSONObject) {
+    /** Un pseudo ou un e-mail contient la recherche ; un n° (#12 ou 12) doit correspondre. */
+    private fun adminUserMatches(user: JSONObject, query: String): Boolean {
+        if (user.optString("username").lowercase().contains(query)) return true
+        if (user.optString("email").lowercase().contains(query)) return true
+        val numeric = query.removePrefix("#")
+        return numeric.isNotEmpty() && numeric.all { it.isDigit() } &&
+            user.optInt("id", 0).toString() == numeric
+    }
+
+    private fun addAdminUserCard(user: JSONObject, host: LinearLayout) {
         val userId = user.optInt("id", 0)
         if (userId <= 0) return
         val username = user.optString("username").takeIf { it.isNotBlank() } ?: "Compte #$userId"
@@ -4991,6 +5326,10 @@ class MainActivity : Activity() {
         val isAdmin = user.optBoolean("is_admin")
         val isActive = user.optBoolean("is_active", true)
         val isSelf = currentUserId == userId
+        val lastSeenEpoch = parseKickoffEpoch(user.optString("last_seen_at"))
+        // L'activité est enregistrée au plus toutes les 2 minutes côté serveur.
+        val online = lastSeenEpoch > 0 &&
+            System.currentTimeMillis() / 1000L - lastSeenEpoch < 5 * 60L
         val card = cardColumn()
         card.addView(label("$username · #$userId", 16f, WHITE, bold = true))
         fun detail(labelText: String, value: String) {
@@ -4998,10 +5337,15 @@ class MainActivity : Activity() {
         }
         detail("E-mail", email.orEmpty())
         detail("Rôle", if (isAdmin) "Administrateur" else "Utilisateur")
-        detail("Statut", if (isActive) "Actif" else "Désactivé")
+        detail("Statut", when {
+            !isActive -> "Désactivé"
+            online -> "Actif · en ligne"
+            else -> "Actif"
+        })
         detail("Crédits disponibles", user.optInt("credits", 0).toString())
-        detail("Créé le", shortAdminDate(user.optString("created_at")))
-        detail("Dernière connexion", shortAdminDate(user.optString("last_login_at")))
+        detail("Créé le", adminDate(user.optString("created_at")))
+        detail("Dernière connexion", adminMoment(user.optString("last_login_at")))
+        detail("Dernière activité", adminMoment(user.optString("last_seen_at")))
         val actions = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         if (!isAdmin) {
             actions.addView(secondaryButton("+10 crédits") { updateAdminCredits(userId, 10) }, fullWidth().also { it.topMargin = dp(4) })
@@ -5020,7 +5364,7 @@ class MainActivity : Activity() {
             if (!isAdmin) actions.addView(dangerButton("Supprimer le compte") { confirmDeleteAdminUser(userId, username) }, fullWidth().also { it.topMargin = dp(4) })
         }
         card.addView(actions, fullWidth().also { it.topMargin = dp(7) })
-        content.addView(card, fullWidth().also { it.bottomMargin = dp(8) })
+        host.addView(card, fullWidth().also { it.bottomMargin = dp(8) })
     }
 
     private fun adminToast(answer: ApiResult, success: String) {
@@ -5031,7 +5375,7 @@ class MainActivity : Activity() {
     private fun updateAdminCredits(userId: Int, delta: Int) {
         request("Mise à jour des crédits…", { api.post("/api/admin/users/$userId/credits", JSONObject().put("delta", delta)) }) { answer ->
             adminToast(answer, "Crédits mis à jour.")
-            if (answer.ok) showAdminUsersNative()
+            if (answer.ok) showAdminUsersNative(keepSearch = true)
         }
     }
 
@@ -5058,21 +5402,21 @@ class MainActivity : Activity() {
     private fun toggleAdminActive(userId: Int) {
         request("Mise à jour du compte…", { api.post("/api/admin/users/$userId/toggle-active", JSONObject()) }) { answer ->
             adminToast(answer, "Statut du compte mis à jour.")
-            if (answer.ok) showAdminUsersNative()
+            if (answer.ok) showAdminUsersNative(keepSearch = true)
         }
     }
 
     private fun toggleAdminRole(userId: Int) {
         request("Mise à jour du rôle…", { api.post("/api/admin/users/$userId/toggle-admin", JSONObject()) }) { answer ->
             adminToast(answer, "Rôle du compte mis à jour.")
-            if (answer.ok) showAdminUsersNative()
+            if (answer.ok) showAdminUsersNative(keepSearch = true)
         }
     }
 
     private fun resetAdminTrial(userId: Int) {
         request("Réinitialisation de l’essai…", { api.post("/api/admin/users/$userId/reset-trial", JSONObject()) }) { answer ->
             adminToast(answer, "Essai réinitialisé.")
-            if (answer.ok) showAdminUsersNative()
+            if (answer.ok) showAdminUsersNative(keepSearch = true)
         }
     }
 
@@ -5084,14 +5428,35 @@ class MainActivity : Activity() {
             .setPositiveButton("Supprimer") { _, _ ->
                 request("Suppression du compte…", { api.delete("/api/admin/users/$userId") }) { answer ->
                     adminToast(answer, "Compte supprimé définitivement.")
-                    if (answer.ok) showAdminUsersNative()
+                    if (answer.ok) showAdminUsersNative(keepSearch = true)
                 }
             }.show()
     }
 
-    private fun shortAdminDate(value: String): String {
-        if (value.isBlank() || value == "null") return "—"
-        return value.replace("T", " ").removeSuffix("Z").take(16)
+    /** Date locale de l'appareil : le serveur stocke en UTC. */
+    private fun adminDate(value: String): String {
+        val epoch = parseKickoffEpoch(value)
+        if (epoch <= 0) return "—"
+        return java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale.FRANCE)
+            .format(java.util.Date(epoch * 1000))
+    }
+
+    /** « aujourd’hui à 21:12 », « hier à 08:40 »… dans l'heure de l'appareil. */
+    private fun adminMoment(value: String): String {
+        val epoch = parseKickoffEpoch(value)
+        if (epoch <= 0) return "—"
+        val date = java.util.Date(epoch * 1000)
+        val day = java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale.FRANCE)
+        val hour = java.text.SimpleDateFormat("HH:mm", java.util.Locale.FRANCE)
+        val today = java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale.FRANCE)
+            .format(java.util.Date())
+        val yesterday = java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale.FRANCE)
+            .format(java.util.Date(System.currentTimeMillis() - 24 * 60 * 60 * 1000L))
+        return when (val dayText = day.format(date)) {
+            today -> "aujourd’hui à ${hour.format(date)}"
+            yesterday -> "hier à ${hour.format(date)}"
+            else -> "$dayText à ${hour.format(date)}"
+        }
     }
 
     private fun showAdminUsersHtml(result: ApiResult) {
@@ -5126,6 +5491,12 @@ class MainActivity : Activity() {
                 detail("Crédits disponibles", texts.getOrNull(5).orEmpty())
                 detail("Créé le", texts.getOrNull(6).orEmpty())
                 detail("Dernière connexion", texts.getOrNull(7).orEmpty())
+                // Le serveur récent ajoute l'activité et le statut ; l'ancien
+                // tableau s'arrête aux actions, on n'invente donc rien.
+                if (texts.size >= 11) {
+                    detail("Dernière activité", texts.getOrNull(8).orEmpty())
+                    detail("Statut", texts.getOrNull(9).orEmpty())
+                }
             } else {
                 card.addView(label(texts.firstOrNull().orEmpty(), 16f, WHITE, bold = true))
                 texts.drop(1).forEach { value ->
@@ -5540,6 +5911,7 @@ class MainActivity : Activity() {
             return
         }
         if (path in animatedNativePaths) beginScreenTransition()
+        messageDetailOpen = false
         when {
             path == "/" || path == "home" -> showMatches(true)
             path == "/coupon" || path == "coupon" -> showCouponForm()
@@ -6477,9 +6849,17 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        val route = intent.getStringExtra(EXTRA_NOTIFICATION_ROUTE) ?: return
+        val messageId = intent.getStringExtra(EXTRA_NOTIFICATION_ID)
+        val route = intent.getStringExtra(EXTRA_NOTIFICATION_ROUTE)
+        intent.removeExtra(EXTRA_NOTIFICATION_ID)
         intent.removeExtra(EXTRA_NOTIFICATION_ROUTE)
-        navigateNative(route)
+        if (!messageId.isNullOrBlank()) {
+            // Une alerte liée à un message stocké ouvre sa fiche, pas un écran générique.
+            if (hasSession()) showMessageDetail(messageId.toIntOrNull() ?: 0)
+            else showNotifications()
+            return
+        }
+        if (!route.isNullOrBlank()) navigateNative(route)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -6560,6 +6940,8 @@ class MainActivity : Activity() {
         }
         // Pendant un chargement, Retour annule l'attente au lieu de quitter l'écran.
         if (busyOwner != 0) { cancelVisibleRequest(); return }
+        // Depuis un message, Retour ramène à la boîte au lieu de l'accueil.
+        if (messageDetailOpen) { showNotifications(); return }
         val web = adminWebView
         if (web != null && web.parent === content && web.canGoBack()) web.goBack()
         else showMatches(load = true)
@@ -6726,13 +7108,13 @@ class MainActivity : Activity() {
         ),
         TutorialStep(
             "Profil, crédits et alertes",
-            "Votre Profil réunit les statistiques du compte, « Crédits et forfaits » pour recharger des prédictions, « Alertes et notifications » pour les rappels de match et « Paramètres et sécurité ». La rubrique Services contient l’apparence (clair ou sombre) et ce tutoriel.",
+            "Votre Profil réunit les statistiques du compte, « Crédits et forfaits » pour recharger des prédictions, « Messages » pour les résultats et informations du compte, et « Paramètres et sécurité ». La rubrique Services contient l’apparence (clair ou sombre) et ce tutoriel.",
             { tutorialAnchors["profile.account"] ?: tutorialAnchors["profile.services"] },
             { if (tutorialAnchors["profile.account"] == null) showMore() }
         ),
         TutorialStep(
             "Crédits et alertes",
-            "« Crédits et forfaits » affiche votre solde et permet de recharger des prédictions. Juste en dessous, « Alertes et notifications » règle les messages du compte et les rappels de match. Les alertes système se choisissent aussi dans les paramètres Android de l’application.",
+            "« Crédits et forfaits » affiche votre solde et permet de recharger des prédictions. Juste en dessous, « Messages » réunit les résultats de coupons, les scores des matchs suivis et les informations du compte ; « Réglages des alertes » choisit les alertes reçues. Les alertes système se choisissent aussi dans les paramètres Android de l’application.",
             { tutorialAnchors["profile.credits"] ?: tutorialAnchors["profile.account"] },
             { if (tutorialAnchors["profile.credits"] == null) showMore() }
         ),

@@ -39,6 +39,7 @@ def init_database():
                 subscription_expires_at DATETIME,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                 last_login_at DATETIME,
+                last_seen_at DATETIME,
                 ip_address VARCHAR(45),
                 unique_id VARCHAR(36) UNIQUE
             )

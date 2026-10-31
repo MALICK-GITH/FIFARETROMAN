@@ -25,6 +25,9 @@ class User(db.Model):
     subscription_expires_at = db.Column(db.DateTime, nullable=True)  # Legacy
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     last_login_at = db.Column(db.DateTime, nullable=True)
+    # Dernière requête authentifiée : l'app garde sa session 30 jours, donc
+    # last_login_at seul ne dit pas si quelqu'un utilise encore son compte.
+    last_seen_at = db.Column(db.DateTime, nullable=True)
     ip_address = db.Column(db.String(45), nullable=True)  # Pour traçabilité
     
     # ID unique immuable pour protection des données

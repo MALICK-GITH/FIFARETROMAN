@@ -15,7 +15,8 @@ from models import (
 )
 from veritas import stats as veritas_stats
 from veritas import store as veritas_store
-from oracxpred_utils import read_profile_photo, delete_profile_photo, prediction_contact_details
+from oracxpred_utils import (read_profile_photo, delete_profile_photo,
+                             prediction_contact_details, touch_user_activity)
 from prediction_manager import log_action
 from user_purge import UserPurgeError, purge_user
 from app_version import (
@@ -37,6 +38,9 @@ def _api_login_required(view):
         user = _current_user()
         if not user or not user.is_active:
             return jsonify(success=False, error='Authentification requise.'), 401
+        # L'appareil garde sa session 30 jours : chaque appel authentifié est
+        # la meilleure preuve d'activité pour l'administrateur.
+        touch_user_activity(user)
         return view(*args, **kwargs)
     return wrapped
 
@@ -49,6 +53,7 @@ def _api_admin_required(view):
             return jsonify(success=False, error='Authentification requise.'), 401
         if not user.is_admin:
             return jsonify(success=False, error='Accès administrateur requis.'), 403
+        touch_user_activity(user)
         return view(*args, **kwargs)
     return wrapped
 
@@ -66,7 +71,8 @@ def _user_payload(user, include_email=True):
     data = {
         'id': user.id, 'username': user.username, 'is_admin': bool(user.is_admin),
         'is_active': bool(user.is_active), 'created_at': _iso(user.created_at),
-        'last_login_at': _iso(user.last_login_at), 'credits': _balance(user.id),
+        'last_login_at': _iso(user.last_login_at), 'last_seen_at': _iso(user.last_seen_at),
+        'credits': _balance(user.id),
         'has_profile_photo': bool(user.profile_photo_data or user.profile_photo),
         'avatar_url': url_for('user.profile_avatar', user_id=user.id, _external=False)
                       if user.profile_photo_data or user.profile_photo else None,
@@ -76,6 +82,20 @@ def _user_payload(user, include_email=True):
     return data
 
 
+def _notification_category(notification):
+    """Famille stable pour la boîte de réception de l'application."""
+    kind = (notification.notification_type or '').lower()
+    if 'coupon' in kind:
+        return 'coupon'
+    if 'match' in kind or 'prediction' in kind or 'result' in kind:
+        return 'match'
+    if 'credit' in kind or 'account' in kind:
+        return 'account'
+    if 'update' in kind or 'version' in kind:
+        return 'update'
+    return 'announcement' if notification.is_global else 'info'
+
+
 def _notification_payload(notification, user, read_global_ids=None):
     is_read = notification.is_read
     if notification.is_global:
@@ -83,6 +103,7 @@ def _notification_payload(notification, user, read_global_ids=None):
     return {
         'id': notification.id, 'title': notification.title, 'message': notification.message,
         'type': notification.notification_type, 'priority': notification.priority,
+        'category': _notification_category(notification),
         'is_global': bool(notification.is_global), 'is_read': bool(is_read),
         'created_at': _iso(notification.created_at), 'expires_at': _iso(notification.expires_at),
         'display_duration': notification.display_duration,
@@ -364,14 +385,16 @@ def admin_user_credits_api(user_id):
     db.session.add(PredictionCreditTransaction(user_id=user.id, amount=delta, reason=reason, admin_id=admin.id))
     credit_title = 'Crédits mis à jour'
     credit_message = f'Votre solde a été modifié de {delta:+d} crédit(s).'
-    db.session.add(Notification(user_id=user.id, is_global=False,
+    notification = Notification(user_id=user.id, is_global=False,
         title=credit_title, message=credit_message,
-        notification_type='credits', priority='normal', created_by=admin.id))
+        notification_type='credits', priority='normal', created_by=admin.id)
+    db.session.add(notification)
     db.session.commit()
     from push_notifications import send_push_to_user
     send_push_to_user(user.id, credit_title, credit_message,
                       route='subscription', channel='credits',
-                      dedupe_key=f'credits-{int(datetime.utcnow().timestamp() * 1000)}')
+                      dedupe_key=f'credits-{int(datetime.utcnow().timestamp() * 1000)}',
+                      notification_id=notification.id)
     log_action('admin_action', f'Crédits modifiés pour {user.username}: {delta:+d}',
                user_id=user.id, admin_id=admin.id, severity='warning' if delta < 0 else 'info')
     return jsonify(success=True, user_id=user.id, credits=_balance(user.id), delta=delta)
@@ -612,6 +635,44 @@ def api_notification_events():
         NotificationRead.user_id == user.id, NotificationRead.notification_id.in_(global_ids or [-1])).all()}
     return jsonify(success=True, events=[_notification_payload(row, user, read_global_ids) for row in rows],
                    server_time=datetime.utcnow().isoformat() + 'Z')
+
+
+@api_bp.route('/api/notifications/inbox')
+@_api_login_required
+def api_notifications_inbox():
+    """Boîte de réception : messages les plus récents d'abord."""
+    user = _current_user()
+    try:
+        limit = max(1, min(200, int(request.args.get('limit', 100))))
+    except (TypeError, ValueError):
+        return jsonify(success=False, error='Limite invalide.'), 400
+    visible = Notification.query.filter(
+        or_(Notification.user_id == user.id, Notification.is_global == True)).filter(
+        or_(Notification.expires_at.is_(None), Notification.expires_at > datetime.utcnow()))
+    rows = visible.order_by(Notification.created_at.desc(), Notification.id.desc()).limit(limit).all()
+    global_ids = [row.id for row in rows if row.is_global]
+    read_global_ids = {row[0] for row in db.session.query(NotificationRead.notification_id).filter(
+        NotificationRead.user_id == user.id, NotificationRead.notification_id.in_(global_ids or [-1])).all()}
+    payload = [_notification_payload(row, user, read_global_ids) for row in rows]
+    return jsonify(success=True, notifications=payload,
+                   unread_count=sum(1 for item in payload if not item['is_read']))
+
+
+@api_bp.route('/api/notifications/<int:notification_id>')
+@_api_login_required
+def api_notification_detail(notification_id):
+    """Message complet ouvert depuis la boîte de réception ou un push."""
+    user = _current_user()
+    notification = db.session.get(Notification, notification_id)
+    if notification is None or (notification.expires_at and notification.expires_at <= datetime.utcnow()):
+        return jsonify(success=False, error='Message introuvable.'), 404
+    if notification.user_id != user.id and not notification.is_global:
+        return jsonify(success=False, error='Accès refusé.'), 403
+    read_global_ids = set()
+    if notification.is_global:
+        read_global_ids = {row[0] for row in db.session.query(NotificationRead.notification_id).filter_by(
+            user_id=user.id, notification_id=notification.id).all()}
+    return jsonify(success=True, notification=_notification_payload(notification, user, read_global_ids))
 
 
 @api_bp.route('/api/notifications/<int:notification_id>/read', methods=['POST'])

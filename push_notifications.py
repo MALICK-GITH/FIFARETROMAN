@@ -291,7 +291,8 @@ def _record_delivery(kind, user_id, title, route, channel, dedupe_key, result, r
 
 
 def send_push(tokens, title, body, route="notifications", channel="general",
-              message_id="", dedupe_key="", data=None, kind="push", user_id=None):
+              message_id="", dedupe_key="", data=None, kind="push", user_id=None,
+              notification_id=None):
     """Envoie un message data-only afin que l'app contrôle l'affichage et le clic."""
     account, key = _account()
     unique_tokens = []
@@ -325,6 +326,9 @@ def send_push(tokens, title, body, route="notifications", channel="general",
         payload["id"] = str(message_id)[:120]
     if dedupe_key:
         payload["dedupe_key"] = str(dedupe_key)[:160]
+    if notification_id:
+        # Identifiant du message stocké : le tap ouvre la fiche exacte.
+        payload["notification_id"] = str(notification_id)[:32]
     for key_name, value in (data or {}).items():
         payload[str(key_name)[:80]] = str(value)[:1000]
 
@@ -428,7 +432,7 @@ def announce_app_update(version=None, version_code=None):
     from sqlalchemy import func
 
     from app_version import ANDROID_APP_VERSION, ANDROID_APP_VERSION_CODE
-    from models import PushEvent, db
+    from models import Notification, PushEvent, db
 
     version = str(version or ANDROID_APP_VERSION)
     try:
@@ -464,13 +468,23 @@ def announce_app_update(version=None, version_code=None):
             tokens = [device.token for device in outdated if device.user_id == user_id]
             if not tokens:
                 continue
+            title = f"Mise à jour ORACXPRED {version}"
+            message = "Une nouvelle version est prête. Touchez pour l'installer."
+            notification = Notification(
+                user_id=user_id, is_global=False, title=title, message=message,
+                notification_type='update', priority='normal', display_duration=8000,
+                is_read=False, created_by=user_id)
+            db.session.add(notification)
+            db.session.flush()
             result = send_push(
                 tokens,
-                f"Mise à jour ORACXPRED {version}",
-                "Une nouvelle version est prête. Touchez pour l'installer.",
+                title,
+                message,
                 route="update", channel="update", message_id=event_key,
-                dedupe_key=event_key, kind="user", user_id=user_id)
+                dedupe_key=event_key, kind="user", user_id=user_id,
+                notification_id=notification.id)
             sent += int(result.get("sent") or 0)
+        db.session.commit()
         return {"sent": sent, "version": version, "users": len(pending)}
     except Exception:
         db.session.rollback()

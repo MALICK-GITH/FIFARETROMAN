@@ -33,7 +33,8 @@ class PushService : FirebaseMessagingService() {
             route = data["route"].orEmpty(),
             channel = data["channel"].orEmpty(),
             messageId = data["id"].orEmpty(),
-            dedupeKey = data["dedupe_key"].orEmpty()
+            dedupeKey = data["dedupe_key"].orEmpty(),
+            notificationId = data["notification_id"].orEmpty()
         )
     }
 }
