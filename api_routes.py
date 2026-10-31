@@ -675,6 +675,17 @@ def api_register_device():
         device.user_id = user.id
     device.platform = str(payload.get('platform') or 'android')[:20]
     device.device_name = str(payload.get('device_name') or '')[:120] or None
+    # Version installée : elle évite d'annoncer une mise à jour à un appareil
+    # qui l'a déjà. Une app ancienne n'envoie rien, on garde la dernière connue.
+    version = str(payload.get('app_version') or '').strip()[:40]
+    if version:
+        device.app_version = version
+    try:
+        version_code = int(payload.get('app_version_code') or 0)
+    except (TypeError, ValueError):
+        version_code = 0
+    if version_code > 0:
+        device.app_version_code = version_code
     # Trace la dernière activité même si aucun autre champ n'a changé
     # (l'observabilité admin distingue ainsi les appareils actifs).
     device.updated_at = datetime.utcnow()

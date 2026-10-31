@@ -1273,6 +1273,14 @@ with app.app_context():
                 if 'match_results' not in existing_columns:
                     connection.exec_driver_sql(
                         'ALTER TABLE push_preferences ADD COLUMN match_results BOOLEAN NOT NULL DEFAULT TRUE')
+        inspector = inspect(db.engine)
+        if 'push_devices' in inspector.get_table_names():
+            existing_columns = {column['name'] for column in inspector.get_columns('push_devices')}
+            with db.engine.begin() as connection:
+                if 'app_version' not in existing_columns:
+                    connection.exec_driver_sql('ALTER TABLE push_devices ADD COLUMN app_version VARCHAR(40)')
+                if 'app_version_code' not in existing_columns:
+                    connection.exec_driver_sql('ALTER TABLE push_devices ADD COLUMN app_version_code INTEGER')
         from oracxpred_utils import migrate_profile_photos_to_database
         migrated_photos = migrate_profile_photos_to_database()
         if migrated_photos:

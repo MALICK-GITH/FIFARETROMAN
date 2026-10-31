@@ -418,9 +418,10 @@ def announce_app_update(version=None, version_code=None):
     """Annonce par push la version Android publiée aux appareils enregistrés.
 
     Une seule alerte par utilisateur et par version (ligne ``PushEvent``), pour
-    qu'un redémarrage du serveur ne rejoue jamais l'annonce. Le tout premier
-    passage se contente de mémoriser la version en cours : elle est déjà
-    installée et l'annoncer serait du bruit.
+    qu'un redémarrage du serveur ne rejoue jamais l'annonce. Les appareils qui
+    annoncent déjà une version au moins aussi récente sont ignorés. Le tout
+    premier passage se contente de mémoriser la version en cours : elle est
+    déjà installée et l'annoncer serait du bruit.
     """
     if not _has_app_context():
         return {"sent": 0, "reason": "Contexte d'application requis."}
@@ -436,10 +437,13 @@ def announce_app_update(version=None, version_code=None):
         code = ANDROID_APP_VERSION_CODE
     event_key = f"{_UPDATE_EVENT_PREFIX}{code}"
     try:
-        devices = _active_devices()
-        user_ids = {device.user_id for device in devices}
+        # Une app antérieure à ce champ n'envoie pas sa version : code nul,
+        # elle est donc bien à mettre à jour.
+        outdated = [device for device in _active_devices()
+                    if (device.app_version_code or 0) < code]
+        user_ids = {device.user_id for device in outdated}
         if not user_ids:
-            return {"sent": 0, "version": version, "reason": "Aucun appareil enregistré."}
+            return {"sent": 0, "version": version, "reason": "Tous les appareils sont à jour."}
         known = {row[0] for row in
                  db.session.query(PushEvent.user_id).filter(PushEvent.event_key == event_key).all()}
         earlier_release_announced = db.session.query(func.count(PushEvent.id)).filter(
@@ -452,13 +456,20 @@ def announce_app_update(version=None, version_code=None):
         db.session.commit()
         if not earlier_release_announced:
             return {"sent": 0, "version": version, "seeded": len(pending)}
+        disabled = _disabled_user_ids(user_ids, "update")
         sent = 0
         for user_id in pending:
-            result = send_push_to_user(
-                user_id,
+            if user_id in disabled:
+                continue
+            tokens = [device.token for device in outdated if device.user_id == user_id]
+            if not tokens:
+                continue
+            result = send_push(
+                tokens,
                 f"Mise à jour ORACXPRED {version}",
                 "Une nouvelle version est prête. Touchez pour l'installer.",
-                route="update", channel="update", message_id=event_key, dedupe_key=event_key)
+                route="update", channel="update", message_id=event_key,
+                dedupe_key=event_key, kind="user", user_id=user_id)
             sent += int(result.get("sent") or 0)
         return {"sent": sent, "version": version, "users": len(pending)}
     except Exception:

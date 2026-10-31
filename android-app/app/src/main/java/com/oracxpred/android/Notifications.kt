@@ -298,11 +298,33 @@ internal object DeviceRegistrar {
         postDevice(context, api, token)
     }.getOrNull()
 
-    private fun postDevice(context: Context, api: ApiClient, token: String): ApiResult =
-        api.post("/api/devices/register", JSONObject()
+    private fun postDevice(context: Context, api: ApiClient, token: String): ApiResult {
+        val (versionName, versionCode) = installedVersion(context)
+        return api.post("/api/devices/register", JSONObject()
             .put("token", token)
             .put("platform", "android")
-            .put("device_name", "${Build.MANUFACTURER} ${Build.MODEL}".trim()))
+            .put("device_name", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
+            .put("app_version", versionName)
+            .put("app_version_code", versionCode))
+    }
+
+    /** Version installée : le serveur n'annonce pas une mise à jour déjà faite. */
+    private fun installedVersion(context: Context): Pair<String, Long> = runCatching {
+        val manager = context.packageManager
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            manager.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            manager.getPackageInfo(context.packageName, 0)
+        }
+        val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            info.versionCode.toLong()
+        }
+        info.versionName.orEmpty() to code
+    }.getOrDefault("" to 0L)
 
     /**
      * Récupère le jeton FCM sans bloquer l’appelant. Dès qu’il est disponible,

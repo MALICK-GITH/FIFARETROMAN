@@ -687,6 +687,8 @@ class PushDevice(db.Model):
     token = db.Column(db.String(512), nullable=False)
     platform = db.Column(db.String(20), nullable=False, default='android')
     device_name = db.Column(db.String(120), nullable=True)
+    app_version = db.Column(db.String(40), nullable=True)
+    app_version_code = db.Column(db.Integer, nullable=True)
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
     updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
 
