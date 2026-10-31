@@ -2574,7 +2574,7 @@ class MainActivity : Activity() {
             card.addView(teams)
             card.addView(label(pick.optString("market", "Marché") + " — " + pick.optString("selection", "Sélection"), 14f, WHITE).withMargin(top = 7))
             card.addView(label("Probabilité ${pick.optString("probability", "—")}% · accord ${pick.optString("agreement", "—")}", 12f, MUTED).withMargin(top = 7))
-            card.addView(label("Cote réelle ${pick.optString("book_odds", "—")} · cote juste ${pick.optString("fair_odds", "—")}", 12f, MUTED).withMargin(top = 5))
+            card.addView(label("Cote réelle ${jsonText(pick, "book_odds")} · cote juste ${jsonText(pick, "fair_odds")}", 12f, MUTED).withMargin(top = 5))
             val odds = pick.optJSONArray("odds_1x2") ?: JSONArray()
             if (odds.length() > 0) card.addView(label("Cotes 1X2 · " + (0 until odds.length()).mapNotNull { odds.optJSONObject(it)?.let { odd -> "${odd.optString("label")} ${odd.optString("cote")}" } }.joinToString(" · "), 11f, MUTED).withMargin(top = 4))
             val providers = pick.optJSONArray("providers") ?: JSONArray()
@@ -2904,7 +2904,7 @@ class MainActivity : Activity() {
                 val coupon = coupons.optJSONObject(i) ?: continue
                 val card = cardColumn()
                 card.addView(label(coupon.optString("code", "Coupon") + " · " + trackingStatusLabel(coupon.optString("status", "pending")), 14f, LIME, bold = true))
-                card.addView(label("${coupon.optInt("match_count", 0)} match(s) · ${coupon.optString("market", "")} · ${coupon.optString("created_at", "")}", 13f, WHITE).withMargin(top = 7))
+                card.addView(label("${coupon.optInt("match_count", 0)} match(s) · ${coupon.optString("market", "")} · créé le ${isoUtcDate(coupon.optString("created_at"))}", 13f, WHITE).withMargin(top = 7))
                 val picks = coupon.optJSONArray("picks") ?: JSONArray()
                 for (j in 0 until picks.length()) {
                     val pick = picks.optJSONObject(j) ?: continue
@@ -2919,7 +2919,7 @@ class MainActivity : Activity() {
                     teams.addView(logoView(logos.optString("away_logo"), pick.optString("away"), 32), LinearLayout.LayoutParams(dp(32), dp(32)))
                     card.addView(teams)
                     card.addView(label("${pick.optString("home")} vs ${pick.optString("away")} · ${pick.optString("market")} — ${pick.optString("selection")}", 12f, WHITE).withMargin(top = 8))
-                    card.addView(label("${trackingStatusLabel(pick.optString("status"))} · score ${pick.optString("home_score", "—")} : ${pick.optString("away_score", "—")} · probabilité initiale $probabilityLabel% · juste ${pick.optString("fair_odds", "—")}", 11f, MUTED).withMargin(top = 4))
+                    card.addView(label("${trackingStatusLabel(pick.optString("status"))} · ${formatScore(pick)} · probabilité initiale $probabilityLabel% · juste ${jsonText(pick, "fair_odds")}", 11f, MUTED).withMargin(top = 4))
                     val timeline = pick.optJSONArray("timeline") ?: JSONArray()
                     if (timeline.length() > 0) card.addView(label("Chronologie · ${timeline.length()} relevé(s)", 10f, MUTED).withMargin(top = 3))
                 }
@@ -2955,7 +2955,7 @@ class MainActivity : Activity() {
             if (!copy.has("league_logo")) copy.put("league_logo", logos.optString("league_logo"))
             picks.put(copy)
         }
-        return JSONObject().put("coupon_code", coupon.optString("code")).put("total_odds", coupon.optString("total_odds")).put("picks", picks)
+        return JSONObject().put("coupon_code", coupon.optString("code")).put("total_odds", jsonText(coupon, "total_odds", "")).put("picks", picks)
     }
 
     private fun exportCouponPdf(coupon: JSONObject) {
@@ -2988,7 +2988,7 @@ class MainActivity : Activity() {
                 canvas!!.drawText("${pick.optString("league")} · ${pick.optString("kickoff", "")}", 40f, y, paint)
                 canvas!!.drawText("${pick.optString("home")} vs ${pick.optString("away")}", 40f, y + 20f, bold)
                 canvas!!.drawText("${pick.optString("market")} — ${pick.optString("selection")} · ${trackingStatusLabel(pick.optString("status"))}", 40f, y + 39f, paint)
-                canvas!!.drawText("Score ${pick.optString("home_score", "—")} : ${pick.optString("away_score", "—")} · probabilité ${String.format(java.util.Locale.US, "%.1f", pick.optDouble("probability", 0.0) * 100)}% · cote juste ${pick.optString("fair_odds", "—")}", 40f, y + 57f, paint)
+                canvas!!.drawText("Score ${jsonText(pick, "home_score")} : ${jsonText(pick, "away_score")} · probabilité ${String.format(java.util.Locale.US, "%.1f", pick.optDouble("probability", 0.0) * 100)}% · cote juste ${jsonText(pick, "fair_odds")}", 40f, y + 57f, paint)
                 y += 78f
             }
             val bytes = ByteArrayOutputStream()
@@ -3051,7 +3051,7 @@ class MainActivity : Activity() {
                     val live = leagueRow.optJSONObject("live_match")
                     if (live != null) card.addView(label("En direct · ${live.optString("home")} ${live.optString("home_score")} : ${live.optString("away_score")} ${live.optString("away")}", 11f, LIME).withMargin(top = 4))
                     val next = leagueRow.optJSONObject("next_match")
-                    if (next != null) card.addView(label("À venir · ${next.optString("home")} vs ${next.optString("away")} · ${next.optString("kickoff")}", 11f, MUTED).withMargin(top = 4))
+                    if (next != null) card.addView(label("À venir · ${next.optString("home")} vs ${next.optString("away")} · ${isoUtcDate(next.optString("kickoff"))}", 11f, MUTED).withMargin(top = 4))
                     content.addView(card, fullWidth().also { it.bottomMargin = dp(7) })
                 }
             }
@@ -3104,7 +3104,7 @@ class MainActivity : Activity() {
                         card.addView(label("Chronologie · ${timeline.length()} relevé(s)", 11f, MUTED, bold = true).withMargin(top = 5))
                         for (j in 0 until minOf(timeline.length(), 5)) {
                             val event = timeline.optJSONObject(j) ?: continue
-                            card.addView(label("${event.optString("observed_at")} · ${event.optString("state")} · ${event.optString("home_score", "—")} : ${event.optString("away_score", "—")} · ${event.optString("source")}", 10f, MUTED).withMargin(top = 3))
+                            card.addView(label("${isoUtcDate(event.optString("observed_at"))} · ${event.optString("state")} · ${jsonText(event, "home_score")} : ${jsonText(event, "away_score")} · ${event.optString("source")}", 10f, MUTED).withMargin(top = 3))
                         }
                     }
                     val id = item.optString("match_id")
@@ -3134,8 +3134,8 @@ class MainActivity : Activity() {
                     }, fullWidth().also { it.topMargin = dp(8) })
                 } else {
                     card.addView(label("${row.optString("league")} · ${row.optString("market")} — ${row.optString("selection")}", 12f, MUTED).withMargin(top = 6))
-                    card.addView(label("${row.optDouble("probability", 0.0).times(100).toInt()}% · cote ${row.optString("book_odds", row.optString("fair_odds"))} · ${trackingStatusLabel(row.optString("status"))}", 12f, LIME).withMargin(top = 6))
-                    card.addView(label("Moteur ${row.optString("engine", "—")} · source ${row.optString("source", "—")} · coupon ${row.optString("coupon_code", "—")}", 10f, MUTED).withMargin(top = 4))
+                    card.addView(label("${row.optDouble("probability", 0.0).times(100).toInt()}% · cote ${jsonText(row, "book_odds", jsonText(row, "fair_odds"))} · ${trackingStatusLabel(row.optString("status"))}", 12f, LIME).withMargin(top = 6))
+                    card.addView(label("Moteur ${row.optString("engine", "—")} · source ${row.optString("source", "—")} · coupon ${jsonText(row, "coupon_code")}", 10f, MUTED).withMargin(top = 4))
                 }
                 if (row.optBoolean("live")) card.addView(label("En direct · ${row.opt("live_home")} : ${row.opt("live_away")}", 12f, WHITE).withMargin(top = 5))
                 content.addView(card, fullWidth().also { it.bottomMargin = dp(8) })
@@ -3174,6 +3174,27 @@ class MainActivity : Activity() {
     }
 
     private fun formatScore(row: JSONObject): String = if (row.isNull("home_score") || row.isNull("away_score")) "Score en attente" else "Score ${row.opt("home_score")} : ${row.opt("away_score")}"
+
+    private fun jsonText(row: JSONObject?, key: String, fallback: String = "—"): String {
+        if (row == null || row.isNull(key)) return fallback
+        val value = row.optString(key, "").trim()
+        return if (value.isEmpty() || value == "null") fallback else value
+    }
+
+    private fun isoUtcDate(value: String?): String {
+        val raw = value?.trim().orEmpty()
+        if (raw.isEmpty() || raw == "null") return "—"
+        return runCatching {
+            val parser = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", java.util.Locale.US).apply {
+                timeZone = java.util.TimeZone.getTimeZone("UTC")
+                isLenient = false
+            }
+            val output = java.text.SimpleDateFormat("dd/MM · HH:mm", java.util.Locale.getDefault()).apply {
+                timeZone = java.util.TimeZone.getTimeZone("UTC")
+            }
+            output.format(parser.parse(raw)!!) + " UTC"
+        }.getOrDefault(raw)
+    }
 
     private fun unfollowMatch(matchId: String, status: String, league: String) {
         request("Retrait du match…", { api.delete("/api/matches/$matchId/follow") }) { result ->

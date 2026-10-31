@@ -11,7 +11,7 @@ import sys
 import time
 import urllib.request
 
-URL = "https://starz-relay-dash.lovable.app/api/888/live?sports=85&count=40&lng=fr&country=96"
+URL = "https://starz-relay-dash.lovable.app/api/888/live?sports=85&count=200&lng=fr&country=96"
 OUT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "backups", "veritas-20261030")
 
 

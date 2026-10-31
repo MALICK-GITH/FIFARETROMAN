@@ -235,8 +235,9 @@ def register_cron_routes(app):
         Exemple: https://votre-site.com/cron/settle-pending?secret=VOTRE_SECRET
         
         Ce cron:
-        - Vérifie les prédictions en statut "pending"
-        - Marque comme "unknown" si le score n'est pas disponible après 30 min
+        - Règle les sélections dont le match a une preuve explicite de fin
+        - Clôt en "non vérifiable" celles dont le match a quitté le flux depuis
+          20 min sans preuve (aucun gain ni perte n'est décidé)
         - Met à jour les coupons en conséquence
         """
         if not verify_cron_secret():

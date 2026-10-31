@@ -793,7 +793,7 @@ db.init_app(app)
 MATCH_API_URL = os.getenv(
     "MATCH_API_URL",
     "https://starz-relay-dash.lovable.app/api/888/live"
-    "?sports=85&count=40&lng=fr&country=96",
+    "?sports=85&count=200&lng=fr&country=96",
 ).strip()
 MATCH_API_HEADERS = {
     "User-Agent": (
@@ -1789,7 +1789,9 @@ def api_coupon_history():
         fair_total_odds = (math.prod(fair_pick_odds)
                            if fair_pick_odds and all(fair_pick_odds) else None)
         statuses = [pick.status for pick in picks]
-        summary = {key: statuses.count(key) for key in ("won", "lost", "pending", "void", "unknown")}
+        summary = {key: statuses.count(key) for key in (
+            "won", "lost", "pending", "void", "unknown",
+            "half_won", "half_lost", "unverifiable", "review_required")}
         match_ids = {pick.match_id for pick in picks}
         observations_by_match = defaultdict(list)
         if match_ids:

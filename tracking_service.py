@@ -17,6 +17,11 @@ def _utcnow():
     return dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
 
 
+# Délai après lequel un match absent du flux est tenu pour clos : les matchs
+# virtuels observés durent au plus une vingtaine de minutes.
+VANISHED_GRACE = dt.timedelta(minutes=20)
+
+
 def _finished_hint(match):
     """Preuve explicite de fin ; aucune durée théorique n'est acceptée."""
     return bool(collector.finish_evidence(match))
@@ -113,24 +118,64 @@ def _settle_saved_rows(pending_pushes=None):
         TrackedPrediction.status.in_(store.PENDING_STATES)
     ).all()
     settled = 0
-    if not rows:
-        _refresh_coupons(pending_pushes)
-        return 0
-    results = {r.match_id: r for r in TrackingMatchResult.query.filter(
-        TrackingMatchResult.match_id.in_({p.match_id for p in rows})
-    ).all()}
-    for pick in rows:
-        result = results.get(pick.match_id)
-        if not result or not result.finish_marker:
-            continue
-        observation = store.observation_from_result(result)
-        verdict = validator.validate_observation(observation)
-        outcome = store.settle_pick_row(db.session, pick, observation, verdict,
-                                        payload_hash=result.source_payload_hash or "")
-        if outcome.get("created"):
-            settled += 1
+    if rows:
+        results = {r.match_id: r for r in TrackingMatchResult.query.filter(
+            TrackingMatchResult.match_id.in_({p.match_id for p in rows})
+        ).all()}
+        for pick in rows:
+            result = results.get(pick.match_id)
+            if not result or not result.finish_marker:
+                continue
+            observation = store.observation_from_result(result)
+            verdict = validator.validate_observation(observation)
+            outcome = store.settle_pick_row(db.session, pick, observation, verdict,
+                                            payload_hash=result.source_payload_hash or "")
+            if outcome.get("created"):
+                settled += 1
+    _resolve_vanished_picks()
     _refresh_coupons(pending_pushes)
     return settled
+
+
+def _resolve_vanished_picks(now=None):
+    """Clôt en « non vérifiable » une sélection dont le match a quitté le flux.
+
+    Ce n'est pas un résultat : ni gain ni perte n'est décidé, le score affiché
+    reste celui réellement observé, et la ligne reste réexaminable (elle est
+    dans PENDING_STATES) si une preuve de fin arrive plus tard. Sans cette
+    sortie, une sélection dont le match disparaît du flux reste « en attente »
+    indéfiniment et bloque son coupon.
+    """
+    now = now or _utcnow()
+    pick_rows = TrackedPrediction.query.filter_by(status="pending").all()
+    if not pick_rows:
+        return 0
+    results = {result.match_id: result for result in TrackingMatchResult.query.filter(
+        TrackingMatchResult.match_id.in_({pick.match_id for pick in pick_rows})).all()}
+    resolved = 0
+    for pick in pick_rows:
+        result = results.get(pick.match_id)
+        if result is None or result.finish_marker:
+            continue
+        kickoff = result.kickoff or pick.kickoff
+        last_seen = result.last_seen_at or pick.created_at
+        if not kickoff or not last_seen:
+            continue
+        if now - kickoff < VANISHED_GRACE or now - last_seen < VANISHED_GRACE:
+            continue
+        pick.status = "unverifiable"
+        pick.settled_by = "veritas-v1"
+        if result.home_score is not None and result.away_score is not None:
+            pick.home_score, pick.away_score = result.home_score, result.away_score
+        store.audit(db.session, "pick_unverifiable", "prediction", pick.id, {
+            "reason": "match absent du flux sans preuve de fin",
+            "kickoff": kickoff.isoformat(),
+            "last_seen_at": last_seen.isoformat(),
+            "score": (f"{result.home_score}-{result.away_score}"
+                      if result.home_score is not None and result.away_score is not None else None),
+        })
+        resolved += 1
+    return resolved
 
 
 def _refresh_coupons(pending_pushes=None):
