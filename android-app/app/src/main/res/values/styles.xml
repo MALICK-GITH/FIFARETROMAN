@@ -10,9 +10,17 @@
         <item name="android:alertDialogTheme">@style/Theme.ORACXPRED.Dialog</item>
     </style>
 
+    <!-- Entrée et sortie communes aux fenêtres de l'application : la carte se
+         pose en fondu avec un léger grossissement, au lieu d'apparaître net. -->
+    <style name="Animation.ORACXPRED.Card" parent="@android:style/Animation.Dialog">
+        <item name="android:windowEnterAnimation">@anim/card_in</item>
+        <item name="android:windowExitAnimation">@anim/card_out</item>
+    </style>
+
     <style name="Theme.ORACXPRED.Dialog" parent="@android:style/Theme.Material.Light.Dialog.Alert">
         <item name="android:colorAccent">@color/ox_accent</item>
         <item name="android:colorPrimary">@color/ox_accent</item>
+        <item name="android:windowAnimationStyle">@style/Animation.ORACXPRED.Card</item>
     </style>
 
     <!-- Carte flottante dessinée par l'application (mise à jour) : le fond de
@@ -24,6 +32,7 @@
         <item name="android:windowNoTitle">true</item>
         <item name="android:backgroundDimEnabled">true</item>
         <item name="android:windowCloseOnTouchOutside">true</item>
+        <item name="android:windowAnimationStyle">@style/Animation.ORACXPRED.Card</item>
     </style>
 
     <style name="Theme.ORACXPRED.BottomSheet" parent="@android:style/Theme.Material.Light.Dialog.NoActionBar">
@@ -51,6 +60,7 @@
     <style name="Theme.ORACXPRED.Dialog.Light" parent="@android:style/Theme.Material.Light.Dialog.Alert">
         <item name="android:colorAccent">#5B64D8</item>
         <item name="android:colorPrimary">#5B64D8</item>
+        <item name="android:windowAnimationStyle">@style/Animation.ORACXPRED.Card</item>
     </style>
 
     <style name="Theme.ORACXPRED.Dark" parent="@android:style/Theme.Material.NoActionBar">
@@ -67,5 +77,6 @@
         <item name="android:colorAccent">#7B85F0</item>
         <item name="android:colorPrimary">#7B85F0</item>
         <item name="android:windowBackground">#171C2C</item>
+        <item name="android:windowAnimationStyle">@style/Animation.ORACXPRED.Card</item>
     </style>
 </resources>

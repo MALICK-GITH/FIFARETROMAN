@@ -32,6 +32,8 @@ import android.view.WindowManager
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.ViewOutlineProvider
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import android.widget.*
 import androidx.core.content.FileProvider
 import android.webkit.CookieManager as WebCookieManager
@@ -104,6 +106,11 @@ private const val APK_DOWNLOAD_PATH = "/telecharger/oracxpred.apk"
 // Fraîcheur des réponses gardées en mémoire : assez courte pour rester juste,
 // assez longue pour absorber les allers-retours entre écrans.
 private const val FEED_CACHE_MS = 45_000L
+// Dernière liste connue conservée sur le téléphone : au lancement, les matchs
+// s'affichent tout de suite (marqués « flux en cache ») pendant que la version
+// fraîche arrive. Au-delà de cette limite, elle n'est plus assez crédible.
+private const val FEED_DISK_CACHE_MS = 12 * 60 * 60 * 1000L
+private const val FEED_DISK_CACHE_FILE = "feed_cache.json"
 // Taille d'un lot de matchs : le flux s'allonge au fil du défilement, sans
 // bouton de pagination visible.
 private const val FEED_PAGE_SIZE = 20
@@ -244,6 +251,9 @@ class MainActivity : Activity() {
     // Deux files distinctes : les interactions (feed, profil) restent réactives
     // pendant qu'un calcul long (coupon, analyse) occupe le serveur.
     private val executor = Executors.newSingleThreadExecutor()
+    // Profil et résumé de compte tournent en parallèle du flux : les mettre
+    // dans la même file les aurait fait passer devant la liste des matchs.
+    private val accountExecutor = Executors.newSingleThreadExecutor()
     private val longExecutor = Executors.newSingleThreadExecutor()
     private val logoExecutor = Executors.newFixedThreadPool(8)
     private val logoPending = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -347,6 +357,10 @@ class MainActivity : Activity() {
     private var feedLeagueLogos: Map<String, String> = emptyMap()
     private var feedFilterButton: LinearLayout? = null
     private var feedFilterBadge: TextView? = null
+    // En-tête et bandeau du flux : le rôle du compte arrive après le premier
+    // rendu, on les complète sur place au lieu de reconstruire la liste.
+    private var feedToolbar: LinearLayout? = null
+    private var feedTrialBanner: View? = null
     private var pullBusy = false
     private val feedRefreshHandler = Handler(Looper.getMainLooper())
     private var feedAutoRunnable: Runnable? = null
@@ -405,14 +419,22 @@ class MainActivity : Activity() {
             NotificationScheduler.scheduleImmediate(this)
             NotificationScheduler.syncKickoffSchedules(this)
             val launchGeneration = contentGeneration
+            val homeLaunch = reopenScreen == null && launchRoute.isNullOrBlank()
+            // Le flux part avant le rafraîchissement du compte : profil + résumé
+            // sont deux appels réseau qui laissaient la page vide plusieurs
+            // secondes. Le bouton Admin et le bandeau d'essai, eux, se posent
+            // dès que le rôle est connu (applyRoleToFeedChrome).
+            if (homeLaunch && launchGeneration == contentGeneration && currentRoute == "home") {
+                showMatches(load = true)
+            }
             refreshAccountRole {
                 if (reopenScreen != null) {
                     if (reopenScreen == "profile") showMore() else showSettings()
-                } else if (launchRoute.isNullOrBlank()) {
-                    if (launchGeneration == contentGeneration && currentRoute == "home") showMatches(load = true)
-                } else {
+                } else if (!launchRoute.isNullOrBlank()) {
                     intent?.removeExtra(EXTRA_NOTIFICATION_ROUTE)
                     navigateNative(launchRoute)
+                } else {
+                    applyRoleToFeedChrome()
                 }
             }
         } else {
@@ -558,6 +580,7 @@ class MainActivity : Activity() {
                 minimumHeight = dp(48)
                 contentDescription = title
                 setOnClickListener { navigateNative(route) }
+                tactile(0.94f)
             }
             button.addView(NavIconView(this, route), LinearLayout.LayoutParams(dp(19), dp(19)))
             button.addView(label(title, 9f, MUTED, bold = true).apply { gravity = Gravity.CENTER })
@@ -584,6 +607,7 @@ class MainActivity : Activity() {
     }
 
     private fun updateNavActive(route: String) {
+        val changed = currentRoute != route
         currentRoute = route
         feedScroll?.pullEnabled = route == "home"
         val bar = navBar ?: return
@@ -591,8 +615,24 @@ class MainActivity : Activity() {
             val item = bar.getChildAt(i) as? LinearLayout ?: continue
             val active = item.tag == route
             item.background = if (active) GradientDrawable().apply { setColor(SOFT_PURPLE); cornerRadius = dp(12).toFloat() } else null
-            (item.getChildAt(0) as? NavIconView)?.iconColor = if (active) ACCENT_DARK else MUTED
+            val icon = item.getChildAt(0) as? NavIconView
+            icon?.iconColor = if (active) ACCENT_DARK else MUTED
             (item.getChildAt(1) as? TextView)?.setTextColor(if (active) ACCENT_DARK else MUTED)
+            if (icon != null) {
+                icon.animate().cancel()
+                if (active && changed) {
+                    // Rebond de l'icône qui devient l'onglet courant.
+                    icon.scaleX = 0.82f
+                    icon.scaleY = 0.82f
+                    icon.animate().scaleX(1f).scaleY(1f)
+                        .setDuration(280L)
+                        .setInterpolator(OvershootInterpolator(1.8f))
+                        .start()
+                } else {
+                    icon.scaleX = 1f
+                    icon.scaleY = 1f
+                }
+            }
         }
     }
 
@@ -605,10 +645,22 @@ class MainActivity : Activity() {
         // redemande plus le réseau.
         val cached = if (force) null else feedCache?.takeIf { isFresh(feedCacheAt, FEED_CACHE_MS) }
         if (cached != null) {
-            renderFeed(cached, feedCacheStale)
+            renderFeed(cached, feedCacheStale, animateEntry = !silent)
             return
         }
         if (silent) {
+            refreshFeedSilently()
+            return
+        }
+        // Démarrage à froid : la liste de la session précédente se pose tout de
+        // suite, puis la version fraîche la remplace en silence. Sans elle,
+        // l'écran restait sur « Chargement du flux… » le temps du réseau.
+        val restored = if (feedCache == null) readFeedDiskCache() else null
+        if (restored != null) {
+            feedCache = restored.first
+            feedCacheAt = restored.second
+            feedCacheStale = true
+            renderFeed(restored.first, true, animateEntry = true)
             refreshFeedSilently()
             return
         }
@@ -629,9 +681,35 @@ class MainActivity : Activity() {
             feedCache = matches
             feedCacheAt = System.currentTimeMillis()
             feedCacheStale = json.optBoolean("stale")
-            renderFeed(matches, feedCacheStale)
+            writeFeedDiskCache(matches, feedCacheAt)
+            renderFeed(matches, feedCacheStale, animateEntry = true)
         }
     }
+
+    /** Dernière liste connue, gardée hors de la mémoire du processus. */
+    private fun writeFeedDiskCache(matches: JSONArray, at: Long) {
+        if (matches.length() == 0) return
+        val payload = matches.toString()
+        executor.execute {
+            runCatching {
+                File(filesDir, FEED_DISK_CACHE_FILE)
+                    .writeText(at.toString() + "\n" + payload)
+            }
+        }
+    }
+
+    private fun readFeedDiskCache(): Pair<JSONArray, Long>? = runCatching {
+        val file = File(filesDir, FEED_DISK_CACHE_FILE)
+        if (!file.exists()) return null
+        val text = file.readText()
+        val split = text.indexOf('\n')
+        if (split <= 0) return null
+        val at = text.substring(0, split).toLongOrNull() ?: return null
+        if (System.currentTimeMillis() - at > FEED_DISK_CACHE_MS) return null
+        val matches = runCatching { JSONArray(text.substring(split + 1)) }.getOrNull()
+            ?.takeIf { it.length() > 0 } ?: return null
+        matches to at
+    }.getOrNull()
 
     /** Recharge le flux sans écran d'attente : le geste de tirage et le
      *  rafraîchissement automatique reprennent le contenu affiché. */
@@ -668,6 +746,7 @@ class MainActivity : Activity() {
                 feedCache = matches
                 feedCacheAt = System.currentTimeMillis()
                 feedCacheStale = json.optBoolean("stale")
+                writeFeedDiskCache(matches, feedCacheAt)
                 renderFeed(matches, feedCacheStale)
             }
         }
@@ -716,7 +795,38 @@ class MainActivity : Activity() {
         return if (stale) "Flux en cache · actualisé à $time" else "$count matchs · actualisé à $time"
     }
 
-    private fun renderFeed(matches: JSONArray, stale: Boolean) {
+    private fun trialBanner(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(15), dp(13), dp(15), dp(13))
+        background = GradientDrawable().apply {
+            setColor(SOFT_PURPLE)
+            cornerRadius = dp(14).toFloat()
+            setStroke(dp(1), LINE)
+        }
+        addView(label("🎁 Votre prédiction d’essai gratuite est disponible", 14f, ACCENT_DARK, bold = true))
+        addView(label("Ouvrez un match puis confirmez : cette prédiction vous est offerte, une seule fois, sans paiement.", 12f, MUTED).withMargin(top = 4))
+    }
+
+    /** Le rôle du compte arrive souvent après le premier rendu du flux : on
+     *  complète l'en-tête sur place plutôt que de reconstruire la liste, ce
+     *  qui rejouerait l'entrée et perdrait la position de lecture. */
+    private fun applyRoleToFeedChrome() {
+        if (currentRoute != "home") return
+        val toolbar = feedToolbar ?: return
+        if (toolbar.parent == null) return
+        if (isAdminAccount && toolbar.childCount == 1) {
+            toolbar.addView(secondaryButton("Admin") { showAdminMenu() }, LinearLayout.LayoutParams(-2, dp(46)))
+        }
+        val host = toolbar.parent as? LinearLayout ?: return
+        if (trialPredictionAvailable && !isAdminAccount && feedTrialBanner == null) {
+            val banner = trialBanner()
+            feedTrialBanner = banner
+            banner.riseIn()
+            host.addView(banner, host.indexOfChild(toolbar) + 1, fullWidth().also { it.bottomMargin = dp(12) })
+        }
+    }
+
+    private fun renderFeed(matches: JSONArray, stale: Boolean, animateEntry: Boolean = false) {
         clearContent()
         pullBusy = false
         feedPulling = false
@@ -735,19 +845,11 @@ class MainActivity : Activity() {
         feedStatusLabel = label(feedUpdatedLabel(stale, matches.length()), 12f, MUTED)
         toolbar.addView(feedStatusLabel, LinearLayout.LayoutParams(0, -2, 1f))
         if (isAdminAccount) toolbar.addView(secondaryButton("Admin") { showAdminMenu() }, LinearLayout.LayoutParams(-2, dp(46)))
+        feedToolbar = toolbar
         content.addView(toolbar, fullWidth().also { it.bottomMargin = dp(12) })
         if (trialPredictionAvailable && !isAdminAccount) {
-            val banner = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(15), dp(13), dp(15), dp(13))
-                background = GradientDrawable().apply {
-                    setColor(SOFT_PURPLE)
-                    cornerRadius = dp(14).toFloat()
-                    setStroke(dp(1), LINE)
-                }
-            }
-            banner.addView(label("🎁 Votre prédiction d’essai gratuite est disponible", 14f, ACCENT_DARK, bold = true))
-            banner.addView(label("Ouvrez un match puis confirmez : cette prédiction vous est offerte, une seule fois, sans paiement.", 12f, MUTED).withMargin(top = 4))
+            val banner = trialBanner()
+            feedTrialBanner = banner
             content.addView(banner, fullWidth().also { it.bottomMargin = dp(12) })
         }
         val leagues = (0 until matches.length()).mapNotNull { matches.optJSONObject(it)?.let(::leagueOf) }.distinct().sorted()
@@ -762,7 +864,13 @@ class MainActivity : Activity() {
         content.addView(filterButton { openFilterSheet(sports, leagues) }, fullWidth().also { it.topMargin = dp(10); it.bottomMargin = dp(8) })
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         content.addView(list, fullWidth())
+        // La cascade ne joue qu'à l'ouverture de l'écran : un simple filtre,
+        // un rafraîchissement silencieux ou « voir plus » ne la rejouent pas.
+        var cascadePending = animateEntry
         fun renderFiltered() {
+            val cascade = cascadePending
+            cascadePending = false
+            var order = 0
             list.removeAllViews()
             val filtered = ArrayList<JSONObject>()
             for (i in 0 until matches.length()) {
@@ -792,11 +900,14 @@ class MainActivity : Activity() {
                     if (pair.size == 1) {
                         row.addView(View(this@MainActivity), LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(11) })
                     }
+                    if (cascade) row.riseIn(order++)
                     list.addView(row, fullWidth().also { it.bottomMargin = dp(11) })
                 }
             } else {
                 pageItems.forEach { match ->
-                    list.addView(matchCard(match), fullWidth().also { it.bottomMargin = dp(11) })
+                    val card = matchCard(match)
+                    if (cascade) card.riseIn(order++)
+                    list.addView(card, fullWidth().also { it.bottomMargin = dp(11) })
                 }
             }
             if (filtered.isEmpty()) list.addView(messageCard("Aucun match ne correspond aux filtres."))
@@ -839,6 +950,7 @@ class MainActivity : Activity() {
             isClickable = true
             isFocusable = true
             setOnClickListener { onOpen() }
+            tactile(0.98f)
         }
         row.addView(iconView(R.drawable.ic_filter, 18, ACCENT_DARK), LinearLayout.LayoutParams(dp(18), dp(18)))
         row.addView(label("Filtrer les matchs", 14f, ACCENT_DARK, bold = true).apply {
@@ -1257,6 +1369,7 @@ class MainActivity : Activity() {
         card.isFocusable = true
         card.contentDescription = "Match $home contre $away, $league, $status. Analyser ou ouvrir le détail."
         card.setOnClickListener { showMatchDetail(match) }
+        card.tactile(0.985f)
         return card
     }
 
@@ -5043,7 +5156,7 @@ class MainActivity : Activity() {
 
     private fun refreshAccountRole(after: (() -> Unit)? = null) {
         if (!hasSession()) { isAdminAccount = false; trialPredictionAvailable = false; applyAuthNavigation(); after?.invoke(); return }
-        executor.execute {
+        accountExecutor.execute {
             // L’API JSON donne le rôle et le nom sans analyser le HTML.
             val apiResult = profileSnapshot()
             val profile = apiResult?.takeIf { it.ok }?.jsonOrNull()?.optJSONObject("profile")
@@ -5370,11 +5483,19 @@ class MainActivity : Activity() {
         parent.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
     }
 
+    /** Écrans qui remplacent tout le contenu : ils s'ouvrent en fondu. */
+    private val animatedNativePaths = setOf(
+        "/", "home", "/coupon", "coupon", "/analysis", "analysis", "/suivi", "tracking",
+        "/contest", "/profile", "profile", "/subscription", "subscription",
+        "history", "/history", "notifications", "/notifications", "/notifications/center"
+    )
+
     private fun navigateNative(path: String) {
         if (path.startsWith("https://", ignoreCase = true)) {
             openExternalLink(path)
             return
         }
+        if (path in animatedNativePaths) beginScreenTransition()
         when {
             path == "/" || path == "home" -> showMatches(true)
             path == "/coupon" || path == "coupon" -> showCouponForm()
@@ -5899,6 +6020,8 @@ class MainActivity : Activity() {
         pronosticPulse?.cancel()
         pronosticPulse = null
         content.removeAllViews()
+        feedToolbar = null
+        feedTrialBanner = null
         // Les repères du tutoriel pointent vers les vues de l'écran précédent.
         tutorialAnchors.clear()
     }
@@ -6203,6 +6326,7 @@ class MainActivity : Activity() {
         stateListAnimator = null
         isFocusable = true
         setOnClickListener { action() }
+        tactile(0.97f)
     }
 
     private fun secondaryButton(text: String, action: () -> Unit): Button = actionButton(text, action).apply {
@@ -6237,6 +6361,52 @@ class MainActivity : Activity() {
 
     private fun fullWidth(): LinearLayout.LayoutParams = LinearLayout.LayoutParams(-1, -2)
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    /** Apparition commune : la vue se pose en glissant de quelques pixels,
+     *  décalée par son rang pour une cascade courte. Au-delà des dix premières
+     *  cartes le rang est plafonné, sinon l'attente deviendrait perceptible. */
+    private fun View.riseIn(order: Int = 0, stepMs: Long = 55L, distanceDp: Int = 18, durationMs: Long = 280L) {
+        alpha = 0f
+        translationY = dp(distanceDp).toFloat()
+        animate().alpha(1f).translationY(0f)
+            .setStartDelay(order.coerceIn(0, 8) * stepMs)
+            .setDuration(durationMs)
+            .setInterpolator(DecelerateInterpolator(1.6f))
+            .start()
+    }
+
+    /** Retour tactile : l'élément s'enfonce sous le doigt puis revient avec un
+     *  léger dépassement. Le listener renvoie false pour ne pas avaler le clic. */
+    private fun View.tactile(scale: Float = 0.96f) {
+        setOnTouchListener { view, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> view.animate()
+                    .scaleX(scale).scaleY(scale)
+                    .setDuration(90L)
+                    .setInterpolator(DecelerateInterpolator())
+                    .start()
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> view.animate()
+                    .scaleX(1f).scaleY(1f)
+                    .setDuration(170L)
+                    .setInterpolator(OvershootInterpolator(1.5f))
+                    .start()
+            }
+            false
+        }
+    }
+
+    /** Fondu court du contenu à chaque changement d'onglet. Les vues créées
+     *  pendant la transition en héritent, l'effet tient donc aussi quand la
+     *  page finit de se remplir après le réseau. */
+    private fun beginScreenTransition() {
+        content.animate().cancel()
+        content.alpha = 0.55f
+        content.translationY = dp(10).toFloat()
+        content.animate().alpha(1f).translationY(0f)
+            .setDuration(220L)
+            .setInterpolator(DecelerateInterpolator(1.4f))
+            .start()
+    }
 
     private val isWideLayout: Boolean
         get() = resources.configuration.screenWidthDp >= 700
@@ -6331,6 +6501,7 @@ class MainActivity : Activity() {
         updateProgress = null
         updateExecutor.shutdownNow()
         executor.shutdownNow()
+        accountExecutor.shutdownNow()
         longExecutor.shutdownNow()
         logoExecutor.shutdownNow()
         super.onDestroy()
