@@ -563,6 +563,7 @@ internal object NotificationHelper {
             "credits" -> CHANNEL_CREDITS
             "analysis" -> CHANNEL_ANALYSIS
             "match" -> CHANNEL_MATCH
+            "update" -> CHANNEL_UPDATE
             else -> CHANNEL_GENERAL
         }
         val shown = post(
