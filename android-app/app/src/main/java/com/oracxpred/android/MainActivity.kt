@@ -4376,7 +4376,7 @@ class MainActivity : Activity() {
             bold = true
         ))
         card.addView(label(
-            "Coup d’envoi des matchs suivis · résultats de coupons · crédits faibles · nouvelles analyses.",
+            "Coup d’envoi et résultats des matchs suivis · résultats de coupons · crédits faibles · nouvelles analyses.",
             12f,
             MUTED
         ).withMargin(top = 6))
@@ -4391,6 +4391,7 @@ class MainActivity : Activity() {
         card.addView(label("ALERTES PAR CATÉGORIE", 11f, LIME, bold = true).withMargin(top = 12))
         listOf(
             "kickoffs" to "Coup d’envoi des matchs suivis",
+            "match_results" to "Résultats des matchs suivis",
             "coupon_results" to "Résultats de coupons",
             "credits" to "Crédits faibles et modifications",
             "analyses" to "Nouvelles analyses automatiques",
@@ -4477,7 +4478,7 @@ class MainActivity : Activity() {
         store.markPermissionPrompted()
         AlertDialog.Builder(this)
             .setTitle("Activer les alertes ORACXPRED")
-            .setMessage("Recevez le coup d’envoi des matchs suivis, les résultats de coupons, l’alerte de crédits faibles et les nouvelles analyses, même lorsque l’application est fermée.")
+            .setMessage("Recevez le coup d’envoi et le score final des matchs suivis, les résultats de coupons, l’alerte de crédits faibles et les nouvelles analyses, même lorsque l’application est fermée.")
             .setNegativeButton("Plus tard", null)
             .setPositiveButton("Activer") { _, _ -> requestNotificationPermissionOrSettings() }
             .show()

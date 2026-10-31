@@ -27,7 +27,7 @@ from download_template import DOWNLOAD_TEMPLATE
 from tracking_service import (market_key_for, refresh_saved_results,
                               save_coupon as save_tracked_coupon, side_for, sync_tracking, tracking_data,
                               followed_matches_data, announce_coupon_created,
-                              _settle_saved_rows, notify_settled_coupons)
+                              _settle_saved_rows, notify_match_results, notify_settled_coupons)
 from tracking_template import TRACKING_TEMPLATE
 from contest_template import CONTEST_TEMPLATE
 from engine_contest import EngineContestService
@@ -1266,6 +1266,13 @@ with app.app_context():
                     connection.exec_driver_sql('ALTER TABLE tracked_predictions ADD COLUMN provider_total INTEGER')
                 if 'logos_snapshot' not in existing_columns:
                     connection.exec_driver_sql('ALTER TABLE tracked_predictions ADD COLUMN logos_snapshot TEXT')
+        inspector = inspect(db.engine)
+        if 'push_preferences' in inspector.get_table_names():
+            existing_columns = {column['name'] for column in inspector.get_columns('push_preferences')}
+            with db.engine.begin() as connection:
+                if 'match_results' not in existing_columns:
+                    connection.exec_driver_sql(
+                        'ALTER TABLE push_preferences ADD COLUMN match_results BOOLEAN NOT NULL DEFAULT TRUE')
         from oracxpred_utils import migrate_profile_photos_to_database
         migrated_photos = migrate_profile_photos_to_database()
         if migrated_photos:
@@ -1716,9 +1723,11 @@ def api_sync_tracking():
         # utilisateur qui actualise verrait les scores sans les statuts réglés
         # jusqu'au prochain passage du cron.
         pending_pushes = []
-        result["settled"] = _settle_saved_rows(pending_pushes)
+        match_pushes = []
+        result["settled"] = _settle_saved_rows(pending_pushes, match_pushes)
         db.session.commit()
         notify_settled_coupons(pending_pushes)
+        notify_match_results(match_pushes)
         return jsonify(success=True, **result)
     except requests.RequestException as exc:
         app.logger.warning("Échec du flux pendant la synchronisation du suivi: %s", exc)

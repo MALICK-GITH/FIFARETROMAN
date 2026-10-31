@@ -691,7 +691,8 @@ class PushDevice(db.Model):
     updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
-PUSH_PREFERENCE_KEYS = ('coupon_results', 'credits', 'analyses', 'kickoffs', 'announcements')
+PUSH_PREFERENCE_KEYS = ('coupon_results', 'credits', 'analyses', 'kickoffs',
+                        'match_results', 'announcements')
 
 
 class PushPreference(db.Model):
@@ -704,6 +705,7 @@ class PushPreference(db.Model):
     credits = db.Column(db.Boolean, nullable=False, default=True)
     analyses = db.Column(db.Boolean, nullable=False, default=True)
     kickoffs = db.Column(db.Boolean, nullable=False, default=True)
+    match_results = db.Column(db.Boolean, nullable=False, default=True)
     announcements = db.Column(db.Boolean, nullable=False, default=True)
     updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -747,6 +749,18 @@ class PushDeliveryLog(db.Model):
             'errors': self.errors,
             'reason': self.reason,
         }
+
+
+class PushEvent(db.Model):
+    """Événement déjà notifié à un utilisateur : garantit une seule alerte par résultat."""
+    __tablename__ = "push_events"
+    __table_args__ = (db.UniqueConstraint("user_id", "event_key", name="uq_push_event_user_key"),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='CASCADE'),
+                        nullable=False, index=True)
+    event_key = db.Column(db.String(200), nullable=False)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, index=True)
 
 
 class PersistentSession(db.Model):

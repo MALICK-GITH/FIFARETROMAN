@@ -9,8 +9,8 @@ from sqlalchemy.orm import load_only
 
 from models import (db, MatchArchive, TrackingCoupon, TrackingMatchObservation,
                     TrackingMatchResult, TrackedPrediction, TrackingSyncState, Notification,
-                    UserMatchFollow)
-from veritas import collector, store, validator
+                    PushEvent, UserMatchFollow)
+from veritas import collector, results_api, store, validator
 
 
 def _utcnow():
@@ -108,7 +108,7 @@ def _lost_selection_summary(picks, limit=2):
     return f"{prefix}{shown}. "
 
 
-def _settle_saved_rows(pending_pushes=None):
+def _settle_saved_rows(pending_pushes=None, match_pushes=None):
     """Règle les sélections dont le match possède une preuve explicite de fin.
 
     Aucune durée, aucune absence du flux et aucun score partiel ne clôt une
@@ -134,7 +134,73 @@ def _settle_saved_rows(pending_pushes=None):
                 settled += 1
     _resolve_vanished_picks()
     _refresh_coupons(pending_pushes)
+    _notify_followed_results(match_pushes)
     return settled
+
+
+RESULT_ALERT_WINDOW = dt.timedelta(hours=6)
+
+
+def _notify_followed_results(match_pushes=None):
+    """Une alerte par résultat et par utilisateur qui suit ce match.
+
+    Le message est d'abord écrit dans le centre de notifications : il reste
+    consultable dans l'application même si le push n'a pas été délivré.
+    """
+    follows = db.session.query(UserMatchFollow.user_id, UserMatchFollow.match_id).all()
+    if not follows:
+        return 0
+    ids = {match_id for _user_id, match_id in follows}
+    results = {result.match_id: result for result in TrackingMatchResult.query.filter(
+        TrackingMatchResult.match_id.in_(ids),
+        TrackingMatchResult.finish_marker.isnot(None),
+        TrackingMatchResult.home_score.isnot(None),
+        TrackingMatchResult.away_score.isnot(None),
+        TrackingMatchResult.finish_observed_at >= _utcnow() - RESULT_ALERT_WINDOW).all()}
+    created = 0
+    for user_id, match_id in follows:
+        result = results.get(match_id)
+        if result is None:
+            continue
+        score = f"{result.home_score}-{result.away_score}"
+        event_key = f"match:{match_id}:{score}"
+        if PushEvent.query.filter_by(user_id=user_id, event_key=event_key).first():
+            continue
+        db.session.add(PushEvent(user_id=user_id, event_key=event_key))
+        title = f"Match terminé · {result.home} {result.home_score}–{result.away_score} {result.away}"
+        message = (f"{result.league}. Score final {result.home_score}–{result.away_score}. "
+                   f"Le suivi de votre match est à jour.")
+        if not Notification.query.filter_by(user_id=user_id, title=title,
+                                            notification_type="match_result").first():
+            db.session.add(Notification(
+                user_id=user_id, is_global=False, title=title, message=message,
+                notification_type="match_result", priority="normal", display_duration=8000,
+                is_read=False, created_by=user_id))
+        if match_pushes is not None:
+            match_pushes.append({
+                "user_id": user_id, "title": title, "message": message,
+                "match_id": match_id, "score": score, "dedupe_key": event_key,
+            })
+        created += 1
+    return created
+
+
+def notify_match_results(items):
+    """Envoie les push de résultats une fois la transaction validée."""
+    if not items:
+        return
+    from push_notifications import send_push_to_user
+
+    for item in items:
+        try:
+            send_push_to_user(
+                item["user_id"], item["title"], item["message"],
+                route="tracking", channel="match",
+                message_id=f"match-{item['match_id']}-{item['score']}",
+                dedupe_key=item["dedupe_key"])
+        except Exception:
+            # Une alerte manquée ne doit jamais annuler le suivi.
+            continue
 
 
 def _resolve_vanished_picks(now=None):
@@ -357,6 +423,75 @@ def _record_match_results(fixtures, observed_at=None, source="888Starz"):
     return len(report.finished)
 
 
+def record_external_results(observations, source=results_api.SOURCE_NAME):
+    """Complète les résultats des sélections encore ouvertes avec une preuve externe.
+
+    Ne crée aucune ligne pour un match non suivi et ne remplace jamais une
+    preuve déjà stockée : un score différent part en revue, la sélection reste
+    réglée sur ce qui a été prouvé en premier.
+    """
+    pending_ids = {row[0] for row in db.session.query(TrackedPrediction.match_id)
+                   .filter(TrackedPrediction.status.in_(store.PENDING_STATES))
+                   .distinct().all()}
+    imported = 0
+    for observation in observations:
+        if not observation.finished or not observation.scores_ready:
+            continue
+        if observation.match_id not in pending_ids:
+            continue
+        row = db.session.get(TrackingMatchResult, observation.match_id)
+        if row is None:
+            row = TrackingMatchResult(match_id=observation.match_id, home=observation.home,
+                                      away=observation.away,
+                                      league=observation.league or "Football virtuel")
+            db.session.add(row)
+        row.home = row.home or observation.home
+        row.away = row.away or observation.away
+        row.league = observation.league or row.league
+        row.kickoff = observation.kickoff or row.kickoff
+        observed_at = observation.observed_at or _utcnow()
+
+        if row.finish_marker:
+            if (row.home_score is not None
+                    and (observation.home_score, observation.away_score) != (row.home_score, row.away_score)):
+                store.enqueue_review(db.session, observation.match_id, "scores finaux contradictoires",
+                                     detail={"stored": [row.home_score, row.away_score],
+                                             "observed": [observation.home_score, observation.away_score],
+                                             "source": source,
+                                             "payload_hash": observation.raw_hash})
+            else:
+                store.record_provenance(db.session, observation,
+                                        evidence=observation.finish_evidence, source=source)
+            if row.last_seen_at is None or observed_at > row.last_seen_at:
+                row.last_seen_at = observed_at
+            continue
+
+        row.home_score, row.away_score = observation.home_score, observation.away_score
+        row.finished = True
+        row.finish_marker = json.dumps(list(observation.finish_evidence or (f"source={source}",)),
+                                       ensure_ascii=False)
+        row.finish_observed_at = observed_at
+        row.source_payload_hash = observation.raw_hash
+        if row.last_seen_at is None or observed_at > row.last_seen_at:
+            row.last_seen_at = observed_at
+        store.record_provenance(db.session, observation,
+                                evidence=observation.finish_evidence, source=source)
+        store.audit(db.session, "result_confirmed", "match", observation.match_id,
+                    {"source": source, "evidence": list(observation.finish_evidence),
+                     "score": [observation.home_score, observation.away_score]})
+        latest = (TrackingMatchObservation.query.filter_by(match_id=observation.match_id)
+                  .order_by(TrackingMatchObservation.id.desc()).first())
+        if (latest is None or latest.state != "Terminé"
+                or (latest.home_score, latest.away_score) !=
+                (observation.home_score, observation.away_score)):
+            db.session.add(TrackingMatchObservation(
+                match_id=observation.match_id, home_score=observation.home_score,
+                away_score=observation.away_score, state="Terminé",
+                source="Résultats DB", observed_at=observed_at))
+        imported += 1
+    return imported
+
+
 def _reconcile_archived_results(current_match_ids=()):
     """Use a locally archived final score when a followed/picked match left the feed."""
     missing_ids = {row[0] for row in db.session.query(TrackedPrediction.match_id)
@@ -415,9 +550,11 @@ def refresh_saved_results(matches, stale=False, observed_at=None):
     _record_match_results(fixtures, observed_at=observed_at if stale else None)
     reconciled = _reconcile_archived_results(str(match.get("I")) for match in fixtures)
     pending_pushes = []
-    settled = _settle_saved_rows(pending_pushes)
+    match_pushes = []
+    settled = _settle_saved_rows(pending_pushes, match_pushes)
     db.session.commit()
     notify_settled_coupons(pending_pushes)
+    notify_match_results(match_pushes)
     return {"matches": len(fixtures), "settled": settled, "reconciled": reconciled}
 
 
@@ -470,9 +607,11 @@ def sync_tracking(matches, analyzer, analyze_limit=3, stale=False, observed_at=N
             db.session.add(cursor)
         cursor.value = str((offset + max(1, analyzed)) % len(todo))
     pending_pushes = []
-    settled = _settle_saved_rows(pending_pushes)
+    match_pushes = []
+    settled = _settle_saved_rows(pending_pushes, match_pushes)
     db.session.commit()
     notify_settled_coupons(pending_pushes)
+    notify_match_results(match_pushes)
     return {"matches": len(fixtures), "analyzed": analyzed, "saved": saved,
             "settled": settled, "reconciled": reconciled}
 

@@ -611,7 +611,7 @@ th{background:#f9fafc;color:#5c667a;font-weight:600}
   <div class="card"><b>{{ preference_users }}</b><span class="muted">préférences personnalisées</span></div>
 </div>
 <h2>Alertes désactivées par catégorie</h2>
-<p class="muted">Coupons : {{ disabled.coupon_results }} · Crédits : {{ disabled.credits }} · Analyses : {{ disabled.analyses }} · Coups d’envoi : {{ disabled.kickoffs }} · Annonces : {{ disabled.announcements }}</p>
+<p class="muted">Coupons : {{ disabled.coupon_results }} · Crédits : {{ disabled.credits }} · Analyses : {{ disabled.analyses }} · Coups d’envoi : {{ disabled.kickoffs }} · Résultats de matchs : {{ disabled.match_results }} · Annonces : {{ disabled.announcements }}</p>
 <h2>Dernier envoi</h2>
 {% if last_send %}
 <table><tr><th>Date</th><th>Type</th><th>Titre</th><th>Canal</th><th>Envoyés</th><th>Échecs</th></tr>

@@ -21,10 +21,11 @@ from flask import request, jsonify
 
 from models import (db, TrackingMatchResult, TrackedPrediction, TrackingCoupon,
                     VeritasReviewQueue, VeritasSettlement)
-from tracking_service import sync_tracking, refresh_saved_results
+from tracking_service import (sync_tracking, refresh_saved_results,
+                              record_external_results)
 from match_prediction_consensus import analyze_match
 from engine_reconciliation import EngineReconciliationService
-from veritas import store as veritas_store
+from veritas import results_api, store as veritas_store
 
 DEFAULT_FEED_URL = (
     "https://starz-relay-dash.lovable.app/api/888/live"
@@ -168,6 +169,7 @@ def register_cron_routes(app):
         
         Ce cron:
         - Récupère les scores finaux des matchs
+        - Complète les résultats avec la base de résultats externe (si configurée)
         - Met à jour les prédictions avec les résultats (won/lost/void)
         - Met à jour le statut des coupons
         """
@@ -198,24 +200,57 @@ def register_cron_routes(app):
                     "success": False,
                     "error": f"Failed to fetch matches: {str(e)}"
                 }), 500
-            
+
+            # Source complémentaire : interrogée avant le verrou, appliquée dedans.
+            # Une panne de cette API ne doit jamais interrompre la boucle du flux.
+            external_report = None
+            external_error = None
+            if results_api.configured():
+                try:
+                    external_report = results_api.collect()
+                except Exception as exc:
+                    external_error = f"{type(exc).__name__}: {str(exc)[:200]}"
+
             with app.app_context():
                 owner = veritas_store.acquire_lock(db.session, veritas_store.LOCK_NAME, 240)
                 if not owner:
                     return jsonify({"success": True, "skipped": "un autre passage règle déjà les sélections"}), 202
                 try:
+                    imported = 0
+                    if external_report is not None:
+                        try:
+                            imported = record_external_results(external_report.observations)
+                            db.session.flush()
+                        except Exception as exc:
+                            db.session.rollback()
+                            external_report = None
+                            external_error = f"import: {type(exc).__name__}: {str(exc)[:200]}"
                     # Rafraîchir les résultats sauvegardés
                     result = refresh_saved_results(matches)
                 finally:
                     veritas_store.release_lock(db.session, veritas_store.LOCK_NAME, owner)
 
-                return jsonify({
+                payload = {
                     "success": True,
                     "timestamp": datetime.utcnow().isoformat(),
                     "matches_updated": len(matches),
                     "predictions_settled": result.get("settled", 0),
-                    "coupons_updated": result.get("reconciled", 0)
-                })
+                    "coupons_updated": result.get("reconciled", 0),
+                }
+                if external_report is not None:
+                    payload["results_api"] = {
+                        "status": "ok",
+                        "rows": external_report.rows,
+                        "proofs": external_report.proofs,
+                        "snapshots_ignored": external_report.snapshots,
+                        "rejected": external_report.rejected,
+                        "imported": imported,
+                    }
+                elif external_error:
+                    payload["results_api"] = {"status": "error", "error": external_error}
+                else:
+                    payload["results_api"] = {"status": "disabled"}
+                return jsonify(payload)
                 
         except Exception as e:
             return jsonify({
@@ -245,18 +280,21 @@ def register_cron_routes(app):
         
         try:
             with app.app_context():
-                from tracking_service import _settle_saved_rows, notify_settled_coupons
+                from tracking_service import (_settle_saved_rows, notify_match_results,
+                                              notify_settled_coupons)
 
                 owner = veritas_store.acquire_lock(db.session, veritas_store.LOCK_NAME, 240)
                 if not owner:
                     return jsonify({"success": True, "skipped": "un autre passage règle déjà les sélections"}), 202
                 pending_pushes = []
+                match_pushes = []
                 try:
-                    settled = _settle_saved_rows(pending_pushes)
+                    settled = _settle_saved_rows(pending_pushes, match_pushes)
                     db.session.commit()
                 finally:
                     veritas_store.release_lock(db.session, veritas_store.LOCK_NAME, owner)
                 notify_settled_coupons(pending_pushes)
+                notify_match_results(match_pushes)
 
                 return jsonify({
                     "success": True,

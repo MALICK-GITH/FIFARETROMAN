@@ -61,7 +61,7 @@ private const val KEY_PUSH_PREFERENCES = "push_preferences"
 private const val HANDLED_EVENT_TTL_MS = 7L * 24L * 60L * 60L * 1000L
 private const val HANDLED_EVENT_LIMIT = 400
 private val PUSH_PREFERENCE_KEYS = listOf(
-    "coupon_results", "credits", "analyses", "kickoffs", "announcements"
+    "coupon_results", "credits", "analyses", "kickoffs", "match_results", "announcements"
 )
 
 internal data class FollowedMatch(
@@ -339,6 +339,7 @@ internal object NotificationHelper {
     const val CHANNEL_COUPON = "oracxpred_coupon"
     const val CHANNEL_CREDITS = "oracxpred_credits"
     const val CHANNEL_ANALYSIS = "oracxpred_analysis"
+    const val CHANNEL_MATCH = "oracxpred_match"
     const val CHANNEL_GENERAL = "oracxpred_general"
 
     fun ensureChannels(context: Context) {
@@ -362,6 +363,11 @@ internal object NotificationHelper {
             NotificationChannel(CHANNEL_ANALYSIS, "Nouvelles analyses", NotificationManager.IMPORTANCE_DEFAULT).apply {
                 description = "Vous signale les nouvelles analyses automatiques disponibles."
                 setShowBadge(true)
+            },
+            NotificationChannel(CHANNEL_MATCH, "Résultats des matchs suivis", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Vous donne le score final des matchs ajoutés à votre suivi."
+                setShowBadge(true)
+                enableVibration(true)
             },
             NotificationChannel(CHANNEL_GENERAL, "Alertes générales", NotificationManager.IMPORTANCE_DEFAULT).apply {
                 description = "Alertes de test et informations générales ORACXPRED."
@@ -400,6 +406,7 @@ internal object NotificationHelper {
         "coupon" -> "coupon_results"
         "credits" -> "credits"
         "analysis" -> "analyses"
+        "match" -> "match_results"
         else -> "announcements"
     }
 
@@ -449,6 +456,32 @@ internal object NotificationHelper {
             message = "Votre coupon $code est $label. Consultez l’historique pour voir le détail des sélections et les scores.",
             route = ROUTE_HISTORY,
             highPriority = status == "won" || status == "lost"
+        )
+        rememberHandled(context, dedupeKey, shown)
+        return shown
+    }
+
+    fun showMatchResult(
+        context: Context,
+        matchId: String,
+        home: String,
+        away: String,
+        homeScore: Int,
+        awayScore: Int,
+        league: String
+    ): Boolean {
+        if (!alertsEnabled(context, "match_results")) return false
+        val dedupeKey = "match:$matchId:$homeScore-$awayScore"
+        if (alreadyHandled(context, dedupeKey)) return false
+        val shown = post(
+            context = context,
+            channel = CHANNEL_MATCH,
+            tag = "match",
+            notificationId = stableId(dedupeKey),
+            title = "Match terminé · $home $homeScore–$awayScore $away",
+            message = "$league. Score final $homeScore–$awayScore. Ouvrez le suivi pour voir le détail de votre match.",
+            route = ROUTE_TRACKING,
+            highPriority = true
         )
         rememberHandled(context, dedupeKey, shown)
         return shown
@@ -524,6 +557,7 @@ internal object NotificationHelper {
             "coupon" -> CHANNEL_COUPON
             "credits" -> CHANNEL_CREDITS
             "analysis" -> CHANNEL_ANALYSIS
+            "match" -> CHANNEL_MATCH
             else -> CHANNEL_GENERAL
         }
         val shown = post(
@@ -534,7 +568,8 @@ internal object NotificationHelper {
             title = title,
             message = message.ifBlank { "Ouvrez ORACXPRED pour consulter le détail." },
             route = safeRoute,
-            highPriority = channelId == CHANNEL_KICKOFF || channelId == CHANNEL_CREDITS
+            highPriority = channelId == CHANNEL_KICKOFF || channelId == CHANNEL_CREDITS ||
+                channelId == CHANNEL_MATCH
         )
         rememberHandled(context, key, shown)
         return shown
@@ -546,7 +581,7 @@ internal object NotificationHelper {
         tag = "test",
         notificationId = stableId("test"),
         title = "Alertes ORACXPRED activées",
-        message = "Ceci est une alerte de test. Vous recevrez les coups d’envoi, les résultats de coupons, les crédits faibles et les nouvelles analyses.",
+        message = "Ceci est une alerte de test. Vous recevrez les coups d’envoi, les résultats de vos matchs suivis, les résultats de coupons, les crédits faibles et les nouvelles analyses.",
         route = ROUTE_NOTIFICATIONS,
         highPriority = false
     )
@@ -747,7 +782,10 @@ internal class NotificationWorker(appContext: Context, params: WorkerParameters)
         val trackingJson = tracking?.takeIf { it.ok }?.jsonOrNull()
         if (trackingJson?.optBoolean("success") == true) {
             val followed = trackingJson.optJSONArray("followed_matches")
-            if (followed != null) NotificationScheduler.syncFollowedMatches(context, followed)
+            if (followed != null) {
+                NotificationScheduler.syncFollowedMatches(context, followed)
+                checkFollowedResults(context, followed)
+            }
             checkKickoffNotifications(context, store)
             checkNewAnalyses(context, store, trackingJson.optJSONArray("rows") ?: JSONArray())
         } else {
@@ -772,6 +810,48 @@ internal class NotificationWorker(appContext: Context, params: WorkerParameters)
                 store.markKickoffNotified(follow.matchId, follow.kickoffEpoch)
             }
         }
+    }
+
+    /**
+     * Rattrapage local : alerte chaque match suivi terminé depuis moins de 12 h.
+     * La clé d'événement est celle du serveur, donc un push déjà reçu n'est
+     * jamais répété, et une vieille ligne « terminé » ne réveille personne.
+     */
+    private fun checkFollowedResults(context: Context, followed: JSONArray) {
+        val now = System.currentTimeMillis() / 1000L
+        val window = 12L * 60L * 60L
+        for (index in 0 until followed.length()) {
+            val item = followed.optJSONObject(index) ?: continue
+            if (item.optString("status") != "finished") continue
+            if (item.isNull("home_score") || item.isNull("away_score")) continue
+            val homeScore = item.optInt("home_score", -1)
+            val awayScore = item.optInt("away_score", -1)
+            if (homeScore < 0 || awayScore < 0) continue
+            val finishedAt = resultObservedEpoch(item)
+            if (finishedAt <= 0L || now - finishedAt > window) continue
+            val matchId = item.optString("match_id").takeIf { it.isNotBlank() } ?: continue
+            NotificationHelper.showMatchResult(
+                context = context,
+                matchId = matchId,
+                home = item.optString("home", "Domicile"),
+                away = item.optString("away", "Extérieur"),
+                homeScore = homeScore,
+                awayScore = awayScore,
+                league = item.optString("league", "Football virtuel")
+            )
+        }
+    }
+
+    private fun resultObservedEpoch(item: JSONObject): Long {
+        val timeline = item.optJSONArray("timeline")
+        if (timeline != null) {
+            for (index in timeline.length() - 1 downTo 0) {
+                val event = timeline.optJSONObject(index) ?: continue
+                val epoch = parseKickoffEpoch(event.optString("observed_at"))
+                if (epoch > 0L) return epoch
+            }
+        }
+        return parseKickoffEpoch(item.optString("kickoff"))
     }
 
     private fun checkCouponResults(context: Context, store: NotificationStore, api: ApiClient) {

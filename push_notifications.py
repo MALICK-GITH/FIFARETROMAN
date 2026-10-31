@@ -36,6 +36,7 @@ _CHANNEL_PREFERENCES = {
     "credits": "credits",
     "analysis": "analyses",
     "kickoff": "kickoffs",
+    "match": "match_results",
 }
 
 _state = {"loaded": False, "account": None, "key": None, "error": None}
@@ -154,7 +155,12 @@ def _disabled_user_ids(user_ids, channel):
 
 def _preferred_devices(user_id=None, channel="general"):
     devices = _active_devices(user_id)
-    disabled = _disabled_user_ids({device.user_id for device in devices}, channel)
+    # La préférence compte même sans appareil enregistré : le résultat renvoyé
+    # doit pouvoir dire qu'une alerte a été volontairement coupée.
+    subject_ids = {device.user_id for device in devices}
+    if user_id is not None:
+        subject_ids.add(user_id)
+    disabled = _disabled_user_ids(subject_ids, channel)
     return [device for device in devices if device.user_id not in disabled], bool(disabled)
 
 
@@ -220,7 +226,7 @@ def _send_one(access_token, project_id, token, payload):
             json={"message": {
                 "token": token,
                 "data": payload,
-                "android": {"priority": "high", "ttl": "3600s"},
+                "android": {"priority": "high", "ttl": "2419200s"},
             }},
             timeout=20)
     except requests.RequestException:
