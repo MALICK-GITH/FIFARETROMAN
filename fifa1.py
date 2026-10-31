@@ -1619,11 +1619,21 @@ def api_contest_reconcile():
 @require_login
 def api_tracking_data():
     try:
+        user = get_current_user()
+        reveal_all = bool(user and user.is_admin)
+        revealed = set()
+        if user and not reveal_all:
+            revealed = {row.match_id for row in
+                        CreditPredictionAccess.query.filter_by(user_id=user.id).all()}
+            revealed |= {row.match_id for row in
+                         FreePredictionAccess.query.filter_by(user_id=user.id).all()}
         data = tracking_data(
             status=request.args.get("status", "all"),
             league=request.args.get("league", "all"),
             limit=request.args.get("limit", 500),
-            user_id=session.get("user_id"))
+            user_id=session.get("user_id"),
+            revealed_match_ids=revealed,
+            reveal_all=reveal_all)
         data["followed_matches"] = followed_matches_data(session.get("user_id"))
         return jsonify(success=True, **data)
     except (TypeError, ValueError):

@@ -489,7 +489,8 @@ def save_coupon(user_id, picks, market="Automatique"):
     return coupon
 
 
-def tracking_data(status="all", league="all", limit=500, user_id=None):
+def tracking_data(status="all", league="all", limit=500, user_id=None,
+                  revealed_match_ids=None, reveal_all=False):
     # Le suivi partagé expose les sélections automatiques; les coupons sont privés.
     scoped_query = TrackedPrediction.query
     if user_id is not None:
@@ -516,24 +517,35 @@ def tracking_data(status="all", league="all", limit=500, user_id=None):
     leagues = sorted({row.league for row in all_rows if row.league})
     result_by_id = {row.match_id: row for row in TrackingMatchResult.query.all()}
     output = []
+    revealed = {str(match_id) for match_id in (revealed_match_ids or ())}
     for row in rows:
         match = result_by_id.get(row.match_id)
-        output.append({
+        # Le choix reste connu du serveur pour le règlement, mais n'est rendu
+        # qu'à l'admin ou à l'utilisateur qui a débloqué ce match (essai/crédit).
+        locked = row.source != "coupon" and not reveal_all and str(row.match_id) not in revealed
+        payload = {
             "id": row.id, "match_id": row.match_id, "home": row.home, "away": row.away,
             "league": row.league, "kickoff": row.kickoff.isoformat() if row.kickoff else None,
-            "market": row.market, "market_key": row.market_key, "selection": row.selection,
-            "probability": row.probability, "fair_odds": row.fair_odds, "book_odds": row.book_odds,
-            "market_quote_snapshot": (json.loads(row.market_quote_snapshot)
-                                       if row.market_quote_snapshot else None),
             "prediction_created_at": row.created_at.isoformat() if row.created_at else None,
-            "source": row.source, "engine": row.engine,
+            "source": row.source, "engine": row.engine, "locked": locked,
             "status": row.status, "home_score": row.home_score, "away_score": row.away_score,
             "settled_at": row.settled_at.isoformat() if row.settled_at else None,
             "coupon_code": row.coupon.code if row.coupon_id and row.coupon else None,
             "live_home": match.home_score if match and not match.finished else None,
             "live_away": match.away_score if match and not match.finished else None,
             "live": bool(match and not match.finished and match.home_score is not None),
-        })
+            "market": "🔒 Réservé", "market_key": None,
+            "selection": "Débloquez cette prédiction", "probability": None,
+            "fair_odds": None, "book_odds": None, "market_quote_snapshot": None,
+        }
+        if not locked:
+            payload.update({
+                "market": row.market, "market_key": row.market_key, "selection": row.selection,
+                "probability": row.probability, "fair_odds": row.fair_odds, "book_odds": row.book_odds,
+                "market_quote_snapshot": (json.loads(row.market_quote_snapshot)
+                                          if row.market_quote_snapshot else None),
+            })
+        output.append(payload)
     by_league = []
     for name in leagues:
         group = [row for row in all_rows if row.league == name]

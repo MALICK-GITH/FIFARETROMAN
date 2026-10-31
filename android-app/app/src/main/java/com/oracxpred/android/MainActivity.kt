@@ -80,6 +80,8 @@ import javax.net.ssl.SSLException
 internal const val SERVER_ORIGIN = "https://fifaretroman-53gf.onrender.com"
 private const val REQUEST_EXPORT = 4817
 private const val REQUEST_PROFILE_IMAGE = 4818
+private const val MAX_PROFILE_PHOTO_BYTES = 5 * 1024 * 1024
+private val PROFILE_PHOTO_MIMES = setOf("image/jpeg", "image/png", "image/gif", "image/webp")
 private const val REQUEST_PDF_EXPORT = 4819
 private const val REQUEST_WEB_FILE_PICKER = 4820
 private const val REQUEST_NOTIFICATIONS = 4821
@@ -290,8 +292,8 @@ class MainActivity : Activity() {
     private var pendingGallerySave: File? = null
     private var pendingPdfExport: Pair<String, ByteArray>? = null
     private var pendingWebFileCallback: ValueCallback<Array<Uri>>? = null
-    private var profilePhotoUri: Uri? = null
     private var profileAvatarUrl: String? = null
+    private var pendingProfilePhotoReturn: (() -> Unit)? = null
     private var profileDisplayName = ""
     private var isAdminAccount = false
     private var trialPredictionAvailable = false
@@ -3124,13 +3126,30 @@ class MainActivity : Activity() {
                     card.addView(logos)
                 }
                 card.addView(label("${row.optString("home")} vs ${row.optString("away")}", 15f, WHITE, bold = true))
-                card.addView(label("${row.optString("league")} · ${row.optString("market")} — ${row.optString("selection")}", 12f, MUTED).withMargin(top = 6))
-                card.addView(label("${row.optDouble("probability", 0.0).times(100).toInt()}% · cote ${row.optString("book_odds", row.optString("fair_odds"))} · ${trackingStatusLabel(row.optString("status"))}", 12f, LIME).withMargin(top = 6))
-                card.addView(label("Moteur ${row.optString("engine", "—")} · source ${row.optString("source", "—")} · coupon ${row.optString("coupon_code", "—")}", 10f, MUTED).withMargin(top = 4))
+                if (row.optBoolean("locked")) {
+                    card.addView(label("${row.optString("league")} · Prédiction réservée", 12f, MUTED).withMargin(top = 6))
+                    card.addView(label("🔒 Choix masqué · ${trackingStatusLabel(row.optString("status"))}", 12f, LIME).withMargin(top = 6))
+                    card.addView(actionButton("Débloquer la prédiction") {
+                        unlockTrackedPrediction(row.optString("match_id"))
+                    }, fullWidth().also { it.topMargin = dp(8) })
+                } else {
+                    card.addView(label("${row.optString("league")} · ${row.optString("market")} — ${row.optString("selection")}", 12f, MUTED).withMargin(top = 6))
+                    card.addView(label("${row.optDouble("probability", 0.0).times(100).toInt()}% · cote ${row.optString("book_odds", row.optString("fair_odds"))} · ${trackingStatusLabel(row.optString("status"))}", 12f, LIME).withMargin(top = 6))
+                    card.addView(label("Moteur ${row.optString("engine", "—")} · source ${row.optString("source", "—")} · coupon ${row.optString("coupon_code", "—")}", 10f, MUTED).withMargin(top = 4))
+                }
                 if (row.optBoolean("live")) card.addView(label("En direct · ${row.opt("live_home")} : ${row.opt("live_away")}", 12f, WHITE).withMargin(top = 5))
                 content.addView(card, fullWidth().also { it.bottomMargin = dp(8) })
             }
         }
+    }
+
+    private fun unlockTrackedPrediction(matchId: String) {
+        val match = findCurrentMatch(matchId)
+        if (match == null) {
+            Toast.makeText(this, "Ce match n’est plus disponible à l’analyse.", Toast.LENGTH_LONG).show()
+            return
+        }
+        requestMatchAnalysis(match)
     }
 
     private fun followStatusLabel(status: String): String = when (status) {
@@ -3263,6 +3282,7 @@ class MainActivity : Activity() {
             content.addView(label("Mon compte", 15f, WHITE, bold = true).withMargin(top = 2, bottom = 8))
             val accountRows = mutableListOf<View>()
             accountRows.add(menuRow(R.drawable.ic_person, "Modifier mon profil", "Nom, e-mail et photo") { openPortal("/profile") })
+            accountRows.add(menuRow(R.drawable.ic_image, "Photo de profil", "Changer l’image de votre compte depuis le téléphone") { pickProfilePhoto() })
             val creditsRow = menuRow(R.drawable.ic_card, "Crédits et forfaits", "Choisir une offre et contacter l’administrateur") { showOffers(origin = "profile") }
             accountRows.add(creditsRow)
             tutorialAnchors["profile.credits"] = creditsRow
@@ -3304,6 +3324,13 @@ class MainActivity : Activity() {
         }
         val avatarHost = FrameLayout(this)
         avatarHost.addView(avatarView(profileAvatarUrl, profileDisplayName, 64), FrameLayout.LayoutParams(-1, -1))
+        // Toucher l’avatar ouvre directement la galerie : c’est le geste attendu
+        // pour changer une photo de profil, sans passer par le portail web.
+        avatarHost.isClickable = true
+        avatarHost.setOnClickListener {
+            if (hasSession()) pickProfilePhoto()
+            else showLogin("Connectez-vous pour changer votre photo de profil.")
+        }
         row.addView(avatarHost, LinearLayout.LayoutParams(dp(64), dp(64)))
         val details = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -5162,14 +5189,7 @@ class MainActivity : Activity() {
         }
         page.sections.forEach { content.addView(label(it, 13f, LIME, bold = true).withMargin(top = 5, bottom = 5)) }
         if (path == "/profile") {
-            content.addView(actionButton(profilePhotoUri?.lastPathSegment?.let { "Photo choisie · $it" } ?: "Choisir une photo de profil") {
-                val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                    addCategory(Intent.CATEGORY_OPENABLE)
-                    type = "image/*"
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                startActivityForResult(picker, REQUEST_PROFILE_IMAGE)
-            }, fullWidth().also { it.bottomMargin = dp(8) })
+            content.addView(actionButton("Changer la photo de profil") { pickProfilePhoto(returnToPortal = true) }, fullWidth().also { it.bottomMargin = dp(8) })
         }
         page.rows.forEach { values ->
             val card = cardColumn()
@@ -5243,14 +5263,7 @@ class MainActivity : Activity() {
                         when (form.method) {
                             "DELETE" -> api.delete(safeAction)
                             "GET" -> api.get(safeAction + "?" + values.entries.joinToString("&") { "${java.net.URLEncoder.encode(it.key, "UTF-8")}=${java.net.URLEncoder.encode(it.value, "UTF-8")}" })
-                            else -> if (currentPath == "/profile" && profilePhotoUri != null) {
-                                val uri = profilePhotoUri!!
-                                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                                    ?: throw IllegalStateException("Impossible de lire la photo sélectionnée.")
-                                if (bytes.size > 5 * 1024 * 1024) throw IllegalStateException("La photo dépasse la limite de 5 Mo.")
-                                val mime = contentResolver.getType(uri) ?: "image/jpeg"
-                                api.postMultipart(safeAction, values, "profile_photo", uri.lastPathSegment ?: "profile.jpg", mime, bytes)
-                            } else api.postForm(safeAction, values)
+                            else -> api.postForm(safeAction, values)
                         }
                     }) { result ->
                         val json = result.jsonOrNull()
@@ -5258,15 +5271,7 @@ class MainActivity : Activity() {
                         if (!result.ok || (json?.has("success") == true && !json.optBoolean("success"))) {
                             Toast.makeText(this, message ?: result.errorMessage("Action refusée par le serveur."), Toast.LENGTH_LONG).show()
                         } else Toast.makeText(this, json?.optString("message")?.takeIf(String::isNotBlank) ?: "Action enregistrée.", Toast.LENGTH_SHORT).show()
-                        if (result.ok) profilePhotoUri = null
                         if (result.ok) invalidateSessionCaches()
-                        if (result.ok && currentPath == "/profile") {
-                            profileAvatarUrl?.let { url ->
-                                logoCache.remove(url)
-                                logoFailed.remove(url)
-                                runCatching { logoDiskFile(url).delete() }
-                            }
-                        }
                         openPortal(currentPath)
                     }
                 }
@@ -5309,8 +5314,7 @@ class MainActivity : Activity() {
             return
         }
         if (requestCode == REQUEST_PROFILE_IMAGE && resultCode == RESULT_OK && data?.data != null) {
-            profilePhotoUri = data.data
-            openPortal("/profile")
+            uploadProfilePhoto(data.data!!)
             return
         }
         if (requestCode == REQUEST_PDF_EXPORT && resultCode == RESULT_OK && data?.data != null) {
@@ -5771,6 +5775,74 @@ class MainActivity : Activity() {
         row.addView(details, LinearLayout.LayoutParams(0, -2, 1f))
         card.addView(row)
         return card
+    }
+
+    /** Ouvre la galerie puis envoie l’image choisie directement au serveur. */
+    private fun pickProfilePhoto(returnToPortal: Boolean = false) {
+        if (!hasSession()) {
+            showLogin("Connectez-vous pour changer votre photo de profil.")
+            return
+        }
+        pendingProfilePhotoReturn = if (returnToPortal) {
+            { if (hasSession()) openPortal("/profile") else showMore() }
+        } else {
+            { showMore() }
+        }
+        val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "image/*"
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        if (!runCatching { startActivityForResult(picker, REQUEST_PROFILE_IMAGE) }.isSuccess) {
+            pendingProfilePhotoReturn = null
+            Toast.makeText(this, "Aucune galerie disponible sur cet appareil.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun uploadProfilePhoto(uri: Uri) {
+        request("Envoi de la photo…", {
+            val mime = contentResolver.getType(uri)?.lowercase().orEmpty()
+            if (mime !in PROFILE_PHOTO_MIMES) {
+                throw IllegalStateException("Format non pris en charge. Choisissez une image PNG, JPG, GIF ou WebP.")
+            }
+            val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: throw IllegalStateException("Impossible de lire l’image sélectionnée.")
+            if (bytes.isEmpty() || bytes.size > MAX_PROFILE_PHOTO_BYTES) {
+                throw IllegalStateException("La photo doit peser 5 Mo maximum.")
+            }
+            val name = (uri.lastPathSegment ?: "photo").substringAfterLast('/')
+            api.postMultipart("/api/profile/photo", emptyMap(), "photo", name, mime, bytes)
+        }) { result ->
+            val json = result.jsonOrNull()
+            val accepted = result.ok && !(json?.has("success") == true && !json.optBoolean("success"))
+            if (!accepted) {
+                val error = json?.optString("error")?.takeIf(String::isNotBlank)
+                    ?: result.errorMessage("Photo refusée par le serveur.")
+                Toast.makeText(this, error, Toast.LENGTH_LONG).show()
+                return@request
+            }
+            applyProfileAvatar(json?.optString("avatar_url"))
+            Toast.makeText(this, "Photo de profil mise à jour.", Toast.LENGTH_SHORT).show()
+            val next = pendingProfilePhotoReturn
+            pendingProfilePhotoReturn = null
+            next?.invoke()
+        }
+    }
+
+    private fun applyProfileAvatar(url: String?) {
+        val next = url?.takeIf { it.isNotBlank() && it != "null" }?.let {
+            // L’adresse de l’avatar ne change pas d’un envoi à l’autre :
+            // un paramètre de version empêche de resservir l’ancienne image du cache.
+            it + (if (it.contains('?')) "&" else "?") + "v=" + System.currentTimeMillis()
+        }
+        val previous = profileAvatarUrl
+        profileAvatarUrl = next
+        listOfNotNull(previous, next, next?.substringBefore('?')).forEach { key ->
+            logoCache.remove(key)
+            logoFailed.remove(key)
+            runCatching { logoDiskFile(key).delete() }
+        }
+        invalidateSessionCaches()
     }
 
     private fun avatarView(url: String?, name: String, sizeDp: Int): View {
