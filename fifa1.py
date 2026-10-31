@@ -10032,6 +10032,34 @@ def api_collecte_stats():
         }
 
 
+def _announce_android_update_async():
+    """Prévient par push qu'une nouvelle version Android vient d'être publiée.
+
+    Lancé uniquement en production : une exécution locale partagerait la base
+    et annoncerait une version encore absente du serveur.
+    """
+    if not _is_production:
+        return
+
+    def worker():
+        import time as _time
+        _time.sleep(8)
+        with app.app_context():
+            try:
+                from push_notifications import announce_app_update
+                result = announce_app_update()
+                if result.get("users") or result.get("seeded"):
+                    app.logger.info("Annonce de version Android : %s", result)
+            except Exception:
+                db.session.rollback()
+                app.logger.exception("Annonce de la version Android impossible")
+
+    threading.Thread(target=worker, daemon=True, name="android-update-announce").start()
+
+
+_announce_android_update_async()
+
+
 if __name__ == "__main__":
     # Configuration pour Render
     port = int(os.environ.get("PORT", 10000))

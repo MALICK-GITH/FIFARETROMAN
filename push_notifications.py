@@ -409,3 +409,59 @@ def stats(limit=10):
         "recent": [row.as_dict() for row in recent],
         "failures": [row.as_dict() for row in failures],
     }
+
+
+_UPDATE_EVENT_PREFIX = "app-update:"
+
+
+def announce_app_update(version=None, version_code=None):
+    """Annonce par push la version Android publiée aux appareils enregistrés.
+
+    Une seule alerte par utilisateur et par version (ligne ``PushEvent``), pour
+    qu'un redémarrage du serveur ne rejoue jamais l'annonce. Le tout premier
+    passage se contente de mémoriser la version en cours : elle est déjà
+    installée et l'annoncer serait du bruit.
+    """
+    if not _has_app_context():
+        return {"sent": 0, "reason": "Contexte d'application requis."}
+    from sqlalchemy import func
+
+    from app_version import ANDROID_APP_VERSION, ANDROID_APP_VERSION_CODE
+    from models import PushEvent, db
+
+    version = str(version or ANDROID_APP_VERSION)
+    try:
+        code = int(version_code if version_code is not None else ANDROID_APP_VERSION_CODE)
+    except (TypeError, ValueError):
+        code = ANDROID_APP_VERSION_CODE
+    event_key = f"{_UPDATE_EVENT_PREFIX}{code}"
+    try:
+        devices = _active_devices()
+        user_ids = {device.user_id for device in devices}
+        if not user_ids:
+            return {"sent": 0, "version": version, "reason": "Aucun appareil enregistré."}
+        known = {row[0] for row in
+                 db.session.query(PushEvent.user_id).filter(PushEvent.event_key == event_key).all()}
+        earlier_release_announced = db.session.query(func.count(PushEvent.id)).filter(
+            PushEvent.event_key.like(_UPDATE_EVENT_PREFIX + "%"),
+            PushEvent.event_key != event_key,
+        ).scalar()
+        pending = sorted(user_ids - known)
+        for user_id in pending:
+            db.session.add(PushEvent(user_id=user_id, event_key=event_key))
+        db.session.commit()
+        if not earlier_release_announced:
+            return {"sent": 0, "version": version, "seeded": len(pending)}
+        sent = 0
+        for user_id in pending:
+            result = send_push_to_user(
+                user_id,
+                f"Mise à jour ORACXPRED {version}",
+                "Une nouvelle version est prête. Touchez pour l'installer.",
+                route="update", channel="update", message_id=event_key, dedupe_key=event_key)
+            sent += int(result.get("sent") or 0)
+        return {"sent": sent, "version": version, "users": len(pending)}
+    except Exception:
+        db.session.rollback()
+        log.warning("Annonce de la version Android impossible.", exc_info=True)
+        return {"sent": 0, "version": version, "reason": "Envoi impossible."}
