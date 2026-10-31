@@ -721,6 +721,7 @@ internal object NotificationScheduler {
         val store = NotificationStore(context)
         store.followedMatches().forEach { cancelKickoff(context, it.matchId) }
         store.clearAccountData()
+        NextMatchWidget.clear(context)
         WorkManager.getInstance(context).cancelUniqueWork(IMMEDIATE_WORK)
     }
 
@@ -837,6 +838,7 @@ internal class NotificationWorker(appContext: Context, params: WorkerParameters)
             val followed = trackingJson.optJSONArray("followed_matches")
             if (followed != null) {
                 NotificationScheduler.syncFollowedMatches(context, followed)
+                NextMatchWidget.storeFromTracking(context, trackingJson)
                 checkFollowedResults(context, followed)
             }
             checkKickoffNotifications(context, store)

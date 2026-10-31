@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_trend"
+        android:shortcutId="tracking"
+        android:shortcutLongLabel="@string/shortcut_tracking_long"
+        android:shortcutShortLabel="@string/shortcut_tracking_short">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="com.oracxpred.android.MainActivity"
+            android:targetPackage="com.oracxpred.android">
+            <extra
+                android:name="com.oracxpred.android.NOTIFICATION_ROUTE"
+                android:value="tracking" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_receipt"
+        android:shortcutId="coupons"
+        android:shortcutLongLabel="@string/shortcut_coupons_long"
+        android:shortcutShortLabel="@string/shortcut_coupons_short">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="com.oracxpred.android.MainActivity"
+            android:targetPackage="com.oracxpred.android">
+            <extra
+                android:name="com.oracxpred.android.NOTIFICATION_ROUTE"
+                android:value="history" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_bell"
+        android:shortcutId="messages"
+        android:shortcutLongLabel="@string/shortcut_messages_long"
+        android:shortcutShortLabel="@string/shortcut_messages_short">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="com.oracxpred.android.MainActivity"
+            android:targetPackage="com.oracxpred.android">
+            <extra
+                android:name="com.oracxpred.android.NOTIFICATION_ROUTE"
+                android:value="notifications" />
+        </intent>
+    </shortcut>
+</shortcuts>

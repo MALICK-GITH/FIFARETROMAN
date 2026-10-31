@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shortcut_tracking_short">Suivi</string>
+    <string name="shortcut_tracking_long">Voir mes matchs suivis</string>
+    <string name="shortcut_coupons_short">Coupons</string>
+    <string name="shortcut_coupons_long">Mes derniers coupons</string>
+    <string name="shortcut_messages_short">Messages</string>
+    <string name="shortcut_messages_long">Boîte de réception</string>
+    <string name="widget_next_match_label">Prochain match</string>
+    <string name="widget_next_match_description">Votre prochain match suivi, mis à jour en arrière-plan.</string>
+</resources>

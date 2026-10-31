@@ -3259,6 +3259,7 @@ class MainActivity : Activity() {
             // La liste du serveur fait autorité : elle répare les suivis créés
             // depuis le site web et replanifie les alertes de coup d’envoi.
             NotificationScheduler.syncFollowedMatches(this, followed)
+            NextMatchWidget.storeFromTracking(this, json)
             if (followed.length() > 0) {
                 content.addView(label("MATCHS SUIVIS INDIVIDUELLEMENT", 12f, LIME, bold = true).withMargin(top = 8, bottom = 8))
                 for (i in 0 until followed.length()) {
