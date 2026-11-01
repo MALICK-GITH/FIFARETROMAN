@@ -1,4 +1,9 @@
 {
+  "1.5.31": [
+    "Vérification complète à chaque ouverture de l'application",
+    "Appareil, préférences et solde resynchronisés à chaque passage",
+    "Le suivi vérifie même sans changement de compte"
+  ],
   "1.5.30": [
     "Consommation de batterie réduite : moins d'appels au serveur en arrière-plan",
     "L'appareil et les préférences ne se resynchronisent plus toutes les 15 minutes",
