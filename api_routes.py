@@ -1,6 +1,8 @@
 """API JSON stable pour l'application mobile ORACXPRED."""
 from datetime import datetime, timedelta
+import datetime as dt
 import json
+import threading
 
 from flask import Blueprint, current_app, jsonify, request, session, url_for
 from functools import wraps
@@ -10,11 +12,14 @@ from models import (
     db, User, Prediction, SystemLog, Notification, NotificationRead,
     PredictionCreditBalance, PredictionCreditTransaction, FreePredictionAccess,
     CreditPredictionAccess, PredictionConsultation, TrackingCoupon,
-    TrackedPrediction, UserMatchFollow, BackupLog, CollectedMatch, PushDevice,
-    VeritasAuditLog, VeritasReviewQueue, VeritasSettlement,
+    TrackedPrediction, TrackingMatchResult, UserMatchFollow, BackupLog,
+    CollectedMatch, PushDevice, VeritasAuditLog, VeritasReviewQueue,
+    VeritasSettlement,
 )
+from veritas import results_api
 from veritas import stats as veritas_stats
 from veritas import store as veritas_store
+from veritas.resolver import normalise_name
 from surveillance import build_daily_report, parse_day
 from registration_guard import trial_already_used
 from notification_scope import can_view, visible_announcements, visible_notifications
@@ -853,6 +858,232 @@ def api_update_push_preferences():
     if not isinstance(values, dict):
         values = payload
     return jsonify(success=True, preferences=save_preferences(_current_user().id, values))
+
+
+# ---------------------------------------------------------------------------
+# Résultats récents (API résultats) et vérification des coupons
+# ---------------------------------------------------------------------------
+
+RESULTS_CACHE_TODAY_SECONDS = 45
+RESULTS_CACHE_PAST_SECONDS = 600
+RESULTS_MAX_DAYS_BACK = 31
+RESULTS_PAGE_LIMIT = 300
+
+_results_cache = {}
+_results_cache_lock = threading.Lock()
+
+
+def _results_day(raw):
+    today = results_api.utcnow().date()
+    if not raw:
+        return today
+    try:
+        day = dt.date.fromisoformat(str(raw))
+    except (TypeError, ValueError):
+        return None
+    if day > today or day < today - dt.timedelta(days=RESULTS_MAX_DAYS_BACK):
+        return None
+    return day
+
+
+def _results_rows_for_day(day):
+    """Une requête par jour, mise en cache : l'API externe ne doit pas être
+    appelée à chaque ouverture de l'écran."""
+    now = results_api.utcnow()
+    key = day.isoformat()
+    ttl = RESULTS_CACHE_TODAY_SECONDS if day == now.date() else RESULTS_CACHE_PAST_SECONDS
+    with _results_cache_lock:
+        cached = _results_cache.get(key)
+        if cached and (now - cached[0]).total_seconds() < ttl:
+            return cached[1]
+    start = dt.datetime.combine(day, dt.time.min)
+    end = min(start + dt.timedelta(days=1), now)
+    rows = results_api.fetch_rows(start, end) if end > start else []
+    with _results_cache_lock:
+        _results_cache[key] = (now, rows)
+        if len(_results_cache) > 40:
+            for old_key, _value in sorted(_results_cache.items(),
+                                          key=lambda item: item[1][0])[:10]:
+                _results_cache.pop(old_key, None)
+    return rows
+
+
+def _score_value(value):
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return number if 0 <= number <= 99 else None
+
+
+def _result_item(row, today):
+    final_source = str(row.get('final_source') or '').strip()
+    if final_source == results_api.FINAL_SOURCE:
+        state = 'final'
+    elif final_source == 'last_live_snapshot' and today:
+        # Un score en cours ne prouve aucune fin : il est affiché comme tel.
+        state = 'live'
+    else:
+        return None
+    match_id = str(row.get('id') or '').strip()
+    home = str(row.get('home') or '').strip()
+    away = str(row.get('away') or '').strip()
+    home_score = _score_value(row.get('score_home'))
+    away_score = _score_value(row.get('score_away'))
+    if not match_id or not home or not away or home_score is None or away_score is None:
+        return None
+    return {
+        'id': match_id, 'home': home, 'away': away,
+        'league': str(row.get('league') or '').strip() or 'Football virtuel',
+        'kickoff': str(row.get('start_at') or ''),
+        'saved_at': str(row.get('saved_at') or ''),
+        'home_score': home_score, 'away_score': away_score,
+        'ht_home': _score_value(row.get('ht_home')),
+        'ht_away': _score_value(row.get('ht_away')),
+        'result': str(row.get('result') or '').strip(),
+        'state': state,
+    }
+
+
+@api_bp.route('/api/results')
+@_api_login_required
+def api_results():
+    day = _results_day(request.args.get('date'))
+    if day is None:
+        return jsonify(success=False, error='Date de résultats invalide.'), 400
+    try:
+        rows = _results_rows_for_day(day)
+    except Exception as exc:
+        current_app.logger.warning('API résultats indisponible: %s', exc)
+        return jsonify(success=False,
+                       error='L’API des résultats est momentanément indisponible.'), 503
+
+    today = results_api.utcnow().date()
+    unique = {}
+    for row in rows:
+        item = _result_item(row, today=day == today)
+        if item:
+            unique[item['id']] = item
+    items = list(unique.values())
+    leagues = sorted({item['league'] for item in items})
+
+    league = str(request.args.get('league') or '').strip()
+    query = normalise_name(request.args.get('q') or '')
+    if league and league != 'Toutes':
+        items = [item for item in items if item['league'] == league]
+    if query:
+        items = [item for item in items
+                 if query in normalise_name(f"{item['home']} {item['away']} {item['league']}")]
+
+    live = sorted((item for item in items if item['state'] == 'live'),
+                  key=lambda item: item['saved_at'], reverse=True)
+    finals = sorted((item for item in items if item['state'] == 'final'),
+                    key=lambda item: item['saved_at'], reverse=True)
+    ordered = live + finals
+    total = len(ordered)
+    returned = ordered[:RESULTS_PAGE_LIMIT]
+    return jsonify(success=True, date=day.isoformat(), today=today.isoformat(),
+                   source=results_api.SOURCE_NAME, leagues=leagues,
+                   counts={'total': total, 'returned': len(returned),
+                           'live': len(live), 'final': len(finals),
+                           'truncated': max(0, total - len(returned))},
+                   results=returned)
+
+
+def _finish_evidence(result):
+    if result is None or not result.finish_marker:
+        return [], None
+    try:
+        evidence = json.loads(result.finish_marker)
+    except (TypeError, ValueError):
+        evidence = [result.finish_marker]
+    if not isinstance(evidence, list):
+        evidence = [evidence]
+    evidence = [str(item) for item in evidence]
+    joined = ' '.join(evidence)
+    if ('api_finished' in joined or results_api.SOURCE_NAME in joined
+            or 'Résultats DB' in joined):
+        label = 'API résultats'
+    elif 'Archive locale' in joined:
+        label = 'Archive locale'
+    else:
+        label = 'Flux 888Starz'
+    return evidence, label
+
+
+def _audit_payload(log):
+    try:
+        return json.loads(log.payload or '{}')
+    except (TypeError, ValueError):
+        return {}
+
+
+@api_bp.route('/api/results/coupons')
+@_api_login_required
+def api_results_coupons():
+    user = _current_user()
+    try:
+        limit = max(1, min(20, int(request.args.get('limit', 10))))
+    except (TypeError, ValueError):
+        return jsonify(success=False, error='Limite invalide.'), 400
+    coupons = (TrackingCoupon.query.filter_by(user_id=user.id)
+               .order_by(TrackingCoupon.created_at.desc(), TrackingCoupon.id.desc())
+               .limit(limit).all())
+    picks_by_coupon = {coupon.id: coupon.picks.order_by(TrackedPrediction.id.asc()).all()
+                       for coupon in coupons}
+    match_ids = {pick.match_id for picks in picks_by_coupon.values() for pick in picks}
+    results = {}
+    audits = {}
+    if match_ids:
+        results = {row.match_id: row for row in TrackingMatchResult.query
+                   .filter(TrackingMatchResult.match_id.in_(match_ids)).all()}
+        for log in (VeritasAuditLog.query
+                    .filter(VeritasAuditLog.entity_type == 'match',
+                            VeritasAuditLog.entity_id.in_(match_ids),
+                            VeritasAuditLog.event.in_(('result_score_backfilled',
+                                                       'result_score_corrected')))
+                    .order_by(VeritasAuditLog.id.desc()).all()):
+            audits.setdefault(log.entity_id, []).append(log)
+
+    output = []
+    for coupon in coupons:
+        picks = []
+        for pick in picks_by_coupon.get(coupon.id, []):
+            result = results.get(pick.match_id)
+            evidence, source_label = _finish_evidence(result)
+            logs = audits.get(pick.match_id, [])
+            correction = next((log for log in logs
+                               if log.event == 'result_score_corrected'), None)
+            backfilled = next((log for log in logs
+                               if log.event == 'result_score_backfilled'), None)
+            detail = _audit_payload(correction or backfilled) if (correction or backfilled) else {}
+            if correction or backfilled:
+                # Le score retenu vient de l'API, même si la fin a été prouvée
+                # par le flux : la source affichée doit le dire.
+                source_label = 'API résultats'
+            home_score = result.home_score if result else pick.home_score
+            away_score = result.away_score if result else pick.away_score
+            finished = bool(result and result.finish_marker)
+            picks.append({
+                'match_id': pick.match_id, 'home': pick.home, 'away': pick.away,
+                'league': pick.league, 'kickoff': _iso(pick.kickoff),
+                'market': pick.market, 'selection': pick.selection,
+                'status': pick.status, 'settled_at': _iso(pick.settled_at),
+                'home_score': home_score, 'away_score': away_score,
+                'finished': finished,
+                'source': source_label or ('En attente' if not finished else 'Preuve sans score'),
+                'evidence': evidence,
+                'corrected': bool(correction),
+                'corrected_from': detail.get('stored') if correction else None,
+                'corrected_to': detail.get('adopted') if correction else None,
+            })
+        output.append({
+            'id': coupon.id, 'code': coupon.code, 'status': coupon.status,
+            'market': coupon.market, 'match_count': coupon.match_count,
+            'created_at': _iso(coupon.created_at), 'picks': picks,
+        })
+    return jsonify(success=True, coupons=output,
+                   generated_at=_iso(results_api.utcnow()))
 
 
 @api_bp.route('/api/app/config')

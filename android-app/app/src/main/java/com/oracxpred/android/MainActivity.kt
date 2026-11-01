@@ -4461,6 +4461,7 @@ class MainActivity : Activity() {
         clearContent()
         sectionTitle("Paramètres et sécurité", "Apparence, alertes, mot de passe et session")
         content.addView(actionGroup(listOf(
+            menuRow(R.drawable.ic_trophy, "Résultats", "Scores récents et vérification des coupons") { showResults() },
             menuRow(R.drawable.ic_help, "Tutoriel de prise en main", "Revoir la visite guidée") { launchTutorial() },
             menuRow(R.drawable.ic_theme, "Apparence", "Mode clair ou sombre · ${themeModeLabel()}") { showThemeDialog("settings") },
             menuRow(R.drawable.ic_update, "Vérifier la mise à jour", "Version installée · ${installedVersionName()}") { checkAppUpdateManually() },
@@ -4473,6 +4474,260 @@ class MainActivity : Activity() {
         val version = installedVersionName()
         content.addView(messageCard("ORACXPRED Android · version $version\nVos données restent liées à votre compte ORACXPRED."), fullWidth().also { it.bottomMargin = dp(14) })
         content.addView(dangerButton("Se déconnecter") { logout() }, fullWidth())
+    }
+
+    private fun showResults(tab: String = "scores", dayOffset: Int = 0,
+                            league: String = "Toutes", query: String = "") {
+        if (!hasSession()) { showLogin("Connectez-vous pour consulter les résultats."); return }
+        updateNavActive("profile")
+        clearContent()
+        sectionTitle("Résultats", "Scores récents et vérification des coupons")
+
+        val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        tabs.addView(
+            (if (tab == "scores") actionButton("Scores") { showResults("scores", dayOffset, league, query) }
+             else secondaryButton("Scores") { showResults("scores", dayOffset, league, query) }),
+            LinearLayout.LayoutParams(0, dp(48), 1f))
+        tabs.addView(
+            (if (tab == "coupons") actionButton("Mes coupons") { showResults("coupons") }
+             else secondaryButton("Mes coupons") { showResults("coupons") }),
+            LinearLayout.LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(8) })
+        content.addView(tabs, fullWidth().also { it.bottomMargin = dp(14) })
+
+        if (tab == "coupons") showResultsCoupons() else showResultsScores(dayOffset, league, query)
+    }
+
+    private fun showResultsScores(dayOffset: Int, league: String, query: String) {
+        val calendar = java.util.Calendar.getInstance()
+        calendar.add(java.util.Calendar.DAY_OF_YEAR, -dayOffset)
+        val day = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(calendar.time)
+
+        val dayRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        dayRow.addView(
+            (if (dayOffset == 0) actionButton("Aujourd'hui") { showResults("scores", 0, league, query) }
+             else secondaryButton("Aujourd'hui") { showResults("scores", 0, league, query) }),
+            LinearLayout.LayoutParams(0, dp(46), 1f))
+        dayRow.addView(
+            (if (dayOffset == 1) actionButton("Hier") { showResults("scores", 1, league, query) }
+             else secondaryButton("Hier") { showResults("scores", 1, league, query) }),
+            LinearLayout.LayoutParams(0, dp(46), 1f).apply { leftMargin = dp(8) })
+        content.addView(dayRow, fullWidth().also { it.bottomMargin = dp(10) })
+
+        val search = inputField().apply {
+            hint = "Rechercher une équipe ou une ligue"
+            setText(query)
+            setSingleLine(true)
+        }
+        content.addView(search, fullWidth().also { it.bottomMargin = dp(8) })
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        actions.addView(secondaryButton("Rechercher") {
+            showResults("scores", dayOffset, league, search.text.toString().trim())
+        }, LinearLayout.LayoutParams(0, dp(46), 1f))
+        actions.addView(secondaryButton("Actualiser") {
+            showResults("scores", dayOffset, league, query)
+        }, LinearLayout.LayoutParams(0, dp(46), 1f).apply { leftMargin = dp(8) })
+        content.addView(actions, fullWidth().also { it.bottomMargin = dp(10) })
+
+        val filterHost = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(filterHost, fullWidth())
+        val listHost = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(listHost, fullWidth())
+
+        val params = buildList {
+            add("date=$day")
+            if (league != "Toutes") add("league=${URLEncoder.encode(league, "UTF-8")}")
+            if (query.isNotBlank()) add("q=${URLEncoder.encode(query, "UTF-8")}")
+        }.joinToString("&")
+        request("Chargement des résultats…", { api.get("/api/results?$params") }) { result ->
+            val json = result.jsonOrNull()
+            if (!result.ok || json?.optBoolean("success") != true) {
+                listHost.addView(messageCard(result.errorMessage("Résultats indisponibles.")),
+                    fullWidth().also { it.topMargin = dp(8) })
+                return@request
+            }
+            val leagues = json.optJSONArray("leagues")?.let { array ->
+                (0 until array.length()).mapNotNull { array.optString(it).takeIf(String::isNotBlank) }
+            } ?: emptyList()
+            if (league != "Toutes" && leagues.none { it == league }) {
+                // La ligue filtrée n'existe pas dans ce jour : on revient à toutes.
+                showResults("scores", dayOffset, "Toutes", query)
+                return@request
+            }
+            val spinnerItems = listOf("Toutes") + leagues
+            val leagueSpinner = spinner(spinnerItems, "Filtrer par ligue")
+            leagueSpinner.setSelection(spinnerItems.indexOf(league).coerceAtLeast(0))
+            filterHost.addView(leagueSpinner, fullWidth().also { it.bottomMargin = dp(6) })
+            filterHost.addView(secondaryButton("Appliquer cette ligue") {
+                showResults("scores", dayOffset, leagueSpinner.selectedItem?.toString() ?: "Toutes", query)
+            }, fullWidth().also { it.bottomMargin = dp(10) })
+
+            val counts = json.optJSONObject("counts") ?: JSONObject()
+            val rows = json.optJSONArray("results") ?: JSONArray()
+            val truncated = counts.optInt("truncated")
+            val meta = "Source : API résultats · ${counts.optInt("final")} terminé(s) · " +
+                "${counts.optInt("live")} en cours" +
+                if (truncated > 0) " · $truncated plus ancien(s) non affiché(s)" else ""
+            listHost.addView(label(meta, 11f, MUTED).withMargin(bottom = 8))
+            if (rows.length() == 0) {
+                listHost.addView(messageCard(
+                    if (query.isNotBlank() || league != "Toutes") "Aucun résultat ne correspond à ces filtres."
+                    else "Aucun résultat pour cette date."))
+                return@request
+            }
+            for (i in 0 until rows.length()) {
+                val item = rows.optJSONObject(i) ?: continue
+                val live = item.optString("state") == "live"
+                val time = item.optString("kickoff").substringAfter('T', "").take(5)
+                val ht = item.optInt("ht_home", -1)
+                val htText = if (ht >= 0) " · mi-temps $ht – ${item.optInt("ht_away", 0)}" else ""
+                val card = cardColumn()
+                val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                header.addView(label(item.optString("league"), 11f, MUTED),
+                    LinearLayout.LayoutParams(0, -2, 1f))
+                header.addView(label(if (live) "EN COURS" else "TERMINÉ", 10f,
+                    if (live) LIME else MUTED, bold = true))
+                card.addView(header)
+                val scoreRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                scoreRow.addView(
+                    label(item.optString("home"), 14f, WHITE, bold = true).apply { gravity = Gravity.END },
+                    LinearLayout.LayoutParams(0, -2, 1f))
+                scoreRow.addView(
+                    label("${item.optInt("home_score")} – ${item.optInt("away_score")}", 20f,
+                        if (live) LIME else WHITE, bold = true).apply { gravity = Gravity.CENTER },
+                    LinearLayout.LayoutParams(dp(74), -2))
+                scoreRow.addView(label(item.optString("away"), 14f, WHITE, bold = true),
+                    LinearLayout.LayoutParams(0, -2, 1f))
+                card.addView(scoreRow, fullWidth().also { it.topMargin = dp(8) })
+                card.addView(label("$time$htText", 11f, MUTED).withMargin(top = 6))
+                card.isClickable = true
+                card.setOnClickListener {
+                    AlertDialog.Builder(this)
+                        .setTitle("${item.optString("home")} – ${item.optString("away")}")
+                        .setMessage("${item.optString("league")}\n" +
+                            "Score : ${item.optInt("home_score")} – ${item.optInt("away_score")}\n" +
+                            "Coup d'envoi : $time$htText\n" +
+                            "État : ${if (live) "en cours (score provisoire)" else "terminé (score final)"}\n" +
+                            "Identifiant : ${item.optString("id")}")
+                        .setPositiveButton("Fermer", null).show()
+                }
+                listHost.addView(card, fullWidth().also { it.bottomMargin = dp(8) })
+            }
+        }
+    }
+
+    private fun showResultsCoupons() {
+        request("Chargement des coupons…", { api.get("/api/results/coupons?limit=10") }) { result ->
+            val json = result.jsonOrNull()
+            if (!result.ok || json?.optBoolean("success") != true) {
+                content.addView(messageCard(result.errorMessage("Coupons indisponibles.")),
+                    fullWidth().also { it.topMargin = dp(8) })
+                return@request
+            }
+            val coupons = json.optJSONArray("coupons") ?: JSONArray()
+            content.addView(secondaryButton("Actualiser") { showResults("coupons") },
+                fullWidth().also { it.bottomMargin = dp(10) })
+            content.addView(messageCard("Chaque coupon est réglé sur un score prouvé. La source indique d'où vient la preuve : flux 888Starz, API résultats ou archive locale. Une correction par total le plus élevé est signalée."),
+                fullWidth().also { it.bottomMargin = dp(10) })
+            if (coupons.length() == 0) {
+                content.addView(messageCard("Aucun coupon enregistré pour ce compte."))
+                return@request
+            }
+            for (i in 0 until coupons.length()) {
+                val coupon = coupons.optJSONObject(i) ?: continue
+                val card = cardColumn()
+                val header = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                header.addView(label(coupon.optString("code"), 15f, WHITE, bold = true),
+                    LinearLayout.LayoutParams(0, -2, 1f))
+                header.addView(label(couponStatusLabel(coupon.optString("status")), 10f,
+                    couponStatusColor(coupon.optString("status")), bold = true))
+                card.addView(header)
+                val createdRaw = coupon.optString("created_at")
+                val created = if (createdRaw.length >= 16)
+                    createdRaw.substring(0, 10) + " · " + createdRaw.substring(11, 16) else createdRaw
+                card.addView(label("Créé le $created · ${coupon.optInt("match_count")} sélection(s)",
+                    11f, MUTED).withMargin(top = 4))
+
+                val picks = coupon.optJSONArray("picks") ?: JSONArray()
+                for (j in 0 until picks.length()) {
+                    val pick = picks.optJSONObject(j) ?: continue
+                    val box = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(dp(12), dp(10), dp(12), dp(10))
+                        background = softBox(12)
+                    }
+                    box.addView(label("${pick.optString("home")} – ${pick.optString("away")}",
+                        13f, WHITE, bold = true))
+                    val finished = pick.optBoolean("finished")
+                    val score = if (pick.isNull("home_score") || pick.isNull("away_score"))
+                        "Score indisponible"
+                    else "${pick.optInt("home_score")} – ${pick.optInt("away_score")}"
+                    box.addView(label("$score · ${if (finished) "Terminé" else "En attente"} · ${pick.optString("source")}",
+                        12f, if (finished) LIME else MUTED).withMargin(top = 4))
+                    box.addView(label("${pick.optString("market")} · ${pick.optString("selection")} · ${pickStatusLabel(pick.optString("status"))}",
+                        11f, MUTED).withMargin(top = 4))
+                    if (pick.optBoolean("corrected")) {
+                        val from = pick.optJSONArray("corrected_from")
+                        val to = pick.optJSONArray("corrected_to")
+                        if (from != null && to != null && from.length() == 2 && to.length() == 2) {
+                            box.addView(label("Corrigé par le total le plus élevé : ${from.optInt(0)}-${from.optInt(1)} → ${to.optInt(0)}-${to.optInt(1)}",
+                                11f, ACCENT_DARK, bold = true).withMargin(top = 4))
+                        }
+                    }
+                    val evidence = pick.optJSONArray("evidence")
+                    if (evidence != null && evidence.length() > 0) {
+                        val lines = (0 until evidence.length())
+                            .mapNotNull { evidence.optString(it).takeIf(String::isNotBlank) }
+                        box.addView(secondaryButton("Voir la preuve") {
+                            AlertDialog.Builder(this)
+                                .setTitle("Preuve du score")
+                                .setMessage("${pick.optString("home")} – ${pick.optString("away")}\n\n" +
+                                    lines.joinToString("\n"))
+                                .setPositiveButton("Fermer", null).show()
+                        }, fullWidth().also { it.topMargin = dp(8) })
+                    }
+                    card.addView(box, fullWidth().also { it.topMargin = dp(8) })
+                }
+                content.addView(card, fullWidth().also { it.bottomMargin = dp(10) })
+            }
+        }
+    }
+
+    private fun pickStatusLabel(status: String): String = when (status) {
+        "won" -> "gagnée"
+        "lost" -> "perdue"
+        "pending" -> "en attente"
+        "void" -> "annulée"
+        "half_won" -> "demi-gagnée"
+        "half_lost" -> "demi-perdue"
+        "unverifiable" -> "non vérifiable"
+        "review_required" -> "en revue"
+        "unknown" -> "inconnue"
+        else -> status.ifBlank { "en attente" }
+    }
+
+    private fun couponStatusLabel(status: String): String = when (status) {
+        "won" -> "GAGNÉ"
+        "lost" -> "PERDU"
+        "pending" -> "EN ATTENTE"
+        "void" -> "ANNULÉ"
+        "half_won" -> "DEMI-GAGNÉ"
+        "half_lost" -> "DEMI-PERDU"
+        "unverifiable" -> "NON VÉRIFIABLE"
+        "review_required" -> "EN REVUE"
+        else -> status.uppercase(java.util.Locale.FRENCH).ifBlank { "EN ATTENTE" }
+    }
+
+    private fun couponStatusColor(status: String): Int = when (status) {
+        "won", "half_won" -> LIME
+        "lost", "half_lost" -> DANGER
+        "unverifiable", "review_required" -> ACCENT_DARK
+        else -> MUTED
     }
 
     private fun showCollectorStats() {
