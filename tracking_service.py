@@ -120,12 +120,14 @@ def _settle_saved_rows(pending_pushes=None, match_pushes=None):
     """Règle les sélections dont le match possède une preuve explicite de fin.
 
     Aucune durée, aucune absence du flux et aucun score partiel ne clôt une
-    sélection : sans marqueur de fin, la ligne reste ouverte.
+    sélection : sans marqueur de fin, la ligne reste ouverte. Un coupon perdu
+    n'arrête pas le règlement : chaque sélection est examinée pour elle-même.
     """
     rows = TrackedPrediction.query.filter(
         TrackedPrediction.status.in_(store.PENDING_STATES)
     ).all()
     settled = 0
+    touched = set()
     if rows:
         results = {r.match_id: r for r in TrackingMatchResult.query.filter(
             TrackingMatchResult.match_id.in_({p.match_id for p in rows})
@@ -140,8 +142,10 @@ def _settle_saved_rows(pending_pushes=None, match_pushes=None):
                                             payload_hash=result.source_payload_hash or "")
             if outcome.get("created"):
                 settled += 1
-    _resolve_vanished_picks()
-    _refresh_coupons(pending_pushes)
+                if pick.coupon_id:
+                    touched.add(pick.coupon_id)
+    _resolve_vanished_picks(touched=touched)
+    _refresh_coupons(pending_pushes, touched)
     _notify_followed_results(match_pushes)
     return settled
 
@@ -216,7 +220,7 @@ def notify_match_results(items):
             continue
 
 
-def _resolve_vanished_picks(now=None):
+def _resolve_vanished_picks(now=None, touched=None):
     """Clôt en « non vérifiable » une sélection dont le match a quitté le flux.
 
     Ce n'est pas un résultat : ni gain ni perte n'est décidé, et aucun score
@@ -247,6 +251,9 @@ def _resolve_vanished_picks(now=None):
             continue
         pick.status = "unverifiable"
         pick.settled_by = "veritas-v1"
+        pick.settled_at = now
+        if touched is not None and pick.coupon_id:
+            touched.add(pick.coupon_id)
         store.audit(db.session, "pick_unverifiable", "prediction", pick.id, {
             "reason": "match absent du flux sans preuve de fin",
             "kickoff": kickoff.isoformat(),
@@ -258,7 +265,78 @@ def _resolve_vanished_picks(now=None):
     return resolved
 
 
-def _refresh_coupons(pending_pushes=None):
+COUPON_STATUS_LABELS = {"won": "gagné", "lost": "perdu", "void": "remboursé / nul"}
+DECIDED_COUPON_STATUSES = ("won", "lost", "void")
+OPEN_PICK_STATUSES = ("pending", "verifying")
+PICK_STATUS_LABELS = {"won": "gagnée", "lost": "perdue", "void": "annulée",
+                      "unknown": "à vérifier", "unverifiable": "non vérifiable",
+                      "review_required": "en revue", "half_won": "demi-gagnée",
+                      "half_lost": "demi-perdue"}
+
+
+def _bilan(statuses, final=True):
+    parts = [f"{statuses.count('won')} gagné(s)",
+             f"{statuses.count('lost')} perdu(s)",
+             f"{statuses.count('void')} nul(s)"]
+    if statuses.count("unverifiable"):
+        parts.append(f"{statuses.count('unverifiable')} non vérifiable(s)")
+    if statuses.count("unknown"):
+        parts.append(f"{statuses.count('unknown')} à vérifier")
+    if statuses.count("review_required"):
+        parts.append(f"{statuses.count('review_required')} en revue")
+    return f"{'Bilan' if final else 'Bilan provisoire'} : " + ", ".join(parts)
+
+
+def _late_selections(picks, announced_at, limit=3):
+    late = [pick for pick in picks
+            if pick.settled_at and announced_at and pick.settled_at > announced_at]
+    if not late:
+        return ""
+    shown = " · ".join(
+        f"{_selection_label(pick)} ({PICK_STATUS_LABELS.get(pick.status, pick.status)})"
+        for pick in late[:limit])
+    extra = len(late) - limit
+    return shown + (f" · +{extra} autre(s)" if extra > 0 else "")
+
+
+def _announce_remaining_checks(coupon, picks, statuses, pending_pushes=None):
+    """Signale que les sélections laissées ouvertes au moment du verdict sont réglées.
+
+    Le premier message part dès la perte et n'annonce donc qu'un bilan partiel.
+    Sans ce second message, l'utilisateur n'a aucun retour sur les matchs qui
+    étaient encore en cours : le coupon reste perdu, mais le reste du travail
+    de vérification doit rester visible.
+    """
+    announced = (Notification.query
+                 .filter(Notification.user_id == coupon.user_id,
+                         Notification.notification_type == "coupon_result",
+                         Notification.title.like(f"Coupon {coupon.code} : %"))
+                 .order_by(Notification.id.asc()).first())
+    detail = _late_selections(picks, announced.created_at if announced else None)
+    if not detail:
+        return
+    title = f"Coupon {coupon.code} : vérification terminée"
+    if Notification.query.filter_by(user_id=coupon.user_id, title=title,
+                                    notification_type="coupon_result").first():
+        return
+    message = (f"Les sélections restantes du coupon {coupon.code} ont été vérifiées : "
+               f"{detail}. {_bilan(statuses)}. Consultez le détail de chaque match "
+               f"dans l’historique.")
+    notification = Notification(
+        user_id=coupon.user_id, is_global=False, title=title, message=message,
+        notification_type="coupon_result", priority="normal", display_duration=8000,
+        is_read=False, created_by=coupon.user_id,
+    )
+    db.session.add(notification)
+    if pending_pushes is not None:
+        pending_pushes.append({
+            "user_id": coupon.user_id, "code": coupon.code,
+            "status": "final", "title": title, "message": message,
+            "notification": notification,
+        })
+
+
+def _refresh_coupons(pending_pushes=None, touched=None):
     for coupon in TrackingCoupon.query.all():
         previous_status = coupon.status
         coupon_picks = list(coupon.picks.all())
@@ -278,17 +356,19 @@ def _refresh_coupons(pending_pushes=None):
             coupon.status = "unknown"
         else:
             coupon.status = "pending"
-        if (coupon.user_id and coupon.status in ("won", "lost", "void")
-                and previous_status not in ("won", "lost", "void")):
-            status_labels = {"won": "gagné", "lost": "perdu", "void": "remboursé / nul"}
-            title = f"Coupon {coupon.code} : {status_labels[coupon.status]}"
+        if not coupon.user_id or coupon.status not in DECIDED_COUPON_STATUSES:
+            continue
+        open_count = sum(1 for status in statuses if status in OPEN_PICK_STATUSES)
+        if previous_status not in DECIDED_COUPON_STATUSES:
+            title = f"Coupon {coupon.code} : {COUPON_STATUS_LABELS[coupon.status]}"
             # La première sélection perdue suffit à faire perdre le coupon :
             # le message nomme donc le pari fautif plutôt que de compter les échecs.
             lost_detail = _lost_selection_summary(coupon_picks) if coupon.status == "lost" else ""
-            message = (f"Votre coupon {coupon.code} est {status_labels[coupon.status]}. "
-                       f"{lost_detail}"
-                       f"Bilan : {statuses.count('won')} gagné(s), {statuses.count('lost')} perdu(s), "
-                       f"{statuses.count('void')} nul(s). Consultez le détail de chaque match dans l’historique.")
+            message = (f"Votre coupon {coupon.code} est {COUPON_STATUS_LABELS[coupon.status]}. "
+                       f"{lost_detail}{_bilan(statuses, final=not open_count)}"
+                       + (f" ; {open_count} sélection(s) encore en vérification." if open_count
+                          else ".")
+                       + " Consultez le détail de chaque match dans l’historique.")
             duplicate = Notification.query.filter_by(
                 user_id=coupon.user_id, title=title, notification_type="coupon_result").first()
             if not duplicate:
@@ -304,6 +384,8 @@ def _refresh_coupons(pending_pushes=None):
                         "status": coupon.status, "title": title, "message": message,
                         "notification": notification,
                     })
+        elif not open_count and coupon.id in (touched or ()):
+            _announce_remaining_checks(coupon, coupon_picks, statuses, pending_pushes)
     return None
 
 
