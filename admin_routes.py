@@ -445,7 +445,9 @@ def admin_remove_prediction_credits(user_id):
 @require_admin
 def admin_activity():
     """Journal consolidé des actions admin et mouvements de crédits."""
-    from flask import escape
+    # html.escape (str) et non flask.escape (Markup) : concaténer du Markup
+    # avec nos balises ré-échappe tout le fragment, y compris le <tr>.
+    from html import escape
 
     user_filter = request.args.get('user', '').strip()
     try:
@@ -501,7 +503,7 @@ def admin_activity():
 @require_admin
 def admin_surveillance():
     """Surveillance quotidienne : connexions, temps, prédictions et validation."""
-    from flask import escape
+    from html import escape
     from surveillance import build_daily_report, parse_day
 
     day = parse_day(request.args.get('day'))

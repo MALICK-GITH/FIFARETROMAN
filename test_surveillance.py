@@ -205,6 +205,25 @@ class SurveillancePageCase(PresenceCase):
         response = self.client_for(self.user).get('/admin/surveillance')
         self.assertEqual(response.status_code, 302)
 
+    def test_page_rows_are_html_not_escaped_text(self):
+        db.session.add(SystemLog(action_type='user_login', user_id=self.user.id,
+                                 message='Connexion: alice', created_at=at(9, 0)))
+        db.session.commit()
+        html = self.client_for(self.admin).get(
+            '/admin/surveillance?day=2026-10-31').get_data(as_text=True)
+        self.assertNotIn('&lt;tr&gt;', html)
+        self.assertIn('<tr><td><b>alice</b>', html)
+
+    def test_activity_page_rows_are_html_not_escaped_text(self):
+        db.session.add(SystemLog(action_type='admin_action', user_id=self.user.id,
+                                 admin_id=self.admin.id, message='Action test',
+                                 created_at=at(9, 0)))
+        db.session.commit()
+        html = self.client_for(self.admin).get(
+            '/admin/activity').get_data(as_text=True)
+        self.assertNotIn('&lt;tr&gt;', html)
+        self.assertIn('Action test', html)
+
 
 if __name__ == '__main__':
     unittest.main()
