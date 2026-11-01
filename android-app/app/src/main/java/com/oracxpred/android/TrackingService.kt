@@ -9,6 +9,9 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
+import java.net.CookieManager
+import java.net.CookiePolicy
+import java.net.URL
 
 /**
  * Garde le suivi actif en permanence, même application fermée.
@@ -49,10 +52,24 @@ class TrackingService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        // Sans session locale, il n'y a rien à suivre : le démarrage au boot
+        // ne doit pas laisser une notification permanente à un compte déconnecté.
+        if (!hasSession()) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         NotificationScheduler.initialize(this)
         NotificationScheduler.scheduleImmediate(this)
         return START_STICKY
     }
+
+    private fun hasSession(): Boolean = runCatching {
+        val cookies = CookieManager(null, CookiePolicy.ACCEPT_ORIGINAL_SERVER)
+        CookieVault(this).restore(cookies, URL(SERVER_ORIGIN))
+        cookies.cookieStore.getCookies().any {
+            it.name == "persistent_session_token" || it.name == "session"
+        }
+    }.getOrDefault(false)
 
     private fun ensureChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return

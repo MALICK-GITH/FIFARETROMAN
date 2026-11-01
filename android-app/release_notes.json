@@ -1,4 +1,9 @@
 {
+  "1.5.30": [
+    "Consommation de batterie réduite : moins d'appels au serveur en arrière-plan",
+    "L'appareil et les préférences ne se resynchronisent plus toutes les 15 minutes",
+    "Le suivi s'arrête tout seul quand aucun compte n'est connecté"
+  ],
   "1.5.29": [
     "Le suivi reste actif en permanence, même application fermée",
     "Notification discrète « Suivi ORACXPRED actif »",

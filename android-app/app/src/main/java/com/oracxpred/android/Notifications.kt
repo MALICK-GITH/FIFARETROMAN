@@ -60,6 +60,10 @@ private const val KEY_ANALYSIS_IDS = "seen_analysis_ids"
 private const val KEY_ANALYSIS_INITIALIZED = "analysis_initialized"
 private const val KEY_HANDLED_EVENTS = "handled_push_events"
 private const val KEY_PUSH_PREFERENCES = "push_preferences"
+private const val KEY_LAST_CHECK = "last_check_epoch"
+private const val KEY_LAST_DEVICE_REGISTER = "last_device_register_epoch"
+private const val KEY_LAST_PREFS_SYNC = "last_prefs_sync_epoch"
+private const val KEY_LAST_CREDITS_CHECK = "last_credits_check_epoch"
 private const val HANDLED_EVENT_TTL_MS = 7L * 24L * 60L * 60L * 1000L
 private const val HANDLED_EVENT_LIMIT = 400
 private val PUSH_PREFERENCE_KEYS = listOf(
@@ -83,6 +87,18 @@ internal class NotificationStore(context: Context) {
 
     fun autoStartPrompted(): Boolean = prefs.getBoolean(KEY_AUTO_START_PROMPTED, false)
     fun markAutoStartPrompted() = prefs.edit().putBoolean(KEY_AUTO_START_PROMPTED, true).apply()
+
+    fun lastCheckEpoch(): Long = prefs.getLong(KEY_LAST_CHECK, 0L)
+    fun markCheck(epoch: Long) = prefs.edit().putLong(KEY_LAST_CHECK, epoch).apply()
+
+    fun lastDeviceRegisterEpoch(): Long = prefs.getLong(KEY_LAST_DEVICE_REGISTER, 0L)
+    fun markDeviceRegistered(epoch: Long) = prefs.edit().putLong(KEY_LAST_DEVICE_REGISTER, epoch).apply()
+
+    fun lastPrefsSyncEpoch(): Long = prefs.getLong(KEY_LAST_PREFS_SYNC, 0L)
+    fun markPrefsSynced(epoch: Long) = prefs.edit().putLong(KEY_LAST_PREFS_SYNC, epoch).apply()
+
+    fun lastCreditsCheckEpoch(): Long = prefs.getLong(KEY_LAST_CREDITS_CHECK, 0L)
+    fun markCreditsChecked(epoch: Long) = prefs.edit().putLong(KEY_LAST_CREDITS_CHECK, epoch).apply()
 
     fun followedMatches(): List<FollowedMatch> {
         val raw = prefs.getString(KEY_FOLLOWED, "[]").orEmpty()
@@ -263,6 +279,10 @@ internal class NotificationStore(context: Context) {
             .remove(KEY_ANALYSIS_INITIALIZED)
             .remove(KEY_HANDLED_EVENTS)
             .remove(KEY_PUSH_PREFERENCES)
+            .remove(KEY_LAST_CHECK)
+            .remove(KEY_LAST_DEVICE_REGISTER)
+            .remove(KEY_LAST_PREFS_SYNC)
+            .remove(KEY_LAST_CREDITS_CHECK)
             .apply()
     }
 }
@@ -712,6 +732,10 @@ internal object NotificationScheduler {
     private const val KICKOFF_MATCH_ID = "match_id"
     private const val KICKOFF_EPOCH = "kickoff_epoch"
     private const val KICKOFF_VALIDITY_MS = 45L * 60L * 1000L
+    private const val IMMEDIATE_MIN_GAP_MS = 10L * 60L * 1000L
+    internal const val DEVICE_REGISTER_INTERVAL_MS = 6L * 60L * 60L * 1000L
+    internal const val PREFS_SYNC_INTERVAL_MS = 24L * 60L * 60L * 1000L
+    internal const val CREDITS_CHECK_INTERVAL_MS = 30L * 60L * 1000L
 
     private val networkConstraints = Constraints.Builder()
         .setRequiredNetworkType(NetworkType.CONNECTED)
@@ -754,6 +778,15 @@ internal object NotificationScheduler {
     }
 
     fun scheduleImmediate(context: Context) {
+        // Chaque ouverture de l'application, chaque retour au premier plan et
+        // chaque redémarrage du service relançait une vérification complète
+        // (quatre appels réseau). Un passage toutes les dix minutes suffit :
+        // les push FCM restent immédiats et le cycle périodique continue.
+        val store = NotificationStore(context)
+        val now = System.currentTimeMillis()
+        val last = store.lastCheckEpoch()
+        if (last > 0L && now - last < IMMEDIATE_MIN_GAP_MS) return
+        store.markCheck(now)
         val request = OneTimeWorkRequestBuilder<NotificationWorker>()
             .setConstraints(networkConstraints)
             .build()
@@ -843,10 +876,20 @@ internal class NotificationWorker(appContext: Context, params: WorkerParameters)
             return Result.success()
         }
         val api = ApiClient(cookies)
+        val now = System.currentTimeMillis()
+        store.markCheck(now)
         // Le jeton est stable par installation : le serveur peut ainsi rattacher
-        // l’appareil au compte même après une reconnexion ou un redémarrage.
-        DeviceRegistrar.register(context, api)
-        syncPreferences(store, api)
+        // l'appareil au compte même après une reconnexion ou un redémarrage.
+        // L'enregistrement et les préférences changeaient rarement : les
+        // renvoyer toutes les quinze minutes réveillait la radio pour rien.
+        if (now - store.lastDeviceRegisterEpoch() >= NotificationScheduler.DEVICE_REGISTER_INTERVAL_MS) {
+            DeviceRegistrar.register(context, api)
+            store.markDeviceRegistered(now)
+        }
+        if (now - store.lastPrefsSyncEpoch() >= NotificationScheduler.PREFS_SYNC_INTERVAL_MS) {
+            syncPreferences(store, api)
+            store.markPrefsSynced(now)
+        }
 
         val tracking = runCatching { api.get("/api/tracking/data?status=all&limit=500") }.getOrNull()
         val trackingJson = tracking?.takeIf { it.ok }?.jsonOrNull()
@@ -866,7 +909,12 @@ internal class NotificationWorker(appContext: Context, params: WorkerParameters)
         }
 
         checkCouponResults(context, store, api)
-        checkCreditBalance(context, store, api)
+        // Le solde ne bouge qu'à l'utilisation d'une prédiction : inutile de le
+        // demander à chaque réveil. Les alertes de crédit restent dans la demi-heure.
+        if (now - store.lastCreditsCheckEpoch() >= NotificationScheduler.CREDITS_CHECK_INTERVAL_MS) {
+            checkCreditBalance(context, store, api)
+            store.markCreditsChecked(now)
+        }
         NotificationScheduler.syncKickoffSchedules(context)
         return Result.success()
     }
