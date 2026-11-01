@@ -50,6 +50,7 @@ internal const val ROUTE_SUBSCRIPTION = "subscription"
 internal const val ROUTE_NOTIFICATIONS = "notifications"
 
 private const val KEY_PERMISSION_PROMPTED = "permission_prompted"
+private const val KEY_AUTO_START_PROMPTED = "auto_start_prompted"
 private const val KEY_FOLLOWED = "followed_matches"
 private const val KEY_KICKOFF_NOTIFIED = "kickoff_notified"
 private const val KEY_COUPONS = "tracked_coupons"
@@ -79,6 +80,9 @@ internal class NotificationStore(context: Context) {
 
     fun permissionPrompted(): Boolean = prefs.getBoolean(KEY_PERMISSION_PROMPTED, false)
     fun markPermissionPrompted() = prefs.edit().putBoolean(KEY_PERMISSION_PROMPTED, true).apply()
+
+    fun autoStartPrompted(): Boolean = prefs.getBoolean(KEY_AUTO_START_PROMPTED, false)
+    fun markAutoStartPrompted() = prefs.edit().putBoolean(KEY_AUTO_START_PROMPTED, true).apply()
 
     fun followedMatches(): List<FollowedMatch> {
         val raw = prefs.getString(KEY_FOLLOWED, "[]").orEmpty()

@@ -480,6 +480,24 @@ class MainActivity : Activity() {
             }
         }
         maybeRequestNotificationPermission()
+        maybeRequestAutoStart()
+    }
+
+    private fun maybeRequestAutoStart() {
+        if (!hasSession()) return
+        if (!NotificationHelper.notificationsEnabled(this)) return
+        if (!BackgroundReliability.batteryOptimized(this)) return
+        val store = NotificationStore(this)
+        if (store.autoStartPrompted()) return
+        store.markAutoStartPrompted()
+        AlertDialog.Builder(this)
+            .setTitle("Alertes sans ouvrir l’application")
+            .setMessage("Comme WhatsApp, ORACXPRED peut se rallumer seul après un redémarrage " +
+                    "et vérifier les résultats en arrière-plan. Autorisez le démarrage " +
+                    "automatique et retirez la limite de batterie.")
+            .setNegativeButton("Plus tard", null)
+            .setPositiveButton("Configurer") { _, _ -> showAutoStartDialog() }
+            .show()
     }
 
     private fun createShell() {
@@ -4481,12 +4499,38 @@ class MainActivity : Activity() {
             menuRow(R.drawable.ic_bell, "Alertes ORACXPRED", "Choisir les notifications dans Android") {
                 NotificationHelper.openNotificationSettings(this)
             },
+            menuRow(
+                R.drawable.ic_bolt,
+                "Démarrage automatique",
+                if (BackgroundReliability.batteryOptimized(this)) "Batterie limitée · autoriser l’arrière-plan"
+                else "Reprend seul après un redémarrage"
+            ) { showAutoStartDialog() },
             menuRow(R.drawable.ic_person, "Informations du compte", "Nom, e-mail et photo") { openPortal("/profile") },
             menuRow(R.drawable.ic_shield, "Mot de passe", "Modifier depuis Mon profil") { openPortal("/profile") },
         )), fullWidth().also { it.bottomMargin = dp(16) })
         val version = installedVersionName()
         content.addView(messageCard("ORACXPRED Android · version $version\nVos données restent liées à votre compte ORACXPRED."), fullWidth().also { it.bottomMargin = dp(14) })
         content.addView(dangerButton("Se déconnecter") { logout() }, fullWidth())
+    }
+
+    private fun showAutoStartDialog() {
+        val limited = BackgroundReliability.batteryOptimized(this)
+        AlertDialog.Builder(this)
+            .setTitle("Démarrage automatique")
+            .setMessage(
+                "ORACXPRED doit pouvoir se rallumer seul, comme WhatsApp, même si " +
+                "personne ne l’ouvre après un redémarrage.\n\n" +
+                "1. Autorisez ORACXPRED dans le gestionnaire de démarrage automatique " +
+                "du téléphone (sur Infinix et TECNO : Phone Master → Démarrage automatique).\n" +
+                "2. Choisissez « Ne pas optimiser » pour la batterie.\n" +
+                "3. Verrouillez ORACXPRED dans les applications récentes (icône cadenas).\n\n" +
+                if (limited) "État : la batterie limite encore l’application."
+                else "État : la batterie autorise déjà l’application en arrière-plan."
+            )
+            .setPositiveButton("Démarrage auto") { _, _ -> BackgroundReliability.openAutoStartSettings(this) }
+            .setNeutralButton("Batterie") { _, _ -> BackgroundReliability.openBatterySettings(this) }
+            .setNegativeButton("Fermer", null)
+            .show()
     }
 
     private fun showResults(tab: String = "scores", dayOffset: Int = 0,

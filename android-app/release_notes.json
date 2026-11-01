@@ -1,4 +1,9 @@
 {
+  "1.5.28": [
+    "L'application reprend seule après un redémarrage du téléphone",
+    "Réglage « Démarrage automatique » pour Infinix et TECNO",
+    "Le jeton de notification est réenregistré sans ouvrir l'application"
+  ],
   "1.5.27": [
     "Page Résultats : les matchs terminés s'affichent en premier",
     "Un score non confirmé est marqué « score provisoire » au lieu de « en cours »",
