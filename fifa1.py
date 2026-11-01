@@ -5992,6 +5992,7 @@ ADMIN_DASHBOARD_TEMPLATE = """<!DOCTYPE html>
         <div class="top-links">
             <a href="/">← Retour au site</a>
             <a href="/admin/users">👥 Gestion des comptes</a>
+            <a href="/admin/notifications">🔔 Notifications</a>
             <a href="/admin/logout">Déconnexion</a>
         </div>
     </div>

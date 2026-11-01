@@ -5492,6 +5492,7 @@ class MainActivity : Activity() {
         detail("Dernière connexion", adminMoment(user.optString("last_login_at")))
         detail("Dernière activité", adminMoment(user.optString("last_seen_at")))
         val actions = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        actions.addView(secondaryButton("Envoyer un message") { promptAdminNotification(userId, username) }, fullWidth().also { it.topMargin = dp(4) })
         if (!isAdmin) {
             actions.addView(secondaryButton("+10 crédits") { updateAdminCredits(userId, 10) }, fullWidth().also { it.topMargin = dp(4) })
             actions.addView(secondaryButton("+20 crédits") { updateAdminCredits(userId, 20) }, fullWidth().also { it.topMargin = dp(4) })
@@ -5882,21 +5883,40 @@ class MainActivity : Activity() {
     }
 
     private fun createAdminNotification() {
+        composeAdminNotification(targetUserId = null, targetName = null)
+    }
+
+    private fun promptAdminNotification(userId: Int, username: String) {
+        composeAdminNotification(targetUserId = userId, targetName = username)
+    }
+
+    /** Un même formulaire envoie soit à tous les comptes, soit à un seul. */
+    private fun composeAdminNotification(targetUserId: Int?, targetName: String?) {
         val title = inputField().apply { hint = "Titre" }
         val message = inputField().apply { hint = "Message"; minLines = 3 }
         val fields = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), 0, dp(20), 0); addView(title); addView(message) }
-        AlertDialog.Builder(this).setTitle("Notification globale").setView(fields)
-            .setNegativeButton("Annuler", null).setPositiveButton("Créer", null).create().also { dialog ->
+        val toOneAccount = targetUserId != null
+        AlertDialog.Builder(this)
+            .setTitle(if (toOneAccount) "Message à $targetName" else "Notification globale")
+            .setMessage(if (toOneAccount) "Ce message n’arrive que sur ce compte."
+            else "Cette annonce n’arrive que sur les comptes déjà inscrits.")
+            .setView(fields)
+            .setNegativeButton("Annuler", null).setPositiveButton("Envoyer", null).create().also { dialog ->
                 dialog.setOnShowListener {
                     dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                         if (title.text.isBlank() || message.text.isBlank()) { title.error = "Titre requis"; return@setOnClickListener }
                         val body = JSONObject().put("title", title.text.toString()).put("message", message.text.toString())
-                            .put("priority", "normal").put("type", "info").put("display_duration", 5000).put("is_global", true)
-                        request("Création de la notification…", { api.post("/admin/notification/create", body) }) { result ->
-                            Toast.makeText(this, result.jsonOrNull()?.optString("success")?.let { if (it == "true") "Notification créée." else null }
-                                ?: result.errorMessage("Création refusée ou accès administrateur requis."), Toast.LENGTH_LONG).show()
+                            .put("priority", "normal").put("type", "info").put("display_duration", 5000)
+                            .put("is_global", !toOneAccount)
+                        if (targetUserId != null) body.put("user_id", targetUserId)
+                        request("Envoi de la notification…", { api.post("/admin/notification/create", body) }) { result ->
+                            Toast.makeText(this, if (result.ok) {
+                                if (toOneAccount) "Message envoyé à $targetName." else "Annonce globale envoyée."
+                            } else {
+                                result.errorMessage("Envoi refusé ou accès administrateur requis.")
+                            }, Toast.LENGTH_LONG).show()
+                            if (result.ok) dialog.dismiss()
                         }
-                        dialog.dismiss()
                     }
                 }
                 dialog.show()

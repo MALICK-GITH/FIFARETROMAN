@@ -151,6 +151,44 @@ class NotificationScopeCase(unittest.TestCase):
         self.assertIn(self.recent_announcement.id, marked)
         self.assertNotIn(self.old_announcement.id, marked)
 
+    def test_admin_page_offers_global_and_targeted_delivery(self):
+        response = self.client_for(self.admin).get("/admin/notifications")
+        self.assertEqual(response.status_code, 200)
+        page = response.get_data(as_text=True)
+        self.assertIn('id="global"', page)
+        self.assertIn('id="user"', page)
+        self.assertIn("ancien · #%d" % self.old_user.id, page)
+        self.assertIn("nouveau · #%d" % self.new_user.id, page)
+
+    def test_admin_can_target_a_single_account(self):
+        with mock.patch("push_notifications.send_push_to_user") as push:
+            response = self.client_for(self.admin).post(
+                "/admin/notification/create",
+                json={"title": "Message privé", "message": "Pour un seul compte",
+                      "is_global": False, "user_id": self.old_user.id,
+                      "type": "credits"})
+        self.assertEqual(response.status_code, 200)
+        stored = Notification.query.filter_by(title="Message privé").one()
+        self.assertEqual(stored.user_id, self.old_user.id)
+        self.assertFalse(stored.is_global)
+        self.assertIn(stored.id, self.inbox_ids(self.old_user))
+        self.assertNotIn(stored.id, self.inbox_ids(self.new_user))
+        push.assert_called_once()
+        self.assertEqual(push.call_args.args[0], self.old_user.id)
+
+    def test_targeted_notification_requires_an_known_account(self):
+        client = self.client_for(self.admin)
+        missing = client.post("/admin/notification/create",
+                              json={"title": "Sans compte", "message": "Texte",
+                                    "is_global": False})
+        self.assertEqual(missing.status_code, 400)
+        unknown = client.post("/admin/notification/create",
+                              json={"title": "Compte inconnu", "message": "Texte",
+                                    "is_global": False, "user_id": 999999})
+        self.assertEqual(unknown.status_code, 404)
+        self.assertEqual(Notification.query.filter(
+            Notification.title.in_(["Sans compte", "Compte inconnu"])).count(), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

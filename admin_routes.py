@@ -40,6 +40,7 @@ def get_admin_template(name):
         templates = {
             'dashboard': ADMIN_DASHBOARD_TEMPLATE,
             'users': ADMIN_USERS_TEMPLATE,
+            'notifications': ADMIN_NOTIFICATIONS_TEMPLATE,
         }
         template = templates.get(name)
         if template and not template.startswith('<!--'):
@@ -230,6 +231,54 @@ ADMIN_USERS_TEMPLATE = """<!doctype html><html lang="fr"><head><meta charset="ut
 <form method="post" action="/admin/user/{{ user.id }}/toggle_admin"><button class="admin-action--role">Promouvoir admin</button></form>
 <form method="post" action="/admin/user/{{ user.id }}/delete" onsubmit="return confirm('Supprimer définitivement {{ user.username }} et toutes ses données ?')"><input type="hidden" name="return_to" value="/admin/users"><button class="danger" style="background:#7f1d1d;border-color:#b91c1c">Supprimer</button></form>{% endif %}</td></tr>{% endfor %}
 </tbody></table></div></main></body></html>"""
+
+
+ADMIN_NOTIFICATIONS_TEMPLATE = """<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Notifications · Admin</title>
+<style>*{box-sizing:border-box}body{font:15px system-ui;background:#0b1220;color:#e5e7eb;margin:0;padding:24px}main{max-width:900px;margin:auto}h1{line-height:1.15}h2{font-size:18px;margin:0 0 12px}a{color:#a3e635}.hint{color:#aab6c8;font-size:14px;line-height:1.5}.card{background:#111b2e;border:1px solid #263449;border-radius:14px;padding:18px;margin:0 0 18px}label{display:block;margin:0 0 12px;color:#cbd5e1;font-size:14px}input,textarea,select{display:block;width:100%;margin-top:6px;padding:10px;border-radius:8px;border:1px solid #40516b;background:#1d2b40;color:#fff;font:inherit}textarea{resize:vertical}.row{display:grid;grid-template-columns:1fr 1fr;gap:12px}.check{display:flex;align-items:center;gap:9px}.check input{width:auto;margin:0}button{margin-top:4px;padding:11px 18px;border:0;border-radius:9px;background:#a3e635;color:#0b1220;font-weight:700;font-size:15px;cursor:pointer}button:disabled{opacity:.6;cursor:default}.result{min-height:20px;margin:12px 0 0;font-size:14px}.result.ok{color:#86efac}.result.bad{color:#fecaca}.table-wrap{overflow-x:auto}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:10px;border-bottom:1px solid #263449;vertical-align:top}th{color:#a3e635;font-size:13px}small{color:#aab6c8}@media(max-width:640px){body{padding:14px 10px}.row{grid-template-columns:1fr}}</style></head><body><main>
+<p><a href="/admin/dashboard">← Administration</a> · <a href="/admin/users">Comptes</a> · <a href="/admin/push">Envois push ↗</a></p>
+<h1>Envoyer une notification</h1>
+<p class="hint">Une annonce globale n'apparaît que chez les comptes créés avant l'envoi. Un message ciblé n'arrive que sur le compte choisi. Les deux partent aussi en push sur les téléphones abonnés.</p>
+<section class="card">
+<form id="notify-form">
+<label>Titre<input id="title" maxlength="200" required placeholder="Ex. Nouvelle version disponible"></label>
+<label>Message<textarea id="message" rows="5" required placeholder="Texte du message"></textarea></label>
+<div class="row">
+<label>Type<select id="type"><option value="info">Annonce</option><option value="coupon">Coupon</option><option value="analysis">Analyse</option><option value="credits">Crédits</option><option value="match">Match</option></select></label>
+<label>Priorité<select id="priority"><option value="normal">Normale</option><option value="high">Haute</option><option value="urgent">Urgente</option></select></label>
+</div>
+<label class="check"><input type="checkbox" id="global" checked> Envoyer à tous les comptes</label>
+<label>Compte destinataire<select id="user" disabled>{% for user in users %}<option value="{{ user.id }}">{{ user.username }} · #{{ user.id }}</option>{% endfor %}</select></label>
+<button type="submit" id="send">Envoyer</button>
+<p id="result" class="result" role="status"></p>
+</form>
+</section>
+<section class="card">
+<h2>Derniers messages</h2>
+<div class="table-wrap"><table><thead><tr><th>Date</th><th>Titre</th><th>Destinataire</th><th>Type</th></tr></thead><tbody>
+{% for n in notifications %}<tr><td>{{ n.created_at.strftime('%d/%m/%Y %H:%M') if n.created_at else '—' }}</td><td>{{ n.title }}</td><td>{% if n.is_global and not n.user_id %}Tous les comptes{% else %}{{ user_names.get(n.user_id, 'Compte supprimé') }}{% endif %}</td><td>{{ n.notification_type }}</td></tr>{% else %}<tr><td colspan="4"><small>Aucun message pour le moment.</small></td></tr>{% endfor %}
+</tbody></table></div>
+</section>
+</main>
+<script>
+const globalBox=document.getElementById('global'),userSelect=document.getElementById('user'),result=document.getElementById('result');
+globalBox.addEventListener('change',function(){userSelect.disabled=globalBox.checked;});
+document.getElementById('notify-form').addEventListener('submit',async function(event){
+  event.preventDefault();
+  const payload={title:document.getElementById('title').value.trim(),message:document.getElementById('message').value.trim(),type:document.getElementById('type').value,priority:document.getElementById('priority').value,is_global:globalBox.checked,display_duration:5000};
+  if(!payload.title||!payload.message){result.textContent='Titre et message obligatoires.';result.className='result bad';return;}
+  if(!globalBox.checked){payload.user_id=Number(userSelect.value);if(!payload.user_id){result.textContent='Choisissez un compte destinataire.';result.className='result bad';return;}}
+  result.textContent='Envoi…';result.className='result';
+  document.getElementById('send').disabled=true;
+  try{
+    const response=await fetch('/admin/notification/create',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    const data=await response.json().catch(function(){return {};});
+    if(!response.ok||data.success!==true){throw new Error(data.error||'Envoi refusé.');}
+    result.textContent=payload.is_global?'Annonce globale envoyée.':'Message envoyé au compte choisi.';
+    result.className='result ok';
+    setTimeout(function(){location.reload();},900);
+  }catch(error){result.textContent=error.message;result.className='result bad';document.getElementById('send').disabled=false;}
+});
+</script></body></html>"""
 
 
 @admin_bp.route('/users')
@@ -817,8 +866,10 @@ th{background:#f9fafc;color:#5c667a;font-weight:600}
 def admin_notifications():
     """Gestion des notifications"""
     notifications = Notification.query.order_by(Notification.created_at.desc()).limit(100).all()
+    users = User.query.order_by(User.username.asc()).all()
     template = get_admin_template('notifications')
-    return render_template_string(template, notifications=notifications)
+    return render_template_string(template, notifications=notifications, users=users,
+                                  user_names={user.id: user.username for user in users})
 
 
 @admin_bp.route('/push')
@@ -870,10 +921,15 @@ def admin_create_notification():
         )
         db.session.add(notification)
     else:
-        if not user_id:
+        try:
+            user_id = int(user_id)
+        except (TypeError, ValueError):
             return jsonify({'error': 'user_id requis pour notification ciblée'}), 400
+        target = User.query.get(user_id)
+        if target is None:
+            return jsonify({'error': 'Compte destinataire introuvable.'}), 404
         notification = Notification(
-            user_id=user_id,
+            user_id=target.id,
             is_global=False,
             title=title,
             message=message,
@@ -1096,6 +1152,7 @@ def admin_matchs_collectes():
                 <a href="/admin/dashboard">🏠 Dashboard</a>
                 <a href="/admin/matchs-collectes">🎮 Matchs Collectés</a>
                 <a href="/admin/users">👥 Utilisateurs</a>
+                <a href="/admin/notifications">🔔 Notifications</a>
                 <a href="/admin/predictions">🔮 Prédictions</a>
                 <a href="/admin/activity">📜 Journal</a>
                 <a href="/admin/surveillance">🛰 Surveillance</a>
@@ -1605,5 +1662,4 @@ def admin_veritas_resolve_review(item_id):
 ADMIN_DASHBOARD_TEMPLATE = None
 ADMIN_PLANS_TEMPLATE = None
 ADMIN_PREDICTIONS_TEMPLATE = None
-ADMIN_NOTIFICATIONS_TEMPLATE = None
 ADMIN_BACKUPS_TEMPLATE = None
