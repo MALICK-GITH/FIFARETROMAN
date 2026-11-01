@@ -334,6 +334,9 @@ def user_notifications_read_all():
     user_id = session.get('user_id')
     if not user_id:
         return jsonify({'error': 'Non authentifié'}), 401
+    user = User.query.get(user_id)
+    if not user:
+        return jsonify({'error': 'Non authentifié'}), 401
     now = datetime.utcnow()
     unread_global_query = visible_announcements(user).filter(
         or_(Notification.expires_at.is_(None), Notification.expires_at > now),

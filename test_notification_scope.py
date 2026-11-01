@@ -151,6 +151,24 @@ class NotificationScopeCase(unittest.TestCase):
         self.assertIn(self.recent_announcement.id, marked)
         self.assertNotIn(self.old_announcement.id, marked)
 
+    def test_web_mark_all_read_covers_targeted_and_recent_announcements(self):
+        targeted = Notification(user_id=self.new_user.id, is_global=False,
+                                title="Ciblée", message="Un seul compte",
+                                notification_type="info",
+                                created_by=self.admin.id)
+        db.session.add(targeted)
+        db.session.commit()
+        client = self.client_for(self.new_user)
+        response = client.post("/notifications/read-all")
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.get_json()["success"])
+        self.assertTrue(Notification.query.get(targeted.id).is_read)
+        marked = {row.notification_id for row in NotificationRead.query.filter_by(
+            user_id=self.new_user.id).all()}
+        self.assertIn(self.recent_announcement.id, marked)
+        self.assertNotIn(self.old_announcement.id, marked)
+        self.assertEqual(client.get("/notifications").get_json()["unread_count"], 0)
+
     def test_admin_page_offers_global_and_targeted_delivery(self):
         response = self.client_for(self.admin).get("/admin/notifications")
         self.assertEqual(response.status_code, 200)
