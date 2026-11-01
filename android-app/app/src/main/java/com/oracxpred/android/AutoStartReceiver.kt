@@ -21,6 +21,7 @@ class AutoStartReceiver : BroadcastReceiver() {
         }
         NotificationScheduler.initialize(context)
         NotificationScheduler.scheduleImmediate(context)
+        TrackingService.start(context)
         // Un jeton FCM qui a tourné pendant l'arrêt serait sinon périmé côté
         // serveur : le worker immédiat réenregistre celui qui vient d'être lu.
         val pending = goAsync()

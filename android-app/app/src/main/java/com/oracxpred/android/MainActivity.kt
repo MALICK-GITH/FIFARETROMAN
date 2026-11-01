@@ -442,6 +442,7 @@ class MainActivity : Activity() {
         if (hasSession()) {
             statusText.text = "Connecté"
             registerDevice()
+            TrackingService.start(this)
             NotificationScheduler.scheduleImmediate(this)
             NotificationScheduler.syncKickoffSchedules(this)
             val launchGeneration = contentGeneration

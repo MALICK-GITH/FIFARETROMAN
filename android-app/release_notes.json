@@ -1,4 +1,9 @@
 {
+  "1.5.29": [
+    "Le suivi reste actif en permanence, même application fermée",
+    "Notification discrète « Suivi ORACXPRED actif »",
+    "Le suivi reprend seul après un redémarrage du téléphone"
+  ],
   "1.5.28": [
     "L'application reprend seule après un redémarrage du téléphone",
     "Réglage « Démarrage automatique » pour Infinix et TECNO",

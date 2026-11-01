@@ -729,6 +729,7 @@ internal object NotificationScheduler {
         NotificationHelper.ensureChannels(context)
         schedulePeriodic(context)
         scheduleImmediate(context)
+        TrackingService.start(context)
     }
 
     fun onLogout(context: Context) {
@@ -737,6 +738,7 @@ internal object NotificationScheduler {
         store.clearAccountData()
         NextMatchWidget.clear(context)
         WorkManager.getInstance(context).cancelUniqueWork(IMMEDIATE_WORK)
+        TrackingService.stop(context)
     }
 
     fun schedulePeriodic(context: Context) {
