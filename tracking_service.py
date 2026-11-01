@@ -467,9 +467,10 @@ def record_external_results(observations, source=results_api.SOURCE_NAME):
 
     Un match est « suivi » s'il porte une sélection encore ouverte ou s'il est
     dans la liste de surveillance d'un utilisateur. Aucune ligne n'est créée
-    pour un match étranger, et une preuve déjà stockée n'est jamais remplacée :
-    un score différent part en revue, la sélection reste réglée sur ce qui a
-    été prouvé en premier.
+    pour un match étranger. En cas de score final différent, le total le plus
+    élevé fait foi : un score ne peut que monter, donc le plus haut est la fin
+    la plus récente. À total égal, la répartition ne peut pas être tranchée et
+    part en revue.
     """
     pending_ids = {row[0] for row in db.session.query(TrackedPrediction.match_id)
                    .filter(TrackedPrediction.status.in_(store.PENDING_STATES))
@@ -517,11 +518,41 @@ def record_external_results(observations, source=results_api.SOURCE_NAME):
                         source="Résultats DB", observed_at=observed_at))
                 imported += 1
             elif (observation.home_score, observation.away_score) != (row.home_score, row.away_score):
-                store.enqueue_review(db.session, observation.match_id, "scores finaux contradictoires",
-                                     detail={"stored": [row.home_score, row.away_score],
-                                             "observed": [observation.home_score, observation.away_score],
-                                             "source": source,
-                                             "payload_hash": observation.raw_hash})
+                stored_score = (row.home_score, row.away_score)
+                observed_score = (observation.home_score, observation.away_score)
+                if sum(observed_score) > sum(stored_score):
+                    # Un score ne peut que monter : le total le plus élevé est
+                    # la fin la plus récente, c'est donc la vraie fin.
+                    row.home_score, row.away_score = observed_score
+                    row.source_payload_hash = observation.raw_hash
+                    store.record_provenance(db.session, observation,
+                                            evidence=observation.finish_evidence, source=source)
+                    store.audit(db.session, "result_score_corrected", "match",
+                                observation.match_id,
+                                {"source": source, "stored": list(stored_score),
+                                 "adopted": list(observed_score),
+                                 "rule": "total le plus élevé"})
+                    latest = (TrackingMatchObservation.query
+                              .filter_by(match_id=observation.match_id)
+                              .order_by(TrackingMatchObservation.id.desc()).first())
+                    if (latest is None or (latest.home_score, latest.away_score) != observed_score):
+                        db.session.add(TrackingMatchObservation(
+                            match_id=observation.match_id, home_score=observation.home_score,
+                            away_score=observation.away_score, state="Terminé",
+                            source="Résultats DB", observed_at=observed_at))
+                    imported += 1
+                elif sum(observed_score) < sum(stored_score):
+                    # Le score stocké est déjà plus avancé : rien à corriger.
+                    store.record_provenance(db.session, observation,
+                                            evidence=observation.finish_evidence, source=source)
+                else:
+                    # Même total, répartition différente : le total ne tranche pas.
+                    store.enqueue_review(db.session, observation.match_id,
+                                         "scores finaux contradictoires",
+                                         detail={"stored": list(stored_score),
+                                                 "observed": list(observed_score),
+                                                 "source": source,
+                                                 "payload_hash": observation.raw_hash})
             else:
                 store.record_provenance(db.session, observation,
                                         evidence=observation.finish_evidence, source=source)

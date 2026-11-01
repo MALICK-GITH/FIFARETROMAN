@@ -125,7 +125,50 @@ class ResultsApiCase(unittest.TestCase):
         self.assertEqual(VeritasResultSource.query.count(), 1)
         self.assertEqual(_settle_saved_rows(), 0)
 
-    def test_conflicting_external_score_goes_to_review(self):
+    def test_higher_external_score_replaces_the_stored_final(self):
+        coupon, pick = self.make_pick(kickoff=self.now - dt.timedelta(minutes=40))
+        db.session.add(TrackingMatchResult(
+            match_id="766694859", home="Arsenal", away="Lyon",
+            league="FC 26. Ligue des champions", kickoff=self.now - dt.timedelta(minutes=40),
+            home_score=1, away_score=1, finished=True,
+            finish_marker=json.dumps(["F=True"]),
+            finish_observed_at=self.now - dt.timedelta(minutes=20),
+            last_seen_at=self.now - dt.timedelta(minutes=20)))
+        db.session.commit()
+
+        self.assertEqual(record_external_results([self.observation()]), 1)
+        db.session.commit()
+        stored = db.session.get(TrackingMatchResult, "766694859")
+        self.assertEqual((stored.home_score, stored.away_score), (2, 1))
+        self.assertEqual(VeritasReviewQueue.query.count(), 0)
+
+        self.assertEqual(_settle_saved_rows(), 1)
+        db.session.commit()
+        self.assertEqual(pick.status, "won")
+        self.assertEqual(coupon.status, "won")
+
+    def test_lower_external_score_keeps_the_stored_final(self):
+        coupon, pick = self.make_pick(kickoff=self.now - dt.timedelta(minutes=40))
+        db.session.add(TrackingMatchResult(
+            match_id="766694859", home="Arsenal", away="Lyon",
+            league="FC 26. Ligue des champions", kickoff=self.now - dt.timedelta(minutes=40),
+            home_score=3, away_score=1, finished=True,
+            finish_marker=json.dumps(["F=True"]),
+            finish_observed_at=self.now - dt.timedelta(minutes=20),
+            last_seen_at=self.now - dt.timedelta(minutes=20)))
+        db.session.commit()
+
+        self.assertEqual(record_external_results([self.observation()]), 0)
+        db.session.commit()
+        stored = db.session.get(TrackingMatchResult, "766694859")
+        self.assertEqual((stored.home_score, stored.away_score), (3, 1))
+        self.assertEqual(VeritasReviewQueue.query.count(), 0)
+
+        self.assertEqual(_settle_saved_rows(), 1)
+        db.session.commit()
+        self.assertEqual(pick.status, "won")
+
+    def test_equal_total_with_other_split_goes_to_review(self):
         coupon, pick = self.make_pick(kickoff=self.now - dt.timedelta(minutes=40))
         db.session.add(TrackingMatchResult(
             match_id="766694859", home="Arsenal", away="Lyon",
@@ -136,13 +179,13 @@ class ResultsApiCase(unittest.TestCase):
             last_seen_at=self.now - dt.timedelta(minutes=20)))
         db.session.commit()
 
-        self.assertEqual(record_external_results([self.observation(score_home=3)]), 0)
+        # 1-2 a le même total que 2-1 : le total ne désigne pas la vraie fin.
+        self.assertEqual(record_external_results([self.observation(score_home=1, score_away=2)]), 0)
         db.session.commit()
-        self.assertEqual(pick.status, "pending")
         self.assertEqual((db.session.get(TrackingMatchResult, "766694859").home_score), 2)
         review = VeritasReviewQueue.query.filter_by(status="open").one()
         self.assertIn("contradictoires", review.reason)
-        self.assertEqual(json.loads(review.detail)["observed"], [3, 1])
+        self.assertEqual(json.loads(review.detail)["observed"], [1, 2])
 
         # Le score prouvé par le flux règle la sélection, pas la contradiction.
         self.assertEqual(_settle_saved_rows(), 1)
