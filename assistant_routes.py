@@ -123,7 +123,8 @@ def _live_match_context(page_path):
 
 def _account_context(user, page_path):
     from fifa1 import prediction_credit_balance
-    trial_used = bool(FreePredictionAccess.query.filter_by(user_id=user.id).first())
+    from registration_guard import trial_already_used
+    trial_used = trial_already_used(user)
     pages = ['/ (matchs en direct)', '/coupon (générateur de coupons)', '/subscription (tarifs)', '/profile (profil)', '/suivi (suivi)']
     details = {
         'role': 'administrateur' if user.is_admin else 'joueur',

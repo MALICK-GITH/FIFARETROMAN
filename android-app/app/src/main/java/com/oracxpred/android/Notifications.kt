@@ -268,6 +268,7 @@ internal object DeviceRegistrar {
     private const val PREFS = "oracxpred_device"
     private const val KEY_TOKEN = "device_token"
     private const val KEY_FCM_TOKEN = "fcm_token"
+    private const val KEY_INSTALL_ID = "install_id"
     private val tokenExecutor = Executors.newSingleThreadExecutor()
 
     private fun prefs(context: Context) =
@@ -288,6 +289,15 @@ internal object DeviceRegistrar {
         prefs.getString(KEY_TOKEN, null)?.takeIf { it.isNotBlank() }?.let { return it }
         val generated = UUID.randomUUID().toString()
         prefs.edit().putString(KEY_TOKEN, generated).apply()
+        return generated
+    }
+
+    /** Identifiant stable de cette installation, indépendant du jeton FCM qui tourne. */
+    fun installId(context: Context): String {
+        val prefs = prefs(context)
+        prefs.getString(KEY_INSTALL_ID, null)?.takeIf { it.isNotBlank() }?.let { return it }
+        val generated = UUID.randomUUID().toString()
+        prefs.edit().putString(KEY_INSTALL_ID, generated).apply()
         return generated
     }
 

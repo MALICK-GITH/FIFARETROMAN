@@ -420,7 +420,7 @@ class MainActivity : Activity() {
         }
         window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(NAVY))
         CookieHandler.setDefault(cookies)
-        api = ApiClient(cookies)
+        api = ApiClient(cookies, DeviceRegistrar.installId(this))
         CookieVault(this).restore(cookies, URL(SERVER_ORIGIN))
         // À partir d’Android 11, on gère nous-mêmes les marges système pour
         // que la barre d’onglets ne passe jamais sous la barre de navigation.
@@ -7855,7 +7855,7 @@ internal class CancelToken {
     }
 }
 
-internal class ApiClient(private val cookies: CookieManager) {
+internal class ApiClient(private val cookies: CookieManager, private val deviceId: String = "") {
     private val cancelToken = ThreadLocal<CancelToken?>()
 
     /** Exécute une tâche réseau avec un jeton partagé, pour pouvoir l'annuler. */
@@ -7968,6 +7968,7 @@ internal class ApiClient(private val cookies: CookieManager) {
             setRequestProperty("Accept", "application/json")
             setRequestProperty("Accept-Language", "fr")
             setRequestProperty("User-Agent", "ORACXPRED-Android/1.0")
+            if (deviceId.isNotBlank()) setRequestProperty("X-Device-Id", deviceId)
             if (contentType != null) setRequestProperty("Content-Type", contentType)
             if (body != null) doOutput = true
         }

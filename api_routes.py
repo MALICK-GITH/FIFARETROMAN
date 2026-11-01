@@ -16,6 +16,7 @@ from models import (
 from veritas import stats as veritas_stats
 from veritas import store as veritas_store
 from surveillance import build_daily_report, parse_day
+from registration_guard import trial_already_used
 from oracxpred_utils import (read_profile_photo, delete_profile_photo,
                              prediction_contact_details, touch_user_activity,
                              record_presence)
@@ -132,7 +133,7 @@ def account_summary():
     trial = FreePredictionAccess.query.filter_by(user_id=user.id).first()
     viewed = PredictionConsultation.query.filter_by(user_id=user.id, consulted_on=today).count()
     return jsonify(success=True, account=_user_payload(user), credits={
-        'available': _balance(user.id), 'trial_available': not bool(trial),
+        'available': _balance(user.id), 'trial_available': not trial_already_used(user),
         'trial_match_id': trial.match_id if trial else None,
         'consulted_today': viewed,
     })

@@ -29,6 +29,8 @@ class User(db.Model):
     # last_login_at seul ne dit pas si quelqu'un utilise encore son compte.
     last_seen_at = db.Column(db.DateTime, nullable=True)
     ip_address = db.Column(db.String(45), nullable=True)  # Pour traçabilité
+    # Identifiant d'installation : deux comptes maximum par téléphone.
+    device_key = db.Column(db.String(80), nullable=True, index=True)
     
     # ID unique immuable pour protection des données
     unique_id = db.Column(db.String(36), unique=True, nullable=True, index=True)  # UUID pour identification permanente (nullable au départ pour migration)
@@ -497,7 +499,21 @@ class FreePredictionAccess(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, unique=True, index=True)
     match_id = db.Column(db.String(80), nullable=False)
+    # Un seul essai par téléphone : l'index unique bloque le 2e compte.
+    device_key = db.Column(db.String(80), nullable=True, unique=True, index=True)
     accessed_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+
+class RegistrationAttempt(db.Model):
+    """Inscription refusée par la limite par téléphone ou par IP."""
+    __tablename__ = "registration_attempts"
+
+    id = db.Column(db.Integer, primary_key=True)
+    device_key = db.Column(db.String(80), nullable=True, index=True)
+    ip_address = db.Column(db.String(64), nullable=True, index=True)
+    username = db.Column(db.String(80), nullable=True)
+    reason = db.Column(db.String(20), nullable=False)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, index=True)
 
 
 class PredictionCreditBalance(db.Model):

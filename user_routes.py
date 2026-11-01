@@ -4,7 +4,7 @@
 Gestion des utilisateurs : inscription, connexion, notifications, etc.
 """
 
-from flask import Blueprint, current_app, request, render_template_string, session, redirect, url_for, jsonify, send_from_directory, send_file
+from flask import Blueprint, current_app, request, render_template_string, session, redirect, url_for, jsonify, send_from_directory, send_file, g
 from datetime import datetime, timedelta
 from sqlalchemy import or_
 from io import BytesIO
@@ -21,6 +21,10 @@ from oracxpred_utils import (
     ensure_user_unique_id, delete_persistent_session
 )
 from prediction_manager import log_action
+from registration_guard import (
+    account_limit_reason, client_ip, record_blocked_registration,
+    registration_block_message, request_device_key, trial_already_used
+)
 
 user_bp = Blueprint('user', __name__)
 
@@ -62,7 +66,17 @@ def user_register():
         if email and User.query.filter_by(email=email).first():
             return render_template_string(template,
                 error="Cette adresse e-mail est déjà utilisée")
-        
+
+        device_key = getattr(g, 'device_key', None) or request_device_key()
+        ip_address = client_ip()
+        blocked = account_limit_reason(device_key, ip_address)
+        if blocked:
+            record_blocked_registration(device_key, ip_address, username, blocked)
+            message = registration_block_message(blocked)
+            if 'application/json' in request.headers.get('Accept', ''):
+                return jsonify(success=False, error=message), 429
+            return render_template_string(template, error=message), 429
+
         # Créer l'utilisateur
         user = User(
             username=username,
@@ -70,6 +84,8 @@ def user_register():
             is_admin=False,
             is_approved=True,
             is_active=True,
+            device_key=device_key,
+            ip_address=ip_address,
             unique_id=str(uuid.uuid4())
         )
         user.set_password(password)
@@ -141,6 +157,11 @@ def user_login():
             user.last_login_at = datetime.utcnow()
             user.last_seen_at = user.last_login_at
             ensure_user_unique_id(user)
+            # Rattache aussi les comptes créés avant la limite : leur prochain
+            # compte sera compté sur ce téléphone.
+            device_key = getattr(g, 'device_key', None) or request_device_key()
+            if device_key and not user.device_key:
+                user.device_key = device_key
             db.session.commit()
 
             log_action('user_login', f"Connexion: {username} (Admin: {user.is_admin})", user_id=user.id, severity='info')
@@ -422,10 +443,11 @@ def user_profile():
                     delete_profile_photo(old_photo_path)
                 status = ('success', 'Votre profil a été mis à jour.')
     
-    trial_used = bool(FreePredictionAccess.query.filter_by(user_id=user_id).first())
+    account_trial_used = bool(FreePredictionAccess.query.filter_by(user_id=user_id).first())
+    trial_used = account_trial_used or trial_already_used(user)
     balance = PredictionCreditBalance.query.filter_by(user_id=user_id).first()
     prediction_credits = balance.credits if balance else 0
-    predictions_used = CreditPredictionAccess.query.filter_by(user_id=user_id).count() + int(trial_used)
+    predictions_used = CreditPredictionAccess.query.filter_by(user_id=user_id).count() + int(account_trial_used)
     today = datetime.utcnow().date()
     day_start = datetime.combine(today, datetime.min.time())
     day_end = day_start + timedelta(days=1)

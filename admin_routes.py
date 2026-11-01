@@ -9,13 +9,14 @@ from datetime import datetime, timedelta
 import json
 import os
 from functools import wraps
+from sqlalchemy import func
 
 from models import (
     db, User, Prediction, SystemLog, Notification,
     UserPredictionAccess, FreePredictionAccess, PredictionCreditBalance,
     PredictionCreditTransaction, Notification, PersistentSession, BackupLog,
     PredictionSchedule, Alert, CollectedMatch, MatchCollectionLog,
-    VeritasAuditLog, VeritasReviewQueue, VeritasSettlement,
+    VeritasAuditLog, VeritasReviewQueue, VeritasSettlement, RegistrationAttempt,
 )
 from veritas import stats as veritas_stats
 from veritas import store as veritas_store
@@ -214,9 +215,10 @@ def admin_dashboard():
 
 ADMIN_USERS_TEMPLATE = """<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Comptes · Admin</title>
 <style>*{box-sizing:border-box}body{font:15px system-ui;background:#0b1220;color:#e5e7eb;margin:0;padding:24px}main{max-width:1200px;margin:auto;min-width:0}h1{line-height:1.15}a{color:#a3e635}.table-wrap{width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}table{width:100%;border-collapse:collapse;background:#111b2e;border-radius:12px;overflow:hidden}th,td{text-align:left;padding:12px;border-bottom:1px solid #263449;vertical-align:top}th{color:#a3e635}form{display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap;margin:3px}button,select,input{max-width:100%;padding:9px;border-radius:7px;border:1px solid #40516b;background:#1d2b40;color:#fff;cursor:pointer;min-height:40px}.danger{color:#fecaca}small{color:#aab6c8}.actions{min-width:260px}@media(max-width:760px){body{padding:14px 10px}h1{font-size:24px}.table-wrap{overflow:visible}table,tbody{display:block;width:100%;min-width:0}thead{display:none}tbody tr{display:grid;grid-template-columns:1fr 1fr;gap:0 12px;margin:0 0 12px;padding:12px;border:1px solid #263449;border-radius:14px;background:#111b2e}td{display:block;min-width:0;padding:9px 2px;border-bottom:1px solid #263449;overflow-wrap:anywhere}td:first-child,.actions{grid-column:1/-1}.actions{min-width:0;border:0;padding-top:12px}form{display:flex;width:100%;align-items:stretch}form input[type=number]{flex:1;min-width:100px}form button{flex:1;white-space:normal}td:nth-child(2),td:nth-child(3),td:nth-child(4),td:nth-child(5){font-size:13px} }</style></head><body><main>
-<p><a href="/admin/dashboard">← Administration</a> · <a href="/admin/surveillance">Surveillance du jour ↗</a> · <a href="/admin/activity">Journal des actions admin ↗</a></p><h1>Gestion des comptes</h1><p>Chaque nouveau compte reçoit une prédiction d’essai. Forfaits : 10 PREDICTIONS à 750 FCFA · 20 PREDICTIONS à 1500 FCFA. Les offres personnalisées se discutent sur WhatsApp.</p>
+<p><a href="/admin/dashboard">← Administration</a> · <a href="/admin/surveillance">Surveillance du jour ↗</a> · <a href="/admin/activity">Journal des actions admin ↗</a></p><h1>Gestion des comptes</h1><p>Deux comptes maximum par téléphone et un seul essai gratuit par téléphone. Forfaits : 10 PREDICTIONS à 750 FCFA · 20 PREDICTIONS à 1500 FCFA. Les offres personnalisées se discutent sur WhatsApp.</p>
+{% if recent_blocks %}<section style="background:#111b2e;border:1px solid #7f1d1d;border-radius:12px;padding:14px 18px;margin:0 0 16px"><b>Inscriptions refusées</b><ul style="margin:8px 0 0;padding-left:20px;color:#fecaca">{% for block in recent_blocks %}<li>{{ block.created_at.strftime('%d/%m %H:%M') if block.created_at else '—' }} · {{ block.username or 'sans nom' }} · {{ 'téléphone' if block.reason == 'device' else 'réseau IP' }}</li>{% endfor %}</ul></section>{% endif %}
 {% if request.args.get('deleted') == '1' %}<p style="background:#14432a;border:1px solid #2f7d4f;padding:10px 14px;border-radius:8px">✅ Compte supprimé définitivement.</p>{% elif request.args.get('error') == 'admin' %}<p style="background:#3f2a14;border:1px solid #a16207;padding:10px 14px;border-radius:8px">⚠️ Un compte administrateur ne peut pas être supprimé.</p>{% elif request.args.get('error') == 'purge' %}<p style="background:#421b1b;border:1px solid #b91c1c;padding:10px 14px;border-radius:8px">⚠️ Suppression impossible : des données liées bloquent encore ce compte.</p>{% elif request.args.get('error') == 'missing' %}<p style="background:#3f2a14;border:1px solid #a16207;padding:10px 14px;border-radius:8px">⚠️ Ce compte n'existe plus.</p>{% endif %}
-<div class="table-wrap"><table><thead><tr><th>Compte</th><th>Rôle</th><th>État</th><th>Essai gratuit</th><th>Crédits disponibles</th><th>Actions admin</th></tr></thead><tbody>{% for user in users %}<tr><td><b>{{ user.username }}</b><br><small>{{ user.email or '—' }} · créé le {{ user.created_at.strftime('%d/%m/%Y') if user.created_at else '—' }}</small></td>
+<div class="table-wrap"><table><thead><tr><th>Compte</th><th>Rôle</th><th>État</th><th>Essai gratuit</th><th>Crédits disponibles</th><th>Actions admin</th></tr></thead><tbody>{% for user in users %}<tr><td><b>{{ user.username }}</b><br><small>{{ user.email or '—' }} · créé le {{ user.created_at.strftime('%d/%m/%Y') if user.created_at else '—' }}{% if device_counts.get(user.device_key, 0) > 1 %} · <span style="color:#fbbf24">{{ device_counts[user.device_key] }} comptes sur ce téléphone</span>{% endif %}</small></td>
 <td>{{ 'Administrateur' if user.is_admin else 'Utilisateur' }}</td><td>{{ 'Actif' if user.is_active else 'Désactivé' }}</td>
 <td>{% if user.id in used_trial_ids %}Utilisée{% else %}Disponible{% endif %}</td>
 <td>{{ credit_balances.get(user.id, 0) }}</td><td class="actions">
@@ -238,8 +240,18 @@ def admin_users():
     template = get_admin_template('users')
     used_trial_ids = {access.user_id for access in FreePredictionAccess.query.all()}
     credit_balances = {balance.user_id: balance.credits for balance in PredictionCreditBalance.query.all()}
+    device_counts = {
+        key: count for key, count in
+        db.session.query(User.device_key, func.count(User.id))
+        .filter(User.device_key.isnot(None))
+        .group_by(User.device_key).all()
+    }
+    recent_blocks = (RegistrationAttempt.query
+                     .order_by(RegistrationAttempt.created_at.desc()).limit(8).all())
     return render_template_string(template, users=users, used_trial_ids=used_trial_ids,
-                                  credit_balances=credit_balances)
+                                  credit_balances=credit_balances,
+                                  device_counts=device_counts,
+                                  recent_blocks=recent_blocks)
 
 
 def _admin_return_path(value):

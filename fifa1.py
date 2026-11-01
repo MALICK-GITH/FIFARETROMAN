@@ -76,6 +76,10 @@ from oracxpred_utils import (
     cleanup_expired_sessions, prediction_contact_details, touch_user_activity
 )
 from user_purge import UserPurgeError, purge_user
+from registration_guard import (
+    attach_device_identity, persist_device_cookie, trial_already_used
+)
+from prediction_access import prediction_access_for, record_free_prediction
 from app_version import ANDROID_APP_VERSION, ANDROID_APP_PACKAGE, ANDROID_APK_FILENAME
 import uuid
 import html
@@ -1279,6 +1283,20 @@ with app.app_context():
                     connection.exec_driver_sql('ALTER TABLE users ADD COLUMN profile_photo_mimetype VARCHAR(80)')
                 if 'last_seen_at' not in existing_columns:
                     connection.exec_driver_sql('ALTER TABLE users ADD COLUMN last_seen_at TIMESTAMP')
+                if 'device_key' not in existing_columns:
+                    connection.exec_driver_sql('ALTER TABLE users ADD COLUMN device_key VARCHAR(80)')
+                connection.exec_driver_sql(
+                    'CREATE INDEX IF NOT EXISTS ix_users_device_key ON users (device_key)')
+        inspector = inspect(db.engine)
+        if 'free_prediction_access' in inspector.get_table_names():
+            existing_columns = {column['name'] for column in inspector.get_columns('free_prediction_access')}
+            with db.engine.begin() as connection:
+                if 'device_key' not in existing_columns:
+                    connection.exec_driver_sql(
+                        'ALTER TABLE free_prediction_access ADD COLUMN device_key VARCHAR(80)')
+                connection.exec_driver_sql(
+                    'CREATE UNIQUE INDEX IF NOT EXISTS ix_free_prediction_access_device_key '
+                    'ON free_prediction_access (device_key)')
         inspector = inspect(db.engine)
         if 'tracked_predictions' in inspector.get_table_names():
             existing_columns = {column['name'] for column in inspector.get_columns('tracked_predictions')}
@@ -1398,6 +1416,10 @@ def restore_persistent_login():
     return None
 
 
+app.before_request(attach_device_identity)
+app.after_request(persist_device_cookie)
+
+
 @app.errorhandler(404)
 def api_not_found(error):
     """Les clients mobiles doivent recevoir du JSON, jamais une page HTML."""
@@ -1441,43 +1463,6 @@ def require_paid_access(f):
             return redirect(url_for('subscription_plans'))
         return f(*args, **kwargs)
     return decorated_function
-
-
-def prediction_access_for(user, match_id):
-    """Applique l'essai unique puis les crédits prépayés; seul l'admin est illimité."""
-    if not user:
-        return "login"
-    if not user.is_active:
-        return "disabled"
-    if user.is_admin:
-        return "unlimited"
-    trial = FreePredictionAccess.query.filter_by(user_id=user.id).first()
-    if not trial:
-        return "trial"
-    if trial.match_id == str(match_id):
-        return "same_trial"
-    if CreditPredictionAccess.query.filter_by(user_id=user.id, match_id=str(match_id)).first():
-        return "same_credit"
-    balance = PredictionCreditBalance.query.filter_by(user_id=user.id).first()
-    return "credit" if balance and balance.credits > 0 else "no_credits"
-
-
-def record_free_prediction(user, match_id, commit=True):
-    """Consomme l'essai après réception effective d'une analyse fournisseur."""
-    if not user or user.is_admin:
-        return True
-    access = FreePredictionAccess.query.filter_by(user_id=user.id).first()
-    if access:
-        return access.match_id == str(match_id)
-    db.session.add(FreePredictionAccess(user_id=user.id, match_id=str(match_id)))
-    try:
-        if commit:
-            db.session.commit()
-        return True
-    except Exception:
-        db.session.rollback()
-        access = FreePredictionAccess.query.filter_by(user_id=user.id).first()
-        return bool(access and access.match_id == str(match_id))
 
 
 def prediction_credit_balance(user_id):
@@ -3019,7 +3004,7 @@ PREDICTION_CREDITS_TEMPLATE = """<!doctype html><html lang="fr"><head><link rel=
 def subscription_plans():
     """Page des crédits prépayés, les anciens abonnements ne gèrent plus l'accès."""
     current_user = get_current_user()
-    trial_used = bool(current_user and FreePredictionAccess.query.filter_by(user_id=current_user.id).first())
+    trial_used = trial_already_used(current_user)
     credits = prediction_credit_balance(current_user.id) if current_user else 0
     return render_template_string(PREDICTION_CREDITS_TEMPLATE, current_user=current_user,
                                   trial_used=trial_used, credits=credits,
@@ -6302,8 +6287,8 @@ USER_REGISTER_TEMPLATE = """<!DOCTYPE html>
         <div class="container">
             <h2>📝 Créer un compte</h2>
             <div style="margin-bottom:20px;padding:15px 17px;border-radius:14px;background:#f4f5ff;border:1px solid #e3e6ff;text-align:center">
-                <strong style="display:block;color:#4d58ab;font-size:15px;margin-bottom:5px">🎁 1 prédiction d’essai incluse</strong>
-                <span style="color:#5b6478;font-size:13px;line-height:1.5">Dès votre inscription, ouvrez un match et confirmez : votre première prédiction est offerte, sans paiement.</span>
+                <strong style="display:block;color:#4d58ab;font-size:15px;margin-bottom:5px">🎁 1 prédiction d’essai par téléphone</strong>
+                <span style="color:#5b6478;font-size:13px;line-height:1.5">Dès votre inscription, ouvrez un match et confirmez : votre première prédiction est offerte, sans paiement. Un téléphone peut créer deux comptes maximum et l’essai n’est offert qu’une fois par téléphone.</span>
             </div>
             {% if error %}
             <div class="error">{{ error }}</div>
