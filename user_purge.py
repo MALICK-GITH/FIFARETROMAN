@@ -13,9 +13,9 @@ from models import (
     FreePredictionAccess, MatchArchive, Notification, NotificationRead,
     PendingCoupon, PersistentSession, Prediction, PredictionConsultation,
     PredictionCreditBalance, PredictionCreditTransaction, PredictionSchedule,
-    PushDeliveryLog, PushDevice, PushPreference, SubscriptionPlan, SystemLog,
-    TrackedPrediction, TrackingCoupon, UserMatchFollow, UserPredictionAccess,
-    UserSubscription,
+    PushDeliveryLog, PushDevice, PushEvent, PushPreference, SubscriptionPlan,
+    SystemLog, TrackedPrediction, TrackingCoupon, UserMatchFollow,
+    UserPredictionAccess, UserPresence, UserSubscription,
 )
 
 
@@ -55,6 +55,8 @@ def purge_user(user, fallback_admin_id=None):
         delete(TrackingCoupon.query.filter(TrackingCoupon.user_id == user_id), "tracking_coupons")
 
         delete(UserMatchFollow.query.filter(UserMatchFollow.user_id == user_id), "user_match_follows")
+        delete(UserPresence.query.filter(UserPresence.user_id == user_id), "user_presence")
+        delete(PushEvent.query.filter(PushEvent.user_id == user_id), "push_events")
         delete(PushDevice.query.filter(PushDevice.user_id == user_id), "push_devices")
         delete(PushPreference.query.filter(PushPreference.user_id == user_id), "push_preferences")
         delete(PushDeliveryLog.query.filter(PushDeliveryLog.user_id == user_id), "push_delivery_logs")
