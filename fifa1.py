@@ -80,7 +80,8 @@ from registration_guard import (
     attach_device_identity, persist_device_cookie, trial_already_used
 )
 from prediction_access import prediction_access_for, record_free_prediction
-from app_version import ANDROID_APP_VERSION, ANDROID_APP_PACKAGE, ANDROID_APK_FILENAME
+from app_version import (ANDROID_APP_VERSION, ANDROID_APP_PACKAGE,
+                         ANDROID_APK_FILENAME, android_release_notes)
 import uuid
 import html
 
@@ -1558,16 +1559,22 @@ def _android_apk_path():
 def android_download_page():
     """Public install page for the ORACXPRED Android application."""
     size_mb = None
+    app_updated = ANDROID_APP_UPDATED
     try:
-        size_mb = f"{os.path.getsize(_android_apk_path()) / (1024 * 1024):.1f}".replace('.', ',')
+        apk_path = _android_apk_path()
+        size_mb = f"{os.path.getsize(apk_path) / (1024 * 1024):.1f}".replace('.', ',')
+        # La date suit le fichier publié : plus de date oubliée à la main.
+        app_updated = datetime.datetime.fromtimestamp(
+            os.path.getmtime(apk_path)).strftime('%d/%m/%Y')
     except OSError:
         pass
     return render_template_string(
         DOWNLOAD_TEMPLATE,
         app_version=ANDROID_APP_VERSION,
         app_package=ANDROID_APP_PACKAGE,
-        app_updated=ANDROID_APP_UPDATED,
+        app_updated=app_updated,
         app_size_mb=size_mb,
+        app_notes=android_release_notes(),
         apk_available=os.path.isfile(_android_apk_path()),
     )
 

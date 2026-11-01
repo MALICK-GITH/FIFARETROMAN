@@ -78,12 +78,22 @@ class ResultsPageCase(unittest.TestCase):
         response = self.app.test_client().get("/api/results")
         self.assertEqual(response.status_code, 401)
 
-    def test_results_lists_finals_and_live_for_the_day(self):
+    def test_results_lists_every_match_as_a_result(self):
+        now = results_api.utcnow()
+
+        def stamp(minutes):
+            return (now - dt.timedelta(minutes=minutes)).isoformat()
+
         rows = [
-            api_row(1, "Arsenal", "Lyon", "FC 26. Ligue des champions"),
+            api_row(1, "Arsenal", "Lyon", "FC 26. Ligue des champions",
+                    final_source="last_live_snapshot", saved_at=stamp(60)),
             api_row(2, "Real", "Barca", "FC 26. Championnat du monde",
-                    final_source="last_live_snapshot"),
-            # Une source inconnue ne prouve ni fin ni match en cours.
+                    saved_at=stamp(30)),
+            # Un relevé récent reste un résultat : la page ne connaît que
+            # des matchs terminés, sans statut « en cours ».
+            api_row(5, "Naples", "Latium", "FC 26. Championnat d'Italie",
+                    final_source="last_live_snapshot", saved_at=stamp(2)),
+            # Une source inconnue ne prouve pas que le match a eu lieu.
             api_row(3, "Rome", "Milan", "FC 26. Championnat d'Italie",
                     final_source="mystery"),
             # Un score illisible est écarté.
@@ -95,10 +105,13 @@ class ResultsPageCase(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         payload = response.get_json()
         self.assertTrue(payload["success"])
-        self.assertEqual([row["id"] for row in payload["results"]], ["2", "1"])
-        self.assertEqual(payload["counts"]["live"], 1)
-        self.assertEqual(payload["counts"]["final"], 1)
-        self.assertEqual(payload["results"][1]["home_score"], 2)
+        # Du plus récent au plus ancien, tous présentés comme des résultats.
+        self.assertEqual([row["id"] for row in payload["results"]], ["5", "2", "1"])
+        self.assertEqual(payload["results"][1]["state"], "final")
+        self.assertEqual(payload["results"][0]["state"], "live")
+        self.assertEqual(payload["counts"]["total"], 3)
+        self.assertNotIn("live", payload["counts"])
+        self.assertNotIn("provisional", payload["counts"])
 
     def test_results_filter_by_league_and_search(self):
         rows = [
@@ -178,6 +191,12 @@ class ResultsPageCase(unittest.TestCase):
         self.coupon(self.other, "SH-RES00004", [("600", "Real", "Barca")])
         payload = self.client_for(self.user).get("/api/results/coupons").get_json()
         self.assertEqual([coupon["code"] for coupon in payload["coupons"]], ["SH-RES00003"])
+
+    def test_app_config_publishes_release_notes(self):
+        payload = self.app.test_client().get("/api/app/config").get_json()
+        notes = payload["config"]["latest_android"]["notes"]
+        self.assertTrue(notes)
+        self.assertTrue(all(isinstance(note, str) and note.strip() for note in notes))
 
 
 if __name__ == "__main__":

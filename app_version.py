@@ -8,12 +8,14 @@ ne puissent plus annoncer des versions différentes.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 from functools import lru_cache
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parent
 _VERSION_FILE = _ROOT / 'android-app' / 'version.properties'
+_NOTES_FILE = _ROOT / 'android-app' / 'release_notes.json'
 
 
 def _load_properties(path: Path) -> dict[str, str]:
@@ -41,6 +43,30 @@ except ValueError:
 ANDROID_APP_PACKAGE = 'com.oracxpred.android'
 ANDROID_APK_FILENAME = 'oracxpred-android.apk'
 ANDROID_APK_DOWNLOAD_PATH = '/telecharger/oracxpred.apk'
+
+
+def _load_release_notes(path: Path) -> dict[str, list[str]]:
+    """Nouveautés par version, écrites à la main au moment de publier."""
+    try:
+        raw = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    notes: dict[str, list[str]] = {}
+    for version, lines in raw.items():
+        if isinstance(lines, list):
+            cleaned = [str(line).strip() for line in lines if str(line).strip()]
+            if cleaned:
+                notes[str(version)] = cleaned
+    return notes
+
+
+ANDROID_RELEASE_NOTES = _load_release_notes(_NOTES_FILE)
+
+
+def android_release_notes(version: str | None = None) -> list[str]:
+    return list(ANDROID_RELEASE_NOTES.get(version or ANDROID_APP_VERSION, []))
 
 
 def android_apk_path(static_folder: str) -> str:

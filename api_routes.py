@@ -30,7 +30,7 @@ from prediction_manager import log_action
 from user_purge import UserPurgeError, purge_user
 from app_version import (
     ANDROID_APP_VERSION, ANDROID_APP_VERSION_CODE,
-    ANDROID_APK_DOWNLOAD_PATH, android_apk_metadata,
+    ANDROID_APK_DOWNLOAD_PATH, android_apk_metadata, android_release_notes,
 )
 
 api_bp = Blueprint('mobile_api', __name__)
@@ -868,6 +868,8 @@ RESULTS_CACHE_TODAY_SECONDS = 45
 RESULTS_CACHE_PAST_SECONDS = 600
 RESULTS_MAX_DAYS_BACK = 31
 RESULTS_PAGE_LIMIT = 300
+# Au-delà, le dernier relevé d'un match est trop vieux pour dire « en cours ».
+RESULTS_LIVE_FRESH_SECONDS = 8 * 60
 
 _results_cache = {}
 _results_cache_lock = threading.Lock()
@@ -916,13 +918,26 @@ def _score_value(value):
     return number if 0 <= number <= 99 else None
 
 
-def _result_item(row, today):
+def _saved_age_seconds(value, now):
+    try:
+        moment = dt.datetime.fromisoformat(str(value))
+    except (TypeError, ValueError):
+        return None
+    if moment.tzinfo is not None:
+        moment = moment.astimezone(dt.timezone.utc).replace(tzinfo=None)
+    return (now - moment).total_seconds()
+
+
+def _result_item(row, now=None):
     final_source = str(row.get('final_source') or '').strip()
     if final_source == results_api.FINAL_SOURCE:
         state = 'final'
-    elif final_source == 'last_live_snapshot' and today:
-        # Un score en cours ne prouve aucune fin : il est affiché comme tel.
-        state = 'live'
+    elif final_source == 'last_live_snapshot':
+        # L'API garde parfois un dernier relevé après le coup de sifflet.
+        # Seul un relevé récent autorise à dire « en cours » ; sinon le score
+        # reste provisoire, sans prétendre que le match se joue encore.
+        age = _saved_age_seconds(row.get('saved_at'), now or results_api.utcnow())
+        state = 'live' if age is not None and 0 <= age <= RESULTS_LIVE_FRESH_SECONDS else 'provisional'
     else:
         return None
     match_id = str(row.get('id') or '').strip()
@@ -958,10 +973,11 @@ def api_results():
         return jsonify(success=False,
                        error='L’API des résultats est momentanément indisponible.'), 503
 
-    today = results_api.utcnow().date()
+    now = results_api.utcnow()
+    today = now.date()
     unique = {}
     for row in rows:
-        item = _result_item(row, today=day == today)
+        item = _result_item(row, now=now)
         if item:
             unique[item['id']] = item
     items = list(unique.values())
@@ -975,18 +991,14 @@ def api_results():
         items = [item for item in items
                  if query in normalise_name(f"{item['home']} {item['away']} {item['league']}")]
 
-    live = sorted((item for item in items if item['state'] == 'live'),
-                  key=lambda item: item['saved_at'], reverse=True)
-    finals = sorted((item for item in items if item['state'] == 'final'),
-                    key=lambda item: item['saved_at'], reverse=True)
-    ordered = live + finals
+    ordered = sorted(items, key=lambda item: item['saved_at'], reverse=True)
     total = len(ordered)
+    final_count = sum(1 for item in ordered if item['state'] == 'final')
     returned = ordered[:RESULTS_PAGE_LIMIT]
     return jsonify(success=True, date=day.isoformat(), today=today.isoformat(),
                    source=results_api.SOURCE_NAME, leagues=leagues,
                    counts={'total': total, 'returned': len(returned),
-                           'live': len(live), 'final': len(finals),
-                           'truncated': max(0, total - len(returned))},
+                           'final': final_count, 'truncated': max(0, total - len(returned))},
                    results=returned)
 
 
@@ -1102,6 +1114,9 @@ def api_app_config():
             'available': apk['available'],
             'size_bytes': apk['size_bytes'],
             'sha256': apk['sha256'],
+            # Affichées dans l'app avant l'installation : l'utilisateur voit
+            # ce qu'il gagne à mettre à jour, pas seulement un numéro.
+            'notes': android_release_notes(),
         },
         'features': {
             'notifications': True, 'match_following': True, 'coupon_history': True,

@@ -341,6 +341,7 @@ class MainActivity : Activity() {
         val downloadUrl: String,
         val sha256: String?,
         val sizeBytes: Long,
+        val notes: List<String> = emptyList(),
     )
     private var updateDialog: Dialog? = null
     private var updateProgress: Dialog? = null
@@ -3791,12 +3792,18 @@ class MainActivity : Activity() {
             ?.trim()
             ?.lowercase()
             ?.takeIf { it.matches(Regex("^[0-9a-f]{64}$")) }
+        val notes = latest.optJSONArray("notes")?.let { array ->
+            (0 until array.length()).mapNotNull { index ->
+                array.optString(index).trim().takeIf(String::isNotEmpty)
+            }
+        } ?: emptyList()
         return UpdateInfo(
             version = version,
             versionCode = versionCode,
             downloadUrl = resolveUpdateUrl(latest.optString("download_url").trim()),
             sha256 = sha256,
             sizeBytes = latest.optLong("size_bytes", 0L).coerceAtLeast(0L),
+            notes = notes,
         )
     }
 
@@ -3887,6 +3894,12 @@ class MainActivity : Activity() {
             body.addView(label("Version installée · ${installedVersionName()}", 12f, palette.muted))
             body.addView(View(this).apply { setBackgroundColor(palette.border) },
                 LinearLayout.LayoutParams(-1, dp(1)).apply { topMargin = dp(14) })
+            if (info.notes.isNotEmpty()) {
+                body.addView(updateSectionLabel("Nouveautés de la ${info.version}"))
+                info.notes.forEach { note ->
+                    body.addView(updateFactRow(note), fullWidth().also { it.topMargin = dp(6) })
+                }
+            }
             body.addView(updateSectionLabel("À savoir"))
             updateFacts(info).forEach { fact ->
                 body.addView(updateFactRow(fact), fullWidth().also { it.topMargin = dp(6) })
@@ -4564,8 +4577,7 @@ class MainActivity : Activity() {
             val counts = json.optJSONObject("counts") ?: JSONObject()
             val rows = json.optJSONArray("results") ?: JSONArray()
             val truncated = counts.optInt("truncated")
-            val meta = "Source : API résultats · ${counts.optInt("final")} terminé(s) · " +
-                "${counts.optInt("live")} en cours" +
+            val meta = "Source : API résultats · ${counts.optInt("total")} match(s) terminé(s)" +
                 if (truncated > 0) " · $truncated plus ancien(s) non affiché(s)" else ""
             listHost.addView(label(meta, 11f, MUTED).withMargin(bottom = 8))
             if (rows.length() == 0) {
@@ -4576,29 +4588,30 @@ class MainActivity : Activity() {
             }
             for (i in 0 until rows.length()) {
                 val item = rows.optJSONObject(i) ?: continue
-                val live = item.optString("state") == "live"
                 val time = item.optString("kickoff").substringAfter('T', "").take(5)
+                val savedTime = item.optString("saved_at").substringAfter('T', "").take(5)
                 val ht = item.optInt("ht_home", -1)
                 val htText = if (ht >= 0) " · mi-temps $ht – ${item.optInt("ht_away", 0)}" else ""
                 val card = cardColumn()
                 val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
                 header.addView(label(item.optString("league"), 11f, MUTED),
                     LinearLayout.LayoutParams(0, -2, 1f))
-                header.addView(label(if (live) "EN COURS" else "TERMINÉ", 10f,
-                    if (live) LIME else MUTED, bold = true))
+                header.addView(label("TERMINÉ", 10f, MUTED, bold = true))
                 card.addView(header)
                 val scoreRow = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
                 }
+                val home = item.optString("home")
+                val away = item.optString("away")
                 scoreRow.addView(
-                    label(item.optString("home"), 14f, WHITE, bold = true).apply { gravity = Gravity.END },
+                    label(home, 14f, WHITE, bold = true).apply { gravity = Gravity.END },
                     LinearLayout.LayoutParams(0, -2, 1f))
                 scoreRow.addView(
                     label("${item.optInt("home_score")} – ${item.optInt("away_score")}", 20f,
-                        if (live) LIME else WHITE, bold = true).apply { gravity = Gravity.CENTER },
+                        WHITE, bold = true).apply { gravity = Gravity.CENTER },
                     LinearLayout.LayoutParams(dp(74), -2))
-                scoreRow.addView(label(item.optString("away"), 14f, WHITE, bold = true),
+                scoreRow.addView(label(away, 14f, WHITE, bold = true),
                     LinearLayout.LayoutParams(0, -2, 1f))
                 card.addView(scoreRow, fullWidth().also { it.topMargin = dp(8) })
                 card.addView(label("$time$htText", 11f, MUTED).withMargin(top = 6))
@@ -4609,7 +4622,9 @@ class MainActivity : Activity() {
                         .setMessage("${item.optString("league")}\n" +
                             "Score : ${item.optInt("home_score")} – ${item.optInt("away_score")}\n" +
                             "Coup d'envoi : $time$htText\n" +
-                            "État : ${if (live) "en cours (score provisoire)" else "terminé (score final)"}\n" +
+                            (if (item.optString("state") == "final")
+                                "État : terminé (score final)\n"
+                             else "État : terminé (score relevé à $savedTime)\n") +
                             "Identifiant : ${item.optString("id")}")
                         .setPositiveButton("Fermer", null).show()
                 }

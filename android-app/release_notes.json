@@ -1,0 +1,16 @@
+{
+  "1.5.27": [
+    "Page Résultats : les matchs terminés s'affichent en premier",
+    "Un score non confirmé est marqué « score provisoire » au lieu de « en cours »",
+    "Les nouveautés s'affichent avant chaque mise à jour"
+  ],
+  "1.5.26": [
+    "Nouvelle page Résultats dans Paramètres : scores du jour et de la veille",
+    "Filtres par ligue et recherche d'une équipe",
+    "Vérification des coupons avec le score retenu et sa source"
+  ],
+  "1.5.25": [
+    "Notifications globales ou ciblées depuis l'administration",
+    "« Tout marquer comme lus » réparé sur le site"
+  ]
+}

@@ -116,6 +116,15 @@ DOWNLOAD_TEMPLATE = r'''<!doctype html>
       <div class="status">✔ Journal des alertes par catégorie dans les réglages de l'application.</div>
     </section>
 
+    {% if app_notes %}
+    <section class="card" id="nouveautes">
+      <h2><span>✨</span>Nouveautés de la {{ app_version }}</h2>
+      <ol class="steps">
+        {% for note in app_notes %}<li>{{ note }}</li>{% endfor %}
+      </ol>
+    </section>
+    {% endif %}
+
     <section class="card" id="installer">
       <h2><span>📲</span>Installer l'application</h2>
       <ol class="steps">
