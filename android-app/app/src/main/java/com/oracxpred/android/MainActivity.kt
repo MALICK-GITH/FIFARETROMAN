@@ -122,6 +122,9 @@ private const val FEED_PRELOAD_DP = 320
 // Rafraîchissement silencieux du flux tant que l'utilisateur regarde la
 // première page sans filtre : un re-rendu invisible puisqu'il est en haut.
 private const val FEED_AUTO_REFRESH_MS = 60_000L
+// Signe de vie envoyé tant que l'app est au premier plan : le serveur en déduit
+// le temps réellement passé dans l'application (pauses > 2 min non comptées).
+private const val PRESENCE_PULSE_MS = 60_000L
 // Part du tirage au-delà de laquelle relâcher déclenche l'actualisation
 // (soit ~43 dp de doigt : un geste court et franc).
 private const val PULL_TRIGGER_FRACTION = 0.45f
@@ -380,6 +383,11 @@ class MainActivity : Activity() {
     private var pullBusy = false
     private val feedRefreshHandler = Handler(Looper.getMainLooper())
     private var feedAutoRunnable: Runnable? = null
+    // Signes de vie de surveillance : un toutes les minutes au premier plan.
+    private val presenceHandler = Handler(Looper.getMainLooper())
+    private val presenceExecutor = Executors.newSingleThreadExecutor()
+    private var presenceRunnable: Runnable? = null
+    private var presenceForeground = false
     // Repères réels de l'interface utilisés par le tutoriel : chaque écran
     // enregistre ses vues au moment où il les construit.
     private val tutorialAnchors = LinkedHashMap<String, View>()
@@ -627,6 +635,8 @@ class MainActivity : Activity() {
     /** Les onglets de compte restent visibles uniquement lorsqu'une session existe. */
     private fun applyAuthNavigation() {
         navItems["tracking"]?.visibility = if (hasSession()) View.VISIBLE else View.GONE
+        // La session peut arriver après onResume (restauration du cookie).
+        startPresencePulse()
     }
 
     private fun updateNavActive(route: String) {
@@ -816,6 +826,31 @@ class MainActivity : Activity() {
     private fun feedUpdatedLabel(stale: Boolean, count: Int): String {
         val time = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(feedCacheAt))
         return if (stale) "Flux en cache · actualisé à $time" else "$count matchs · actualisé à $time"
+    }
+
+    /** Signe de vie toutes les minutes : le serveur en déduit le temps d'usage. */
+    private fun startPresencePulse() {
+        if (!presenceForeground || presenceRunnable != null || !hasSession()) return
+        val runnable = object : Runnable {
+            override fun run() {
+                presenceHandler.postDelayed(this, PRESENCE_PULSE_MS)
+                sendPresencePulse()
+            }
+        }
+        presenceRunnable = runnable
+        sendPresencePulse()
+        presenceHandler.postDelayed(runnable, PRESENCE_PULSE_MS)
+    }
+
+    private fun stopPresencePulse() {
+        presenceRunnable?.let { presenceHandler.removeCallbacks(it) }
+        presenceRunnable = null
+    }
+
+    private fun sendPresencePulse() {
+        presenceExecutor.execute {
+            runCatching { api.post("/api/activity/pulse", JSONObject().put("platform", "app")) }
+        }
     }
 
     private fun trialBanner(): LinearLayout = LinearLayout(this).apply {
@@ -5125,6 +5160,7 @@ class MainActivity : Activity() {
             "Tester le moteur hybride complet" to "/admin/test-hybrid-full",
         )
         content.addView(secondaryButton("Vérification VERITAS (couverture, ROI, revues)") { showAdminVeritas() }, fullWidth().also { it.bottomMargin = dp(7) })
+        content.addView(secondaryButton("Surveillance du jour (connexions, temps, prédictions)") { showAdminSurveillance() }, fullWidth().also { it.bottomMargin = dp(7) })
         pages.forEach { (title, path) -> content.addView(secondaryButton(title) {
             if (path == "/admin/users") showAdminUsersNative() else openAdminPage(path)
         }, fullWidth().also { it.bottomMargin = dp(7) }) }
@@ -5148,6 +5184,114 @@ class MainActivity : Activity() {
     private fun veritasPercent(value: Double): String = String.format(java.util.Locale.US, "%.1f%%", value * 100)
 
     private fun veritasSignedPercent(value: Double): String = String.format(java.util.Locale.US, "%+.1f%%", value * 100)
+
+    private fun showAdminSurveillance(day: String? = null) {
+        if (!isAdminAccount) { showMore(); return }
+        updateNavActive("profile")
+        clearContent()
+        sectionTitle("Surveillance du jour", "Connexions, temps passé, prédictions utilisées et validation · journée UTC")
+        val today = java.time.LocalDate.now(java.time.ZoneOffset.UTC)
+        val selected = day ?: today.toString()
+        val yesterday = java.time.LocalDate.parse(selected).minusDays(1).toString()
+        val dayRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        dayRow.addView(secondaryButton("Hier") { showAdminSurveillance(yesterday) }, LinearLayout.LayoutParams(0, -2, 1f).also { it.rightMargin = dp(6) })
+        dayRow.addView(secondaryButton("Aujourd’hui") { showAdminSurveillance(today.toString()) }, LinearLayout.LayoutParams(0, -2, 1f).also { it.leftMargin = dp(6) })
+        content.addView(dayRow, fullWidth().also { it.topMargin = dp(4); it.bottomMargin = dp(8) })
+        content.addView(label("Journée du $selected", 12f, MUTED).withMargin(bottom = 8))
+        request("Chargement de la surveillance…", { api.get("/api/admin/surveillance?day=$selected") }) { result ->
+            val json = result.jsonOrNull()
+            val report = json?.optJSONObject("report")
+            val users = report?.optJSONArray("users")
+            if (!result.ok || json?.optBoolean("success") != true || users == null) {
+                content.addView(messageCard(result.errorMessage("Surveillance indisponible.")), fullWidth().also { it.topMargin = dp(8) })
+                return@request
+            }
+            val totals = report.optJSONObject("totals") ?: JSONObject()
+            val summary = cardColumn()
+            summary.addView(label("${totals.optInt("connected")} compte(s) connecté(s) · ${totals.optInt("connections")} connexion(s) · ${totals.optInt("failed_connections")} échec(s)", 13f, WHITE, bold = true))
+            summary.addView(label("${totals.optInt("predictions")} prédiction(s) utilisée(s) · ${totals.optInt("prediction_tests")} test(s) moteur", 12f, MUTED).withMargin(top = 6))
+            summary.addView(label("Application ${usageDuration(totals.optInt("app_seconds"))} · Site ${usageDuration(totals.optInt("web_seconds"))} · ${totals.optInt("idle")} sans activité", 12f, MUTED).withMargin(top = 6))
+            content.addView(summary, fullWidth().also { it.bottomMargin = dp(12) })
+
+            if (users.length() == 0) {
+                content.addView(messageCard("Aucun compte pour cette journée."))
+                return@request
+            }
+            var shown = 0
+            val idleNames = mutableListOf<String>()
+            for (i in 0 until users.length()) {
+                val user = users.optJSONObject(i) ?: continue
+                val connections = user.optInt("connections")
+                val predictions = user.optInt("predictions_count")
+                val tests = user.optInt("prediction_tests")
+                val seconds = user.optInt("total_seconds")
+                if (connections == 0 && predictions == 0 && tests == 0 && seconds == 0) {
+                    idleNames.add(user.optString("username"))
+                    continue
+                }
+                shown++
+                val card = cardColumn()
+                val flags = buildString {
+                    if (user.optBoolean("is_admin")) append(" · admin")
+                    if (!user.optBoolean("is_active")) append(" · inactif")
+                }
+                card.addView(label(user.optString("username") + flags, 14f, WHITE, bold = true))
+                card.addView(label("$connections connexion(s)" + if (user.optInt("failed_connections") > 0) " · ${user.optInt("failed_connections")} échec(s)" else "", 12f, MUTED).withMargin(top = 5))
+                val appSeconds = user.optInt("app_seconds")
+                val webSeconds = user.optInt("web_seconds")
+                if (appSeconds > 0 || webSeconds > 0) {
+                    val visits = buildString {
+                        append("Temps · app ${usageDuration(appSeconds)}")
+                        if (user.optInt("app_visits") > 0) append(" (${user.optInt("app_visits")} ouverture(s))")
+                        append(" · site ${usageDuration(webSeconds)}")
+                        if (user.optInt("web_visits") > 0) append(" (${user.optInt("web_visits")} ouverture(s))")
+                    }
+                    card.addView(label(visits, 12f, MUTED).withMargin(top = 4))
+                }
+                if (predictions > 0 || tests > 0 || user.optBoolean("trial_used")) {
+                    val usage = buildString {
+                        append("$predictions prédiction(s) utilisée(s)")
+                        if (user.optBoolean("trial_used")) append(" · essai gratuit")
+                        if (tests > 0) append(" · $tests test(s) moteur")
+                    }
+                    card.addView(label(usage, 12f, MUTED).withMargin(top = 4))
+                }
+                val matches = user.optJSONArray("matches")
+                for (j in 0 until (matches?.length() ?: 0)) {
+                    val match = matches?.optJSONObject(j) ?: continue
+                    val validation = match.optJSONObject("validation") ?: JSONObject()
+                    val score = validation.optString("score")
+                    val detail = validation.optString("label") + (if (score.isNotBlank()) " $score" else "")
+                    val sources = match.optJSONArray("sources_labels")?.let { array ->
+                        (0 until array.length()).map { array.optString(it) }.joinToString(", ")
+                    }.orEmpty()
+                    card.addView(label("${match.optString("home")} – ${match.optString("away")}", 12f, WHITE, bold = true).withMargin(top = 6))
+                    card.addView(label(if (sources.isBlank()) detail else "$detail · $sources", 11f, MUTED).withMargin(top = 2))
+                }
+                val coupons = user.optJSONArray("coupons")
+                for (j in 0 until (coupons?.length() ?: 0)) {
+                    val coupon = coupons?.optJSONObject(j) ?: continue
+                    card.addView(label("Coupon ${coupon.optString("code")} · ${coupon.optString("status")} · ${coupon.optInt("match_count")} sélection(s)", 11f, MUTED).withMargin(top = 4))
+                }
+                content.addView(card, fullWidth().also { it.bottomMargin = dp(8) })
+            }
+            if (shown == 0) {
+                content.addView(messageCard("Personne n’a utilisé la plateforme ce jour-là."))
+            }
+            if (idleNames.isNotEmpty()) {
+                content.addView(label("SANS ACTIVITÉ (${idleNames.size})", 12f, LIME, bold = true).withMargin(top = 8, bottom = 6))
+                content.addView(messageCard(idleNames.joinToString(" · ")))
+            }
+            content.addView(label("Le temps correspond aux signes de vie reçus (un par minute, coupure au-delà de 2 min).", 11f, MUTED).withMargin(top = 6))
+        }
+    }
+
+    private fun usageDuration(seconds: Int): String = when {
+        seconds <= 0 -> "—"
+        seconds < 60 -> "$seconds s"
+        seconds < 3600 -> "${seconds / 60} min ${seconds % 60}s"
+        else -> "${seconds / 3600} h ${(seconds % 3600) / 60} min"
+    }
 
     private fun showAdminVeritas() {
         if (!isAdminAccount) { showMore(); return }
@@ -6878,6 +7022,9 @@ class MainActivity : Activity() {
         super.onResume()
         // Le flux reprend son rafraîchissement automatique au retour au premier plan.
         if (currentRoute == "home") scheduleFeedAutoRefresh()
+        // La surveillance ne mesure que le temps réellement passé à l'écran.
+        presenceForeground = true
+        startPresencePulse()
         // Certains réglages OEM ne renvoient pas onActivityResult : si
         // l'autorisation vient d'être accordée, la mise à jour reprend ici.
         resumePendingUpdateIfAllowed()
@@ -6897,6 +7044,8 @@ class MainActivity : Activity() {
     override fun onPause() {
         // Aucun appel réseau pendant que l'écran est en arrière-plan.
         feedAutoRunnable?.let { feedRefreshHandler.removeCallbacks(it) }
+        presenceForeground = false
+        stopPresencePulse()
         // Le worker restaure ces cookies chiffrés pour interroger le serveur en
         // arrière-plan, sans conserver le mot de passe.
         runCatching { CookieVault(this).save(cookies, URL(SERVER_ORIGIN)) }
@@ -6905,6 +7054,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         feedAutoRunnable?.let { feedRefreshHandler.removeCallbacks(it) }
+        stopPresencePulse()
         (tutorialOverlay?.parent as? ViewGroup)?.removeView(tutorialOverlay)
         tutorialOverlay = null
         tutorialPending = false

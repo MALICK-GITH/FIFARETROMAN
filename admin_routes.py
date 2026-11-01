@@ -214,7 +214,7 @@ def admin_dashboard():
 
 ADMIN_USERS_TEMPLATE = """<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Comptes · Admin</title>
 <style>*{box-sizing:border-box}body{font:15px system-ui;background:#0b1220;color:#e5e7eb;margin:0;padding:24px}main{max-width:1200px;margin:auto;min-width:0}h1{line-height:1.15}a{color:#a3e635}.table-wrap{width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}table{width:100%;border-collapse:collapse;background:#111b2e;border-radius:12px;overflow:hidden}th,td{text-align:left;padding:12px;border-bottom:1px solid #263449;vertical-align:top}th{color:#a3e635}form{display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap;margin:3px}button,select,input{max-width:100%;padding:9px;border-radius:7px;border:1px solid #40516b;background:#1d2b40;color:#fff;cursor:pointer;min-height:40px}.danger{color:#fecaca}small{color:#aab6c8}.actions{min-width:260px}@media(max-width:760px){body{padding:14px 10px}h1{font-size:24px}.table-wrap{overflow:visible}table,tbody{display:block;width:100%;min-width:0}thead{display:none}tbody tr{display:grid;grid-template-columns:1fr 1fr;gap:0 12px;margin:0 0 12px;padding:12px;border:1px solid #263449;border-radius:14px;background:#111b2e}td{display:block;min-width:0;padding:9px 2px;border-bottom:1px solid #263449;overflow-wrap:anywhere}td:first-child,.actions{grid-column:1/-1}.actions{min-width:0;border:0;padding-top:12px}form{display:flex;width:100%;align-items:stretch}form input[type=number]{flex:1;min-width:100px}form button{flex:1;white-space:normal}td:nth-child(2),td:nth-child(3),td:nth-child(4),td:nth-child(5){font-size:13px} }</style></head><body><main>
-<p><a href="/admin/dashboard">← Administration</a> · <a href="/admin/activity">Journal des actions admin ↗</a></p><h1>Gestion des comptes</h1><p>Chaque nouveau compte reçoit une prédiction d’essai. Forfaits : 10 PREDICTIONS à 750 FCFA · 20 PREDICTIONS à 1500 FCFA. Les offres personnalisées se discutent sur WhatsApp.</p>
+<p><a href="/admin/dashboard">← Administration</a> · <a href="/admin/surveillance">Surveillance du jour ↗</a> · <a href="/admin/activity">Journal des actions admin ↗</a></p><h1>Gestion des comptes</h1><p>Chaque nouveau compte reçoit une prédiction d’essai. Forfaits : 10 PREDICTIONS à 750 FCFA · 20 PREDICTIONS à 1500 FCFA. Les offres personnalisées se discutent sur WhatsApp.</p>
 {% if request.args.get('deleted') == '1' %}<p style="background:#14432a;border:1px solid #2f7d4f;padding:10px 14px;border-radius:8px">✅ Compte supprimé définitivement.</p>{% elif request.args.get('error') == 'admin' %}<p style="background:#3f2a14;border:1px solid #a16207;padding:10px 14px;border-radius:8px">⚠️ Un compte administrateur ne peut pas être supprimé.</p>{% elif request.args.get('error') == 'purge' %}<p style="background:#421b1b;border:1px solid #b91c1c;padding:10px 14px;border-radius:8px">⚠️ Suppression impossible : des données liées bloquent encore ce compte.</p>{% elif request.args.get('error') == 'missing' %}<p style="background:#3f2a14;border:1px solid #a16207;padding:10px 14px;border-radius:8px">⚠️ Ce compte n'existe plus.</p>{% endif %}
 <div class="table-wrap"><table><thead><tr><th>Compte</th><th>Rôle</th><th>État</th><th>Essai gratuit</th><th>Crédits disponibles</th><th>Actions admin</th></tr></thead><tbody>{% for user in users %}<tr><td><b>{{ user.username }}</b><br><small>{{ user.email or '—' }} · créé le {{ user.created_at.strftime('%d/%m/%Y') if user.created_at else '—' }}</small></td>
 <td>{{ 'Administrateur' if user.is_admin else 'Utilisateur' }}</td><td>{{ 'Actif' if user.is_active else 'Désactivé' }}</td>
@@ -434,6 +434,169 @@ def admin_activity():
     <form method="get"><input name="user" inputmode="numeric" placeholder="Filtrer par ID utilisateur" value="{{ user_filter }}"><button>Filtrer</button><a href="/admin/activity">Effacer</a></form>
     <div class="wrap"><table><thead><tr><th>Date</th><th>Type</th><th>Administrateur</th><th>Compte concerné</th><th>Détail</th></tr></thead><tbody>{{ rows|safe }}</tbody></table></div>
     </main></body></html>''', rows=rows, user_filter=user_filter)
+
+
+@admin_bp.route('/surveillance')
+@require_admin
+def admin_surveillance():
+    """Surveillance quotidienne : connexions, temps, prédictions et validation."""
+    from flask import escape
+    from surveillance import build_daily_report, parse_day
+
+    day = parse_day(request.args.get('day'))
+    view = (request.args.get('view') or 'all').strip().lower()
+    user_filter = request.args.get('user', '').strip()
+    try:
+        user_id = int(user_filter) if user_filter else None
+    except ValueError:
+        user_id = None
+        user_filter = ''
+    report = build_daily_report(day, user_id=user_id)
+    rows = report['users']
+    if view == 'connected':
+        rows = [row for row in rows if row['connections']]
+    elif view == 'predicted':
+        rows = [row for row in rows if row['predictions_count']]
+    elif view == 'tested':
+        rows = [row for row in rows if row['prediction_tests']]
+    elif view == 'idle':
+        rows = [row for row in rows if not row['connections'] and not row['predictions_count']
+                and not row['prediction_tests'] and not row['total_seconds']]
+
+    def duration(seconds):
+        seconds = int(seconds or 0)
+        if seconds < 60:
+            return f"{seconds} s" if seconds else '—'
+        minutes, sec = divmod(seconds, 60)
+        if minutes < 60:
+            return f"{minutes} min {sec:02d} s"
+        hours, minutes = divmod(minutes, 60)
+        return f"{hours} h {minutes:02d}"
+
+    def stamp(value):
+        if not value:
+            return '—'
+        return ("<time data-utc=\"" + escape(value) + "Z\">" + escape(value[:16].replace('T', ' '))
+                + "</time>")
+
+    def badge(status, label):
+        tone = {'won': '#1b7f4d', 'lost': '#b3372f', 'void': '#6b6f7c',
+                'pending': '#8a6d00', 'finished': '#3f5ea8', 'unknown': '#6b6f7c'}
+        return ('<span class="badge" style="background:' + tone.get(status, '#6b6f7c')
+                + '">' + escape(label) + '</span>')
+
+    body = []
+    for row in rows:
+        name = escape(row['username'] or '')
+        flags = ''
+        if row['is_admin']:
+            flags += ' <span class="tag">admin</span>'
+        if not row['is_active']:
+            flags += ' <span class="tag warn">inactif</span>'
+        connection_cell = (f"<b>{row['connections']}</b>")
+        if row['connections']:
+            connection_cell += ('<small>de ' + stamp(row['first_connection'])
+                                + ' à ' + stamp(row['last_connection']) + '</small>')
+        if row['failed_connections']:
+            connection_cell += f"<small class=\"warn\">{row['failed_connections']} échec(s)</small>"
+        matches = ''
+        for match in row['matches']:
+            title = escape(f"{match['home']} – {match['away']}".strip(' –'))
+            detail = [match['validation']['label']]
+            if match['validation']['score']:
+                detail.append(match['validation']['score'])
+            if match['selection']:
+                detail.append(escape(f"{match['market']} · {match['selection']}"))
+            matches += ('<div class="match"><span>' + title + '</span>'
+                        + badge(match['validation']['status'], ' · '.join(detail))
+                        + '<small>' + escape(', '.join(match['sources_labels']))
+                        + ' · ' + stamp(match['at']) + '</small></div>')
+        coupons = ''
+        for coupon in row['coupons']:
+            coupons += ('<div class="match"><span>' + escape(coupon['code']) + '</span>'
+                        + badge(coupon['status'] if coupon['status'] in ('won', 'lost', 'void')
+                                else 'pending', coupon['status'])
+                        + '<small>' + str(coupon['match_count']) + ' sélection(s)</small></div>')
+        body.append(
+            '<tr><td><b>' + name + '</b>' + flags
+            + ('<small>' + escape(row['email']) + '</small>' if row['email'] else '')
+            + '</td><td>' + connection_cell + '</td>'
+            + '<td>' + duration(row['app_seconds'])
+            + ('<small>' + str(row['app_visits']) + ' ouverture(s)</small>' if row['app_visits'] else '')
+            + '</td>'
+            + '<td>' + duration(row['web_seconds'])
+            + ('<small>' + str(row['web_visits']) + ' ouverture(s)</small>' if row['web_visits'] else '')
+            + '</td>'
+            + '<td>' + (('<b>' + str(row['predictions_count']) + '</b>')
+                        + ('<small>essai utilisé</small>' if row['trial_used'] else ''))
+            + '</td><td>' + (str(row['prediction_tests']) if row['prediction_tests'] else '—') + '</td>'
+            + '<td>' + (matches or '—') + (coupons if coupons else '') + '</td></tr>')
+
+    if not body:
+        body.append('<tr><td colspan="7">Aucun compte ne correspond à ce filtre.</td></tr>')
+    totals = report['totals']
+    tabs = [('all', 'Tous'), ('connected', 'Connectés'), ('predicted', 'Prédictions'),
+            ('tested', 'Tests moteur'), ('idle', 'Rien fait')]
+    tab_html = ''.join(
+        '<a class="tab' + (' on' if view == key else '') + '" href="?day=' + day.isoformat()
+        + '&view=' + key + (('&user=' + user_filter) if user_filter else '') + '">'
+        + label + '</a>' for key, label in tabs)
+    return render_template_string('''<!doctype html><html lang="fr"><head><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1"><title>Surveillance · {{ day }}</title>
+    <style>*{box-sizing:border-box}body{margin:0;padding:20px;background:#f4f6fa;color:#20283a;font:14px system-ui}
+    main{max-width:1320px;margin:auto}a{color:#5965c7}h1{font-size:26px;margin:10px 0 4px}
+    .muted{color:#6f7a8c}.tabs{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}
+    .tab{padding:8px 14px;border-radius:999px;background:#fff;border:1px solid #dfe4ed;text-decoration:none;color:#4d5770;font-weight:600}
+    .tab.on{background:#5965c7;color:#fff;border-color:#5965c7}
+    .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:14px 0}
+    .card{background:#fff;border:1px solid #e6eaf2;border-radius:14px;padding:14px}
+    .card b{display:block;font-size:22px}.card span{color:#6f7a8c;font-size:12px}
+    form{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0}
+    input,button{min-height:40px;padding:8px 12px;border:1px solid #dfe4ed;border-radius:9px;background:#fff}
+    button{background:#5965c7;color:#fff;font-weight:700;border-color:#5965c7}
+    .wrap{overflow:auto;background:#fff;border:1px solid #e8ebf2;border-radius:14px}
+    table{width:100%;border-collapse:collapse;min-width:980px}
+    th,td{text-align:left;padding:11px 12px;border-bottom:1px solid #eef1f6;vertical-align:top}
+    th{background:#f6f7fb;color:#657086;font-size:12px;text-transform:uppercase;letter-spacing:.04em}
+    small{display:block;color:#778197;margin-top:3px;font-size:11.5px}
+    .warn{color:#b3372f}.tag{font-size:10px;padding:1px 7px;border-radius:999px;background:#eef0ff;color:#4a55c0;font-weight:700}
+    .tag.warn{background:#fdecea;color:#b3372f}
+    .badge{display:inline-block;padding:2px 8px;border-radius:999px;color:#fff;font-size:11px;font-weight:700}
+    .match{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;padding:3px 0}
+    .match small{flex-basis:100%}
+    .note{margin:10px 0 0;font-size:12px;color:#6f7a8c}
+    @media(max-width:700px){body{padding:12px}h1{font-size:21px}}
+    </style></head><body><main>
+    <p><a href="/admin/users">← Gestion des comptes</a> · <a href="/admin/activity">Journal admin ↗</a></p>
+    <h1>Surveillance des comptes</h1>
+    <p class="muted">Journée du <b>{{ day }}</b> (00:00 → 00:00 UTC). Heures affichées dans le fuseau de votre appareil.</p>
+    <div class="cards">
+      <div class="card"><b>{{ totals.connections }}</b><span>connexions</span></div>
+      <div class="card"><b>{{ totals.connected }}</b><span>comptes connectés</span></div>
+      <div class="card"><b>{{ totals.visits }}</b><span>ouvertures app/site</span></div>
+      <div class="card"><b>{{ totals.predictions }}</b><span>prédictions utilisées</span></div>
+      <div class="card"><b>{{ totals.prediction_tests }}</b><span>tests moteur</span></div>
+      <div class="card"><b>{{ app_time }}</b><span>temps application</span></div>
+      <div class="card"><b>{{ web_time }}</b><span>temps site</span></div>
+      <div class="card"><b>{{ totals.idle }}</b><span>comptes sans activité</span></div>
+    </div>
+    <div class="tabs">{{ tabs|safe }}</div>
+    <form method="get"><input type="date" name="day" value="{{ day }}">
+      <input name="user" inputmode="numeric" placeholder="ID utilisateur" value="{{ user_filter }}">
+      <input type="hidden" name="view" value="{{ view }}"><button>Afficher</button>
+      <a href="/admin/surveillance">Aujourd'hui</a></form>
+    <div class="wrap"><table><thead><tr><th>Compte</th><th>Connexions</th><th>Temps app</th>
+      <th>Temps site</th><th>Prédictions</th><th>Tests</th><th>Matchs prédits et validation</th></tr></thead>
+      <tbody>{{ body|safe }}</tbody></table></div>
+    <p class="note">Le temps correspond aux signes de vie reçus (un toutes les 60 s, coupure au-delà de 2 min).
+    Il ne mesure que l'application 1.5.23 et les pages web connectées ; les anciennes versions ne l'envoient pas encore.</p>
+    </main><script>(function(){document.querySelectorAll('time[data-utc]').forEach(function(el){
+      var d=new Date(el.getAttribute('data-utc'));if(isNaN(d))return;
+      el.textContent=d.toLocaleString('fr-FR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
+    });})();</script></body></html>''',
+        day=day.isoformat(), tabs=tab_html, view=view, user_filter=user_filter,
+        totals=totals, body=''.join(body),
+        app_time=duration(totals['app_seconds']), web_time=duration(totals['web_seconds']))
 
 
 @admin_bp.route('/user/<int:user_id>/toggle_active', methods=['POST'])
@@ -924,6 +1087,7 @@ def admin_matchs_collectes():
                 <a href="/admin/users">👥 Utilisateurs</a>
                 <a href="/admin/predictions">🔮 Prédictions</a>
                 <a href="/admin/activity">📜 Journal</a>
+                <a href="/admin/surveillance">🛰 Surveillance</a>
                 <a href="/admin/push">📡 Push</a>
                 <a href="/logout" style="margin-left: auto; background: #dc3545; color: white;">🚪 Déconnexion</a>
             </div>

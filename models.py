@@ -225,6 +225,30 @@ class SystemLog(db.Model):
         return f"<SystemLog {self.action_type} - {self.created_at}>"
 
 
+class UserPresence(db.Model):
+    """Temps d'utilisation agrégé par compte, jour et plateforme.
+
+    Le client envoie un signe de vie toutes les minutes tant qu'il est visible ;
+    le serveur additionne les écarts de moins de deux minutes, ce qui donne un
+    temps réellement passé dans l'app ou sur le site sans stocker chaque pulsation.
+    """
+    __tablename__ = "user_presence"
+    __table_args__ = (db.UniqueConstraint(
+        'user_id', 'day', 'platform', name='uq_user_presence_day_platform'),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
+    day = db.Column(db.Date, nullable=False, default=lambda: datetime.utcnow().date(), index=True)
+    platform = db.Column(db.String(10), nullable=False, default='app')  # app ou web
+    first_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    last_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, index=True)
+    active_seconds = db.Column(db.Integer, nullable=False, default=0)
+    # Nombre d'ouvertures distinctes : une pause de plus de deux minutes en
+    # ouvre une nouvelle, ce qui répond à « combien de fois il est venu ».
+    sessions = db.Column(db.Integer, nullable=False, default=0)
+    pulses = db.Column(db.Integer, nullable=False, default=0)
+
+
 # ========== MODÈLES D'ARCHIVAGE POUR MÉMOIRE IA ==========
 
 class MatchArchive(db.Model):

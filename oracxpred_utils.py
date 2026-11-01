@@ -14,7 +14,8 @@ import urllib.parse
 from datetime import datetime, timedelta
 from werkzeug.utils import secure_filename
 from flask import current_app
-from models import db, User, PersistentSession, BackupLog, UserSubscription
+from models import (db, User, PersistentSession, BackupLog, UserSubscription,
+                    UserPresence)
 
 
 # ========== GESTION DES UPLOADS ==========
@@ -329,6 +330,42 @@ def touch_user_activity(user, now=None):
         db.session.rollback()
         return False
     return True
+
+
+# Au-delà de deux minutes sans signe de vie, la session est considérée fermée :
+# le temps écoulé n'est pas ajouté, sinon une app laissée ouverte la nuit
+# gonflerait la durée d'utilisation.
+PRESENCE_GAP_SECONDS = 120
+
+
+def record_presence(user, platform='app', now=None):
+    """Agrège le temps d'utilisation du jour par compte et plateforme."""
+    if user is None or user.id is None:
+        return None
+    platform = 'web' if str(platform or '').lower() == 'web' else 'app'
+    now = now or datetime.utcnow()
+    day = now.date()
+    row = UserPresence.query.filter_by(
+        user_id=user.id, day=day, platform=platform).first()
+    if row is None:
+        row = UserPresence(user_id=user.id, day=day, platform=platform,
+                           first_at=now, last_at=now, active_seconds=0,
+                           sessions=1, pulses=1)
+        db.session.add(row)
+    else:
+        delta = int((now - row.last_at).total_seconds()) if row.last_at else 0
+        if 0 <= delta <= PRESENCE_GAP_SECONDS:
+            row.active_seconds = int(row.active_seconds or 0) + delta
+        else:
+            row.sessions = int(row.sessions or 0) + 1
+        row.last_at = now
+        row.pulses = int(row.pulses or 0) + 1
+    try:
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        return None
+    return row
 
 
 def initialize_user_unique_ids():

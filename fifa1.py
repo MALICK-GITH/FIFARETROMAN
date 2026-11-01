@@ -739,6 +739,23 @@ THEME_TOGGLE_WIDGET = (
 )
 
 
+WEB_PRESENCE_PULSE = (
+    '<script id="oracx-presence-js">(function(){var URL="/api/activity/pulse",'
+    'TIMER=null,last=0;'
+    'function beat(){if(document.visibilityState==="hidden")return;'
+    'var now=Date.now();if(now-last<30000)return;last=now;'
+    'try{fetch(URL,{method:"POST",headers:{"Content-Type":"application/json"},'
+    'body:JSON.stringify({platform:"web"}),credentials:"same-origin",keepalive:true})'
+    '.catch(function(){})}catch(e){}}'
+    'function start(){if(TIMER)return;beat();TIMER=setInterval(beat,60000)}'
+    'function stop(){if(TIMER){clearInterval(TIMER);TIMER=null}}'
+    'document.addEventListener("visibilitychange",function(){'
+    'if(document.visibilityState==="hidden")stop();else start()});'
+    'window.addEventListener("pagehide",stop);'
+    'start();})();</script>'
+)
+
+
 @app.after_request
 def apply_shared_apple_inspired_design(response):
     """Apply shared typographic, spacing and focus refinements to every HTML screen."""
@@ -770,6 +787,8 @@ def apply_shared_apple_inspired_design(response):
                 widgets = FLOATING_WIDGET + THEME_TOGGLE_WIDGET
                 if session.get('user_id'):
                     widgets += NOTIFICATION_BELL_WIDGET
+                    if screen != 'auth':
+                        widgets += WEB_PRESENCE_PULSE
                 if screen in ('home', 'tracking', 'match-detail', 'subscription', 'profile', 'notifications'):
                     active_route = ('tracking' if screen == 'tracking' else
                                     'subscription' if screen == 'subscription' else
@@ -2815,6 +2834,12 @@ def admin_set_plan(user_id):
 
 # ==================== ORACXPRED ENGINE TEST ROUTES ====================
 
+def _log_prediction_test(user, route):
+    """Trace les essais moteur pour la surveillance quotidienne des comptes."""
+    log_action('prediction_test', f"Test moteur: {route}",
+               user_id=user.id, admin_id=user.id, severity='info')
+
+
 @app.route('/admin/test-oracxpred')
 def test_oracxpred():
     """Endpoint de test pour le moteur ORACXPRED"""
@@ -2835,6 +2860,7 @@ def test_oracxpred():
             away_slug="real-madrid",
             bookmaker_odds={"1": 2.25, "X": 7.50, "2": 2.15}
         )
+        _log_prediction_test(user, 'test-oracxpred')
         return jsonify(result)
     except Exception as e:
         return jsonify({"error": str(e)}), 500
@@ -2879,6 +2905,7 @@ def test_smart_selector():
             bookmaker_odds={"1": 2.25, "X": 7.50, "2": 2.15},
             selection_mode="weighted_random"
         )
+        _log_prediction_test(user, 'test-smart-selector')
         return jsonify(result)
     except Exception as e:
         return jsonify({"error": str(e)}), 500
@@ -2905,6 +2932,7 @@ def test_hybrid_master():
             odds_1x2={"1": 2.25, "X": 7.50, "2": 2.15},
             use_local=False  # MASTER only
         )
+        _log_prediction_test(user, 'test-hybrid-master')
         return jsonify(result)
     except Exception as e:
         return jsonify({"error": str(e)}), 500
@@ -2931,6 +2959,7 @@ def test_hybrid_full():
             odds_1x2={"1": 2.25, "X": 7.50, "2": 2.15},
             use_local=True  # MASTER + LOCAL
         )
+        _log_prediction_test(user, 'test-hybrid-full')
         return jsonify(result)
     except Exception as e:
         return jsonify({"error": str(e)}), 500

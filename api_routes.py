@@ -15,8 +15,10 @@ from models import (
 )
 from veritas import stats as veritas_stats
 from veritas import store as veritas_store
+from surveillance import build_daily_report, parse_day
 from oracxpred_utils import (read_profile_photo, delete_profile_photo,
-                             prediction_contact_details, touch_user_activity)
+                             prediction_contact_details, touch_user_activity,
+                             record_presence)
 from prediction_manager import log_action
 from user_purge import UserPurgeError, purge_user
 from app_version import (
@@ -151,6 +153,19 @@ def account_credits():
     } for row in rows], pagination=pagination)
 
 
+@api_bp.route('/api/activity/pulse', methods=['POST'])
+@_api_login_required
+def api_activity_pulse():
+    """Signe de vie périodique : mesure le temps réellement passé dans l'app."""
+    user = _current_user()
+    payload = request.get_json(silent=True) or {}
+    row = record_presence(user, payload.get('platform') or 'app')
+    if row is None:
+        return jsonify(success=False, error="Signe de vie non enregistré."), 500
+    return jsonify(success=True, platform=row.platform, day=row.day.isoformat(),
+                   active_seconds=int(row.active_seconds or 0), pulses=int(row.pulses or 0))
+
+
 @api_bp.route('/api/profile', methods=['GET', 'PATCH'])
 @_api_login_required
 def api_profile():
@@ -227,6 +242,15 @@ def admin_overview():
             'settlements': VeritasSettlement.query.count(),
         },
     })
+
+
+@api_bp.route('/api/admin/surveillance')
+@_api_admin_required
+def admin_surveillance():
+    """Rapport quotidien de surveillance : connexions, temps, prédictions, validation."""
+    day = parse_day(request.args.get('day'))
+    user_id = request.args.get('user_id', type=int)
+    return jsonify(success=True, report=build_daily_report(day, user_id=user_id))
 
 
 def _veritas_review_payload(item, with_detail=True):
