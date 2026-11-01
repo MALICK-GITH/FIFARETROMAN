@@ -29,6 +29,15 @@ FAST_POLL_MAX_AFTER_KICKOFF = dt.timedelta(minutes=15)
 FAST_POLL_VISIBLE_GRACE = dt.timedelta(minutes=3)
 FAST_POLL_HARD_CAP = dt.timedelta(hours=1)
 
+# Une ligne de résultats externe que l'API ne met plus à jour est figée : elle
+# porte le dernier score connu. Elle ne vaut preuve de fin que si le match a
+# quitté le flux et que le coup d'envoi est déjà ancien, jamais sur la seule
+# heure de jeu. Le flux reste la preuve la plus forte quand il est disponible.
+SNAPSHOT_QUIET = dt.timedelta(minutes=10)
+SNAPSHOT_MIN_AFTER_KICKOFF = dt.timedelta(minutes=8)
+SNAPSHOT_FEED_ABSENT = dt.timedelta(minutes=5)
+EXTERNAL_SOURCE = "Résultats DB"
+
 
 def _finished_hint(match):
     """Preuve explicite de fin ; aucune durée théorique n'est acceptée."""
@@ -116,6 +125,78 @@ def _lost_selection_summary(picks, limit=2):
     return f"{prefix}{shown}. "
 
 
+def _remember_snapshot(observation):
+    """Garde la dernière photo externe d'un match, sans jamais la présenter comme une fin."""
+    latest = (TrackingMatchObservation.query
+              .filter_by(match_id=observation.match_id, source=EXTERNAL_SOURCE,
+                         state="En cours")
+              .order_by(TrackingMatchObservation.id.desc()).first())
+    if latest is not None and (latest.home_score, latest.away_score) == (
+            observation.home_score, observation.away_score):
+        # Même score : la ligne reste unique, mais son horodatage suit la
+        # dernière activité de l'API. Un match vivant n'est donc jamais
+        # « figé » simplement parce que le score n'a pas changé.
+        if observation.observed_at and observation.observed_at > latest.observed_at:
+            latest.observed_at = observation.observed_at
+        return False
+    db.session.add(TrackingMatchObservation(
+        match_id=observation.match_id, home_score=observation.home_score,
+        away_score=observation.away_score, state="En cours",
+        source=EXTERNAL_SOURCE, observed_at=observation.observed_at or _utcnow()))
+    return True
+
+
+def _promote_quiet_snapshots(now=None):
+    """Transforme une photo externe figée en preuve de fin.
+
+    L'API de résultats ne marque pas toujours `api_finished` : des matchs
+    virtuels restent en `last_live_snapshot` avec leur score final. Quand la
+    même photo n'a plus bougé pendant dix minutes, que le match a quitté le
+    flux depuis cinq minutes et que le coup d'envoi date de huit minutes, ce
+    score figé est le dernier observé : la sélection peut être réglée.
+    """
+    now = now or _utcnow()
+    pending_ids = {row[0] for row in db.session.query(TrackedPrediction.match_id)
+                   .filter(TrackedPrediction.status.in_(store.PENDING_STATES)).distinct().all()}
+    if not pending_ids:
+        return 0
+    results = TrackingMatchResult.query.filter(
+        TrackingMatchResult.match_id.in_(pending_ids),
+        TrackingMatchResult.finish_marker.is_(None)).all()
+    promoted = 0
+    for row in results:
+        snapshot = (TrackingMatchObservation.query
+                    .filter_by(match_id=row.match_id, source=EXTERNAL_SOURCE,
+                               state="En cours")
+                    .order_by(TrackingMatchObservation.id.desc()).first())
+        if snapshot is None or snapshot.home_score is None or snapshot.away_score is None:
+            continue
+        kickoff = row.kickoff
+        if kickoff is None or now - kickoff < SNAPSHOT_MIN_AFTER_KICKOFF:
+            continue
+        if snapshot.observed_at is None or now - snapshot.observed_at < SNAPSHOT_QUIET:
+            continue
+        # Le flux doit avoir vu le match puis l'avoir lâché : une ligne
+        # externe seule ne suffit pas à conclure.
+        if row.last_seen_at is None or now - row.last_seen_at < SNAPSHOT_FEED_ABSENT:
+            continue
+        evidence = ("api_snapshot_quiet",
+                    f"saved_at={snapshot.observed_at.isoformat()}",
+                    f"feed_last_seen={row.last_seen_at.isoformat()}")
+        row.home_score, row.away_score = snapshot.home_score, snapshot.away_score
+        row.finished = True
+        row.finish_marker = json.dumps(list(evidence), ensure_ascii=False)
+        row.finish_observed_at = snapshot.observed_at
+        db.session.add(TrackingMatchObservation(
+            match_id=row.match_id, home_score=row.home_score, away_score=row.away_score,
+            state="Terminé", source=EXTERNAL_SOURCE, observed_at=now))
+        store.audit(db.session, "result_confirmed_snapshot", "match", row.match_id,
+                    {"evidence": list(evidence),
+                     "score": [row.home_score, row.away_score]})
+        promoted += 1
+    return promoted
+
+
 def _settle_saved_rows(pending_pushes=None, match_pushes=None):
     """Règle les sélections dont le match possède une preuve explicite de fin.
 
@@ -123,6 +204,7 @@ def _settle_saved_rows(pending_pushes=None, match_pushes=None):
     sélection : sans marqueur de fin, la ligne reste ouverte. Un coupon perdu
     n'arrête pas le règlement : chaque sélection est examinée pour elle-même.
     """
+    _promote_quiet_snapshots()
     rows = TrackedPrediction.query.filter(
         TrackedPrediction.status.in_(store.PENDING_STATES)
     ).all()
@@ -561,12 +643,16 @@ def record_external_results(observations, source=results_api.SOURCE_NAME):
                        .distinct().all())
     imported = 0
     for observation in observations:
-        if not observation.finished or not observation.scores_ready:
+        if not observation.scores_ready:
             continue
         if observation.match_id not in pending_ids:
             continue
         row = db.session.get(TrackingMatchResult, observation.match_id)
         if row is None:
+            # Une photo externe seule ne crée pas de ligne : sans passage du
+            # flux, l'absence du match ne peut pas être constatée.
+            if not observation.finished:
+                continue
             row = TrackingMatchResult(match_id=observation.match_id, home=observation.home,
                                       away=observation.away,
                                       league=observation.league or "Football virtuel")
@@ -576,6 +662,13 @@ def record_external_results(observations, source=results_api.SOURCE_NAME):
         row.league = observation.league or row.league
         row.kickoff = observation.kickoff or row.kickoff
         observed_at = observation.observed_at or _utcnow()
+
+        if not observation.finished:
+            # Photo de match en cours : elle sert de dernière preuve connue
+            # si l'API cesse de la mettre à jour, jamais de fin immédiate.
+            if not row.finish_marker:
+                _remember_snapshot(observation)
+            continue
 
         if row.finish_marker:
             if row.home_score is None or row.away_score is None:
