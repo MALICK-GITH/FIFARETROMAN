@@ -855,21 +855,20 @@ def admin_create_notification():
     if not title or not message:
         return jsonify({'error': 'Titre et message requis'}), 400
     
-    # Si notification globale, créer pour tous les utilisateurs
+    # Une annonce globale est une seule ligne visible par les comptes déjà
+    # inscrits ; la copier par utilisateur créait des doublons pour tous.
     if is_global:
-        users = User.query.filter_by(is_active=True).all()
-        for user in users:
-            notification = Notification(
-                user_id=user.id,
-                is_global=True,
-                title=title,
-                message=message,
-                priority=priority,
-                notification_type=notification_type,
-                display_duration=display_duration,
-                created_by=admin_id
-            )
-            db.session.add(notification)
+        notification = Notification(
+            user_id=None,
+            is_global=True,
+            title=title,
+            message=message,
+            priority=priority,
+            notification_type=notification_type,
+            display_duration=display_duration,
+            created_by=admin_id
+        )
+        db.session.add(notification)
     else:
         if not user_id:
             return jsonify({'error': 'user_id requis pour notification ciblée'}), 400

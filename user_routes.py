@@ -25,6 +25,7 @@ from registration_guard import (
     account_limit_reason, client_ip, record_blocked_registration,
     registration_block_message, request_device_key, trial_already_used
 )
+from notification_scope import can_view, visible_announcements, visible_notifications
 
 user_bp = Blueprint('user', __name__)
 
@@ -224,7 +225,7 @@ def user_notifications():
     global_read = db.session.query(NotificationRead.id).filter(
         NotificationRead.notification_id == Notification.id,
         NotificationRead.user_id == user_id).exists()
-    unread_query = Notification.query.filter(or_(
+    unread_query = visible_notifications(user).filter(or_(
         (Notification.user_id == user_id) & (Notification.is_read == False),
         (Notification.is_global == True) & (~global_read)
     )).filter((Notification.expires_at.is_(None)) | (Notification.expires_at > datetime.utcnow()))
@@ -289,8 +290,7 @@ def user_notifications_feed():
     except (TypeError, ValueError):
         return jsonify({'error': 'Pagination invalide'}), 400
     category, state = request.args.get('category', 'all'), request.args.get('state', 'all')
-    visible = Notification.query.filter(or_(Notification.user_id == user_id,
-                                             Notification.is_global == True)).filter(
+    visible = visible_notifications(user).filter(
         or_(Notification.expires_at.is_(None), Notification.expires_at > datetime.utcnow()))
     query = _notification_category_query(visible, category)
     global_read = db.session.query(NotificationRead.id).filter(
@@ -335,8 +335,7 @@ def user_notifications_read_all():
     if not user_id:
         return jsonify({'error': 'Non authentifié'}), 401
     now = datetime.utcnow()
-    unread_global_query = Notification.query.filter(
-        Notification.is_global == True,
+    unread_global_query = visible_announcements(user).filter(
         or_(Notification.expires_at.is_(None), Notification.expires_at > now),
         ~db.session.query(NotificationRead.id).filter(
             NotificationRead.notification_id == Notification.id,
@@ -366,9 +365,8 @@ def mark_notification_read(notification_id):
         return jsonify({'error': 'Non authentifié'}), 401
     
     notification = Notification.query.get_or_404(notification_id)
-    
-    # Vérifier que la notification appartient à l'utilisateur ou est globale
-    if notification.user_id != user_id and not notification.is_global:
+    user = User.query.get(user_id)
+    if not user or not can_view(user, notification):
         return jsonify({'error': 'Non autorisé'}), 403
     
     if notification.is_global:

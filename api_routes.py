@@ -17,6 +17,7 @@ from veritas import stats as veritas_stats
 from veritas import store as veritas_store
 from surveillance import build_daily_report, parse_day
 from registration_guard import trial_already_used
+from notification_scope import can_view, visible_announcements, visible_notifications
 from oracxpred_utils import (read_profile_photo, delete_profile_photo,
                              prediction_contact_details, touch_user_activity,
                              record_presence)
@@ -647,7 +648,7 @@ def api_coupon(code):
 def api_notification_events():
     user = _current_user()
     since = request.args.get('since')
-    query = Notification.query.filter(or_(Notification.user_id == user.id, Notification.is_global == True)).filter(
+    query = visible_notifications(user).filter(
         or_(Notification.expires_at.is_(None), Notification.expires_at > datetime.utcnow()))
     if since:
         try:
@@ -671,8 +672,7 @@ def api_notifications_inbox():
         limit = max(1, min(200, int(request.args.get('limit', 100))))
     except (TypeError, ValueError):
         return jsonify(success=False, error='Limite invalide.'), 400
-    visible = Notification.query.filter(
-        or_(Notification.user_id == user.id, Notification.is_global == True)).filter(
+    visible = visible_notifications(user).filter(
         or_(Notification.expires_at.is_(None), Notification.expires_at > datetime.utcnow()))
     rows = visible.order_by(Notification.created_at.desc(), Notification.id.desc()).limit(limit).all()
     global_ids = [row.id for row in rows if row.is_global]
@@ -691,7 +691,7 @@ def api_notification_detail(notification_id):
     notification = db.session.get(Notification, notification_id)
     if notification is None or (notification.expires_at and notification.expires_at <= datetime.utcnow()):
         return jsonify(success=False, error='Message introuvable.'), 404
-    if notification.user_id != user.id and not notification.is_global:
+    if not can_view(user, notification):
         return jsonify(success=False, error='Accès refusé.'), 403
     read_global_ids = set()
     if notification.is_global:
@@ -706,7 +706,7 @@ def api_notification_read(notification_id):
     """Marque une notification comme lue depuis le client mobile."""
     user = _current_user()
     notification = Notification.query.get_or_404(notification_id)
-    if notification.user_id != user.id and not notification.is_global:
+    if not can_view(user, notification):
         return jsonify(success=False, error='Accès refusé.'), 403
     now = datetime.utcnow()
     if notification.is_global:
@@ -728,8 +728,7 @@ def api_notifications_read_all():
     """Marque toutes les notifications visibles du compte comme lues."""
     user = _current_user()
     now = datetime.utcnow()
-    unread_global_query = Notification.query.filter(
-        Notification.is_global == True,
+    unread_global_query = visible_announcements(user).filter(
         or_(Notification.expires_at.is_(None), Notification.expires_at > now),
         ~db.session.query(NotificationRead.id).filter(
             NotificationRead.notification_id == Notification.id,
