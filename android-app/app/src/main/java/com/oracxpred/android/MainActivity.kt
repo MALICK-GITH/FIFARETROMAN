@@ -90,6 +90,14 @@ private const val REQUEST_PDF_EXPORT = 4819
 private const val REQUEST_WEB_FILE_PICKER = 4820
 private const val REQUEST_NOTIFICATIONS = 4821
 private const val REQUEST_SAVE_GALLERY = 4822
+// L'essai gratuit est la même promesse sur cinq écrans : une seule phrase par
+// écran, à un seul endroit, pour qu'un reformulage n'en oublie plus un.
+private const val TRIAL_FEED_TITLE = "🎁 Votre prédiction d’essai gratuite est disponible"
+private const val TRIAL_FEED_HINT = "Touchez pour analyser le premier match du flux : cette prédiction vous est offerte, une seule fois, sans paiement."
+private const val TRIAL_PROFILE_NOTE = "🎁 Essai gratuit disponible · utilisez-le depuis le bandeau de l’accueil"
+private const val TRIAL_LOGIN_NOTE = "🎁 Chaque nouveau compte reçoit 1 prédiction d’essai gratuite, utilisable sur le match de votre choix."
+private const val TRIAL_REGISTER_NOTE = "🎁 1 prédiction d’essai incluse. Après l’inscription, touchez le bandeau de l’accueil et confirmez : votre première prédiction est offerte, sans paiement."
+private const val TRIAL_BALANCE_LABEL = "Essai gratuit disponible · 1 prédiction"
 private const val UPDATE_SNOOZE_MS = 3L * 24 * 60 * 60 * 1000
 // Chaque démarrage vérifie la version, puis au plus toutes les 30 min au
 // retour au premier plan ; un échec réseau est retenté sans harceler le serveur.
@@ -881,8 +889,23 @@ class MainActivity : Activity() {
             cornerRadius = dp(14).toFloat()
             setStroke(dp(1), LINE)
         }
-        addView(label("🎁 Votre prédiction d’essai gratuite est disponible", 14f, ACCENT_DARK, bold = true))
-        addView(label("Ouvrez un match puis confirmez : cette prédiction vous est offerte, une seule fois, sans paiement.", 12f, MUTED).withMargin(top = 4))
+        isClickable = true
+        isFocusable = true
+        contentDescription = "$TRIAL_FEED_TITLE. $TRIAL_FEED_HINT"
+        setOnClickListener { useFreeTrial() }
+        addView(label(TRIAL_FEED_TITLE, 14f, ACCENT_DARK, bold = true))
+        addView(label(TRIAL_FEED_HINT, 12f, MUTED).withMargin(top = 4))
+    }
+
+    /** L'essai ne s'active qu'à la confirmation sur un match : le bandeau fait
+     *  ce pas-là au lieu de laisser l'utilisateur le recomposer à la main. */
+    private fun useFreeTrial() {
+        val match = currentMatches.optJSONObject(0)
+        if (match == null) {
+            Toast.makeText(this, "Aucun match dans le flux pour l'instant : réessayez quand la liste est chargée.", Toast.LENGTH_LONG).show()
+            return
+        }
+        requestMatchAnalysis(match)
     }
 
     /** Le rôle du compte arrive souvent après le premier rendu du flux : on
@@ -2435,13 +2458,17 @@ class MainActivity : Activity() {
 
         fun offerCredits(plan: JSONObject): Int = plan.optInt("credits", 0)
         fun offerPrice(plan: JSONObject): Int = plan.optInt("price_fcfa", 0)
+        // Arrondi, pas troncature : une division entière annoncerait 166 FCFA
+        // là où le prix unitaire réel est de 167.
+        fun offerUnitPrice(plan: JSONObject): Int =
+            Math.round(offerPrice(plan).toDouble() / offerCredits(plan)).toInt()
 
         fun planCard(index: Int, plan: JSONObject): View {
             val credits = offerCredits(plan)
             val price = offerPrice(plan)
             val chosen = index == selected
             val title = if (credits > 0) "$credits PRÉDICTIONS" else "OFFRE PERSONNALISÉE"
-            val detail = if (credits > 0) "${price} FCFA · ${price / credits} FCFA la prédiction"
+            val detail = if (credits > 0) "${price} FCFA · ${offerUnitPrice(plan)} FCFA la prédiction"
             else "Volume et tarif à convenir avec l’administrateur"
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -2592,7 +2619,7 @@ class MainActivity : Activity() {
                 val noAccess = !isAdminAccount && balance <= 0 && !trialAvailable
                 balanceLabel.text = when {
                     isAdminAccount -> "Compte administrateur · générations illimitées."
-                    trialAvailable -> "Essai gratuit disponible · 1 prédiction"
+                    trialAvailable -> TRIAL_BALANCE_LABEL
                     noAccess -> "Aucun crédit disponible · rechargez pour générer un coupon"
                     else -> "$balance prédiction${if (balance > 1) "s" else ""} disponible${if (balance > 1) "s" else ""}"
                 }
@@ -3512,7 +3539,7 @@ class MainActivity : Activity() {
                         statValues["remaining"]?.text = formatCount(it.optInt("available", 0))
                         statValues["consultations"]?.text = formatCount(it.optInt("consulted_today", 0))
                         if (!isAdminAccount && it.optBoolean("trial_available")) {
-                            trialNote.text = "🎁 Essai gratuit disponible · ouvrez un match pour l’utiliser"
+                            trialNote.text = TRIAL_PROFILE_NOTE
                             trialNote.visibility = View.VISIBLE
                         }
                     }
@@ -6661,7 +6688,7 @@ class MainActivity : Activity() {
                 }
             }
         }, fullWidth())
-        content.addView(label("🎁 Chaque nouveau compte reçoit 1 prédiction d’essai gratuite, utilisable sur le match de votre choix.", 12f, LIME, bold = true).withMargin(top = 10))
+        content.addView(label(TRIAL_LOGIN_NOTE, 12f, LIME, bold = true).withMargin(top = 10))
         content.addView(secondaryButton("Créer un compte") { showRegister() }, fullWidth().also { it.topMargin = dp(8) })
         content.addView(label("Les identifiants sont envoyés au serveur de production en HTTPS.", 12f, MUTED).withMargin(top = 12))
     }
@@ -6669,7 +6696,7 @@ class MainActivity : Activity() {
     private fun showRegister() {
         clearContent()
         sectionTitle("Créer un compte", "Votre compte sera enregistré sur le serveur ORACXPRED")
-        content.addView(messageCard("🎁 1 prédiction d’essai incluse. Dès l’inscription, ouvrez un match et confirmez : votre première prédiction est offerte, sans paiement."), fullWidth().also { it.bottomMargin = dp(12) })
+        content.addView(messageCard(TRIAL_REGISTER_NOTE), fullWidth().also { it.bottomMargin = dp(12) })
         val form = cardColumn()
         fun input(hintText: String, password: Boolean = false): EditText = inputField().apply {
             hint = hintText
