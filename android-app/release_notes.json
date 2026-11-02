@@ -1,4 +1,8 @@
 {
+  "1.5.32": [
+    "Le bandeau d'essai gratuit de l'accueil lance l'analyse d'un match au toucher",
+    "L'essai gratuit est annoncé avec les mêmes mots sur l'accueil, le profil et l'inscription"
+  ],
   "1.5.31": [
     "Vérification complète à chaque ouverture de l'application",
     "Appareil, préférences et solde resynchronisés à chaque passage",
