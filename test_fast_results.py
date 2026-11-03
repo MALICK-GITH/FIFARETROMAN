@@ -9,7 +9,8 @@ from unittest import mock
 from flask import Flask
 
 from models import (db, TrackingMatchResult, TrackedPrediction, UserMatchFollow)
-from tracking_service import fast_poll_candidates
+from tracking_service import fast_poll_candidates, open_match_ids
+from veritas import results_api
 
 import cron_routes
 
@@ -110,6 +111,11 @@ class FastPollEndpointCase(_TrackingDbMixin, unittest.TestCase):
         self.client = self.app.test_client()
         self.headers = {"X-Cron-Secret": cron_routes.CRON_SECRET_KEY}
 
+    def no_network_results(self, report=None):
+        """Aucun test ne doit appeler le service externe : la réponse est fabriquée."""
+        return mock.patch.object(cron_routes.results_api, "collect_by_ids",
+                                 return_value=report or results_api.ExternalReport(attempted=1))
+
     def test_without_candidate_the_feed_is_not_called(self):
         with mock.patch.object(cron_routes, "_fetch_feed_matches") as fetch:
             response = self.client.get("/cron/fast-results", headers=self.headers)
@@ -120,17 +126,59 @@ class FastPollEndpointCase(_TrackingDbMixin, unittest.TestCase):
 
     def test_with_candidate_the_results_are_refreshed_once(self):
         self.make_pick(self.now - dt.timedelta(minutes=5))
-        with mock.patch.object(cron_routes, "_fetch_feed_matches",
-                               return_value=[{"I": "m1"}]):
-            with mock.patch.object(cron_routes, "refresh_saved_results",
-                                   return_value={"settled": 1, "reconciled": 1}) as refresh:
-                response = self.client.get("/cron/fast-results", headers=self.headers)
+        with self.no_network_results():
+            with mock.patch.object(cron_routes, "_fetch_feed_matches",
+                                   return_value=[{"I": "m1"}]):
+                with mock.patch.object(cron_routes, "refresh_saved_results",
+                                       return_value={"settled": 1, "reconciled": 1}) as refresh:
+                    response = self.client.get("/cron/fast-results", headers=self.headers)
 
         payload = response.get_json()
         self.assertEqual(response.status_code, 200)
         self.assertTrue(payload["accelerated"])
         self.assertEqual(payload["predictions_settled"], 1)
         refresh.assert_called_once()
+
+    def test_pick_outside_the_feed_window_is_still_proved_by_id(self):
+        # Deux heures après le coup d'envoi, le flux n'est plus photographié ;
+        # la sélection reste ouverte et doit rester interrogeable par identifiant.
+        self.make_pick(self.now - dt.timedelta(hours=2))
+        with self.no_network_results() as collect:
+            with mock.patch.object(cron_routes, "_fetch_feed_matches") as fetch:
+                response = self.client.get("/cron/fast-results", headers=self.headers)
+
+        payload = response.get_json()
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(payload["accelerated"])
+        self.assertEqual(payload["candidates"], 0)
+        self.assertEqual(payload["by_id"]["open"], 1)
+        fetch.assert_not_called()
+        collect.assert_called_once_with(["m1"])
+
+    def test_a_dead_feed_does_not_cancel_the_external_proof(self):
+        self.make_pick(self.now - dt.timedelta(minutes=5))
+        row = {"id": "m1", "league": "FC 26. Ligue des champions", "home": "Arsenal",
+               "away": "Lyon", "score_home": 2, "score_away": 1, "result": "1",
+               "final_source": "api_finished",
+               "start_at": (self.now - dt.timedelta(minutes=40)).isoformat() + "+00:00",
+               "saved_at": (self.now - dt.timedelta(minutes=20)).isoformat() + "+00:00"}
+        report = results_api.ExternalReport(rows=1, attempted=1,
+                                            observations=[results_api.observation(row)])
+        with self.no_network_results(report):
+            with mock.patch.object(cron_routes, "_fetch_feed_matches",
+                                   side_effect=RuntimeError("relais injoignable")):
+                with mock.patch("tracking_service.notify_settled_coupons"), \
+                        mock.patch("tracking_service.notify_match_results"):
+                    response = self.client.get("/cron/fast-results", headers=self.headers)
+
+        payload = response.get_json()
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("relais injoignable", payload["feed_error"])
+        self.assertEqual(payload["external_rows"], 1)
+        self.assertEqual(payload["by_id"]["proofs"], 1)
+        self.assertEqual(payload["predictions_settled"], 1)
+        db.session.expire_all()
+        self.assertEqual(db.session.get(TrackedPrediction, 1).status, "won")
 
 
 if __name__ == "__main__":

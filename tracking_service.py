@@ -29,6 +29,16 @@ FAST_POLL_MAX_AFTER_KICKOFF = dt.timedelta(minutes=15)
 FAST_POLL_VISIBLE_GRACE = dt.timedelta(minutes=3)
 FAST_POLL_HARD_CAP = dt.timedelta(hours=1)
 
+# Étages de la demande de preuve par identifiant. Un match dont le coup d'envoi
+# remonte à moins de PROOF_FRESH_WINDOW est demandé à chaque passage : c'est lui
+# qui déclenche la notification. Le vieux dossier en attente ne reçoit qu'une
+# part bornée du quota (PROOF_BACKLOG_QUOTA), sinon plusieurs milliers de
+# sélections absorberont toutes les requêtes et le match en cours n'aura jamais
+# sa preuve. Ces seuils ne choisissent que l'ordre des demandes : la fin reste
+# prouvée par la source externe, jamais par l'heure.
+PROOF_FRESH_WINDOW = dt.timedelta(hours=3)
+PROOF_BACKLOG_QUOTA = 5
+
 # Une ligne de résultats externe que l'API ne met plus à jour est figée : elle
 # porte le dernier score connu. Elle ne vaut preuve de fin que si le match a
 # quitté le flux et que le coup d'envoi est déjà ancien, jamais sur la seule
@@ -880,6 +890,78 @@ def fast_poll_candidates(now=None):
               and now - row.last_seen_at <= FAST_POLL_VISIBLE_GRACE):
             candidates.append(match_id)
     return sorted(candidates)
+
+
+def open_match_ids(limit=results_api.MAX_IDS_PER_PASS, now=None):
+    """Identifiants dont la preuve de fin reste à trouver.
+
+    Deux étages, dans cet ordre : les matchs déjà commencés depuis peu, puis une
+    part limitée du vieux dossier en attente. Les sélections ouvertes passent
+    avant les simples surveillances : une sélection attend un règlement, donc une
+    notification, là où un match suivi attend une information. Le premier étage
+    est trié du coup d'envoi le plus ancien : quand le quota lie, la priorité va
+    au match le plus probablement déjà terminé. Aucune fenêtre de date n'est
+    envoyée au service externe — il filtre ses lignes sur le coup
+    d'envoi et non sur l'heure de sauvegarde, donc une fin enregistrée
+    tardivement sortirait d'une fenêtre courte ; l'horloge ne sert qu'à trier
+    chez nous.
+    """
+    if limit <= 0:
+        return []
+    now = now or _utcnow()
+    horizon = now - PROOF_FRESH_WINDOW
+    ids = []
+    seen = set()
+
+    def collect(rows):
+        """Ajoute les identifiants vus pour la première fois ; False si le quota est atteint."""
+        for (match_id,) in rows:
+            key = str(match_id or "").strip()
+            if key and key not in seen:
+                seen.add(key)
+                ids.append(key)
+                if len(ids) >= limit:
+                    return False
+        return True
+
+    open_pick = db.session.query(TrackedPrediction.match_id).filter(
+        TrackedPrediction.status.in_(store.PENDING_STATES),
+        TrackedPrediction.match_id.isnot(None))
+
+    if not collect(open_pick.filter(TrackedPrediction.kickoff.isnot(None),
+                                    TrackedPrediction.kickoff <= now,
+                                    TrackedPrediction.kickoff >= horizon)
+                  .group_by(TrackedPrediction.match_id)
+                  .order_by(func.max(TrackedPrediction.kickoff))
+                  .all()):
+        return ids
+
+    backlog = min(PROOF_BACKLOG_QUOTA, limit - len(ids))
+    if backlog > 0:
+        collect(open_pick.filter(TrackedPrediction.kickoff.isnot(None),
+                                 TrackedPrediction.kickoff < horizon)
+                .group_by(TrackedPrediction.match_id)
+                .order_by(func.min(TrackedPrediction.created_at))
+                .limit(backlog).all())
+    if len(ids) >= limit:
+        return ids
+
+    if not collect(db.session.query(UserMatchFollow.match_id)
+                   .filter(UserMatchFollow.match_id.isnot(None))
+                   .group_by(UserMatchFollow.match_id)
+                   .order_by(func.max(UserMatchFollow.id).desc())
+                   .all()):
+        return ids
+
+    # Dernier repli : les sélections ouvertes dont le coup d'envoi est à venir
+    # ou absent. Elles n'ont rien à prouver maintenant, mais le service externe
+    # peut avoir avancé plus vite que notre flux.
+    collect(open_pick.filter((TrackedPrediction.kickoff.is_(None)) |
+                             (TrackedPrediction.kickoff > now))
+            .group_by(TrackedPrediction.match_id)
+            .order_by(func.min(TrackedPrediction.created_at))
+            .limit(limit - len(ids)).all())
+    return ids
 
 
 def sync_tracking(matches, analyzer, analyze_limit=3, stale=False, observed_at=None):

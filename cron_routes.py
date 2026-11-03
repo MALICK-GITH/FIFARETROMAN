@@ -22,7 +22,8 @@ from flask import request, jsonify
 from models import (db, TrackingMatchResult, TrackedPrediction, TrackingCoupon,
                     VeritasReviewQueue, VeritasSettlement)
 from tracking_service import (sync_tracking, refresh_saved_results,
-                              record_external_results, fast_poll_candidates)
+                              record_external_results, fast_poll_candidates,
+                              open_match_ids)
 from match_prediction_consensus import analyze_match
 from engine_reconciliation import EngineReconciliationService
 from veritas import results_api, store as veritas_store
@@ -189,13 +190,23 @@ def register_cron_routes(app):
 
             # Source complémentaire : interrogée avant le verrou, appliquée dedans.
             # Une panne de cette API ne doit jamais interrompre la boucle du flux.
+            # Deux lectures, dans cet ordre :
+            # - par identifiant, pour les sélections ouvertes, sans fenêtre de date :
+            #   c'est le chemin court qui règle une sélection dès que la fin est
+            #   sauvegardée, même des heures après le coup d'envoi ;
+            # - par fenêtre, comme rattrapage large de tout ce que la liste ne couvre pas.
             external_report = None
             external_error = None
+            id_report = None
+            open_ids = []
             if results_api.configured():
+                with app.app_context():
+                    open_ids = open_match_ids()
+                id_report = results_api.collect_by_ids(open_ids)
                 try:
                     external_report = results_api.collect()
                 except Exception as exc:
-                    external_error = f"{type(exc).__name__}: {str(exc)[:200]}"
+                    external_error = str(exc)[:200]
 
             with app.app_context():
                 owner = veritas_store.acquire_lock(db.session, veritas_store.LOCK_NAME, 240)
@@ -203,13 +214,16 @@ def register_cron_routes(app):
                     return jsonify({"success": True, "skipped": "un autre passage règle déjà les sélections"}), 202
                 try:
                     imported = 0
-                    if external_report is not None:
+                    observations = ((id_report.observations if id_report else []) +
+                                    (external_report.observations if external_report else []))
+                    if observations:
                         try:
-                            imported = record_external_results(external_report.observations)
+                            imported = record_external_results(observations)
                             db.session.flush()
                         except Exception as exc:
                             db.session.rollback()
                             external_report = None
+                            id_report = None
                             external_error = f"import: {type(exc).__name__}: {str(exc)[:200]}"
                     # Rafraîchir les résultats sauvegardés
                     result = refresh_saved_results(matches)
@@ -223,15 +237,27 @@ def register_cron_routes(app):
                     "predictions_settled": result.get("settled", 0),
                     "coupons_updated": result.get("reconciled", 0),
                 }
-                if external_report is not None:
+                if id_report is not None or external_report is not None:
+                    reports = [report for report in (id_report, external_report) if report]
+                    degraded = bool(id_report and id_report.error) or external_report is None
                     payload["results_api"] = {
-                        "status": "ok",
-                        "rows": external_report.rows,
-                        "proofs": external_report.proofs,
-                        "snapshots_ignored": external_report.snapshots,
-                        "rejected": external_report.rejected,
+                        "status": "degraded" if degraded else "ok",
+                        "rows": sum(report.rows for report in reports),
+                        "proofs": sum(report.proofs for report in reports),
+                        "snapshots_ignored": sum(report.snapshots for report in reports),
+                        "rejected": sum(report.rejected for report in reports),
                         "imported": imported,
+                        "by_id": {
+                            "open": len(open_ids),
+                            "attempted": id_report.attempted if id_report else 0,
+                            "proofs": id_report.proofs if id_report else 0,
+                            "budget_exceeded": bool(id_report and id_report.budget_exceeded),
+                        },
                     }
+                    if id_report and id_report.error:
+                        payload["results_api"]["by_id"]["error"] = id_report.error
+                    if external_report is None:
+                        payload["results_api"]["window_error"] = external_error
                 elif external_error:
                     payload["results_api"] = {"status": "error", "error": external_error}
                 else:
@@ -251,10 +277,13 @@ def register_cron_routes(app):
         """
         Capture accélérée autour de la fin des matchs suivis.
 
-        À appeler toutes les minutes. Le flux n'est interrogé que si une
-        sélection ouverte ou un match suivi approche de sa fin ; sinon la
-        réponse est immédiate, sans appel réseau. L'heure ne choisit que la
-        cadence : le score et la fin restent prouvés par le flux.
+        À appeler toutes les minutes. Deux chemins, indépendants :
+        - le flux n'est interrogé que si une sélection ouverte ou un match suivi
+          approche de sa fin, sinon aucun appel réseau n'est fait vers lui ;
+        - la base de résultats externe est questionnée par identifiant pour les
+          sélections encore ouvertes : c'est elle qui règle sans attendre que le
+          flux affiche la fin.
+        L'heure ne choisit que la cadence : le score et la fin restent prouvés.
 
         Exemple: https://votre-site.com/cron/fast-results?secret=VOTRE_SECRET
         """
@@ -264,23 +293,26 @@ def register_cron_routes(app):
         try:
             with app.app_context():
                 candidates = fast_poll_candidates()
-            if not candidates:
+                open_ids = open_match_ids() if results_api.configured() else []
+            if not candidates and not open_ids:
                 return jsonify({
                     "success": True,
                     "accelerated": False,
                     "timestamp": datetime.utcnow().isoformat(),
-                    "reason": "aucun match suivi près de sa fin",
+                    "reason": "aucune sélection ouverte à prouver",
                 })
 
-            try:
-                matches = _fetch_feed_matches()
-            except Exception as e:
-                return jsonify({
-                    "success": False,
-                    "accelerated": True,
-                    "error": f"Failed to fetch matches: {str(e)}",
-                    "timestamp": datetime.utcnow().isoformat()
-                }), 500
+            matches = []
+            feed_error = None
+            if candidates:
+                try:
+                    matches = _fetch_feed_matches()
+                except Exception as e:
+                    # Le flux en panne n'annule pas la preuve externe : le chemin
+                    # par identifiant reste applicable dans ce passage.
+                    feed_error = str(e)[:200]
+
+            id_report = results_api.collect_by_ids(open_ids) if open_ids else None
 
             with app.app_context():
                 owner = veritas_store.acquire_lock(db.session, veritas_store.LOCK_NAME, 240)
@@ -290,15 +322,23 @@ def register_cron_routes(app):
                         "accelerated": True,
                         "skipped": "un autre passage travaille déjà",
                     }), 202
+                imported = 0
                 try:
+                    if id_report and id_report.observations:
+                        imported = record_external_results(id_report.observations)
+                        db.session.flush()
+                    # Règle toujours à la fin : la preuve externe ne vaut que si
+                    # elle déclenche le règlement, donc la notification.
                     result = refresh_saved_results(matches)
                 finally:
                     veritas_store.release_lock(db.session, veritas_store.LOCK_NAME, owner)
 
             app.logger.info(
-                "Capture accélérée : %d match(s) suivi(s), %d sélection(s) réglée(s)",
-                len(candidates), result.get("settled", 0))
-            return jsonify({
+                "Capture accélérée : %d match(s) suivi(s), %d requête(s) par identifiant, "
+                "%d ligne(s) de résultat mise(s) à jour, %d sélection(s) réglée(s)",
+                len(candidates), id_report.attempted if id_report else 0, imported,
+                result.get("settled", 0))
+            payload = {
                 "success": True,
                 "accelerated": True,
                 "timestamp": datetime.utcnow().isoformat(),
@@ -306,7 +346,19 @@ def register_cron_routes(app):
                 "matches_updated": len(matches),
                 "predictions_settled": result.get("settled", 0),
                 "coupons_updated": result.get("reconciled", 0),
-            })
+                "external_rows": imported,
+                "by_id": {
+                    "open": len(open_ids),
+                    "attempted": id_report.attempted if id_report else 0,
+                    "proofs": id_report.proofs if id_report else 0,
+                    "budget_exceeded": bool(id_report and id_report.budget_exceeded),
+                },
+            }
+            if id_report and id_report.error:
+                payload["by_id"]["error"] = id_report.error
+            if feed_error:
+                payload["feed_error"] = feed_error
+            return payload
 
         except Exception as e:
             return jsonify({
