@@ -259,6 +259,207 @@ def _patterno_research(context, home, away):
     )
 
 
+def _pitch_oracle_detail(block, home, away):
+    """Render the whole Pitch Oracle answer: distributions, prices, and its proof.
+
+    The service is consulted for everything it can give, so everything it gives
+    is shown here — including the markets it declares unreliable, which stay
+    visible and labelled rather than hidden.
+    """
+    if not isinstance(block, dict):
+        return ""
+    safe = html.escape
+    markets = block.get("markets") if isinstance(block.get("markets"), dict) else {}
+    reliability = block.get("reliability") if isinstance(block.get("reliability"), dict) else {}
+    if not markets:
+        return ""
+
+    def pct(value):
+        try:
+            return f"{max(0.0, min(100.0, float(value) * 100)):.1f} %"
+        except (TypeError, ValueError):
+            return "—"
+
+    def num(value, digits=2):
+        try:
+            return f"{float(value):.{digits}f}"
+        except (TypeError, ValueError):
+            return "—"
+
+    def badge(state):
+        if not isinstance(state, dict) or not state.get("available"):
+            return "<i class='po-badge off'>non fourni</i>"
+        if state.get("reliable"):
+            return "<i class='po-badge good'>fiable · backtest</i>"
+        return "<i class='po-badge warn'>non garanti</i>"
+
+    def state_of(market):
+        entry = (reliability.get("markets") or {}).get(market)
+        if not isinstance(entry, dict):
+            entry = markets.get(market)
+        return entry if isinstance(entry, dict) else {}
+
+    def edge_rows(rows, market_name):
+        html_rows = []
+        for item in rows or []:
+            if not isinstance(item, dict):
+                continue
+            try:
+                edge = float(item.get("edge"))
+            except (TypeError, ValueError):
+                continue
+            odds = item.get("book_odds")
+            if odds is None:
+                continue
+            cls = "good" if edge > 0 else "bad"
+            html_rows.append(
+                "<div class='po-edge'>"
+                f"<span>{safe(str(item.get('label') or item.get('side') or market_name))}</span>"
+                f"<b>cote {num(odds)}</b>"
+                f"<span>{pct(item.get('probability'))}</span>"
+                f"<em class='{cls}'>{'+' if edge > 0 else ''}{edge * 100:.1f} pts</em>"
+                "</div>")
+        return "".join(html_rows)
+
+    cards = []
+
+    winner = markets.get("1x2") or {}
+    if winner.get("available"):
+        names = (("1", safe(str(home))), ("X", "Match nul"), ("2", safe(str(away))))
+        bars = "".join(
+            "<div class='po-bar'><span>{}</span><i><u style='width:{:.1f}%'></u></i><b>{}</b></div>".format(
+                label, min(100.0, float((winner.get("probabilities") or {}).get(key) or 0) * 100),
+                pct((winner.get("probabilities") or {}).get(key)))
+            for key, label in names)
+        cards.append(
+            "<article class='po-card'><header><h5>1X2</h5>"
+            + badge(state_of("1x2")) + "</header>"
+            + f"<p class='po-source'>Source du calcul · {safe(str(winner.get('source') or 'modèle'))}</p>"
+            + bars + edge_rows(winner.get("edges"), "1X2") + "</article>")
+
+    total = markets.get("total") or {}
+    if total.get("available"):
+        playable = total.get("playable") or []
+        rows = "".join(
+            "<div class='po-line'><span>{}</span><b>+</b><em>{}</em><b>−</b><em>{}</em></div>".format(
+                num(row.get("line"), 1), pct(row.get("over")), pct(row.get("under")))
+            for row in playable if isinstance(row, dict))
+        cards.append(
+            "<article class='po-card'><header><h5>Total de buts</h5>"
+            + badge(state_of("total")) + "</header>"
+            + f"<p class='po-source'>But total attendu · <b>{num(total.get('expected'), 2)}</b>"
+              f" · {len(total.get('lines') or [])} lignes publiées, "
+              f"{len(playable)} jouables · source {safe(str(total.get('source') or 'modèle'))}</p>"
+            + rows + "<small class='po-caption'>Comparé aux prix réellement proposés</small>"
+            + edge_rows(total.get("edges"), "Total") + "</article>")
+
+    parity = markets.get("odd_even") or {}
+    if parity.get("available"):
+        probabilities = parity.get("probabilities") or {}
+        rows = "".join(
+            "<div class='po-bar'><span>{}</span><i><u style='width:{:.1f}%'></u></i><b>{}</b></div>".format(
+                label, min(100.0, float(probabilities.get(key) or 0) * 100), pct(probabilities.get(key)))
+            for key, label in (("pair", "Pair"), ("impair", "Impair"),
+                               ("even", "Pair"), ("odd", "Impair"))
+            if probabilities.get(key) is not None)
+        cards.append(
+            "<article class='po-card'><header><h5>Pair / impair</h5>"
+            + badge(state_of("odd_even")) + "</header>"
+            + f"<p class='po-source'>Source du calcul · {safe(str(parity.get('source') or 'modèle'))}</p>"
+            + rows + "</article>")
+
+    exact = markets.get("exact_score") or {}
+    if exact.get("available"):
+        scores = "".join(
+            f"<span class='po-score'>{safe(str(row.get('score')))}<small>{pct(row.get('probability'))}</small></span>"
+            for row in (exact.get("top_scores") or [])[:5] if isinstance(row, dict))
+        cards.append(
+            "<article class='po-card'><header><h5>Score exact</h5>"
+            + badge(state_of("exact_score")) + "</header>"
+            + f"<p class='po-source'>Méthode · {safe(str(exact.get('method') or 'modèle'))}</p>"
+            + f"<div class='po-scores'>{scores}</div>" + edge_rows(exact.get("edges"), "Score exact")
+            + "</article>")
+
+    history = block.get("history") if isinstance(block.get("history"), dict) else {}
+    try:
+        history_line = (f"{int(history.get('home_matches') or 0)} matchs pour {safe(str(home))} · "
+                        f"{int(history.get('away_matches') or 0)} matchs pour {safe(str(away))}")
+    except (TypeError, ValueError):
+        history_line = "Historique non communiqué"
+    proof = reliability.get("markets") or {}
+    proven = []
+    for market, label in (("1x2", "1X2"), ("total", "total"), ("odd_even", "pair / impair"),
+                          ("exact_score", "score exact")):
+        backtest = (proof.get(market) or {}).get("backtest") or {}
+        if not backtest:
+            continue
+        if backtest.get("p_value") is not None:
+            # Le score exact se mesure sur son premier choix, les autres marchés
+            # sur leur issue la plus probable : mêmes colonnes, clés différentes.
+            model_rate = backtest.get("model_acc", backtest.get("model_top1_acc"))
+            base_rate = backtest.get("baseline_acc", backtest.get("baseline_top1_acc"))
+            if model_rate is None or base_rate is None:
+                continue
+            proven.append(
+                f"{label} · précision {pct(model_rate)} contre {pct(base_rate)} pour la référence "
+                f"· p = {float(backtest['p_value']):.2g}")
+        elif backtest.get("model_mae") is not None:
+            proven.append(
+                f"{label} · erreur moyenne {num(backtest.get('model_mae'))} contre "
+                f"{num(backtest.get('baseline_mae'))} pour la référence")
+    styles = (
+        "<style>.pl-pitch-oracle{margin-top:12px;padding:0 12px 12px;border:1px solid #6ee7c044;"
+        "border-radius:13px;background:#07101b66}.pl-pitch-oracle>summary{padding:13px 0;color:#eaf7f1;"
+        "font-size:12px;font-weight:800;cursor:pointer;list-style:none}.pl-pitch-oracle>summary::-webkit-details-marker{display:none}"
+        ".pl-pitch-oracle>summary::after{content:'＋';float:right;color:#79edc6}.pl-pitch-oracle[open]>summary::after{content:'−'}"
+        ".po-head{display:flex;flex-wrap:wrap;gap:6px;color:#9eb1c1;font-size:9px;margin:0 0 10px}"
+        ".po-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}"
+        ".po-card{min-width:0;padding:11px;border:1px solid #ffffff18;border-radius:11px;background:#ffffff08}"
+        ".po-card>header{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px}"
+        ".po-card h5{margin:0;color:#fff;font-size:11px}.po-badge{font-style:normal;font-size:8px;font-weight:850;"
+        "padding:3px 6px;border-radius:99px;background:#ffffff14;color:#b8c9d8;white-space:nowrap}"
+        ".po-badge.good{background:#1c806944;color:#8cf0ce}.po-badge.warn{background:#8a6d2b33;color:#f1cf80}"
+        ".po-badge.off{background:#ffffff10;color:#8793a9}"
+        ".po-source{margin:0 0 7px;color:#9eb1c1;font-size:9px;line-height:1.4}.po-source b{color:#e9f6f0}"
+        ".po-bar{display:grid;grid-template-columns:minmax(0,1fr) 84px auto;gap:7px;align-items:center;"
+        "padding:5px 0;border-top:1px solid #ffffff10}.po-bar span{color:#e5edf4;font-size:10px;"
+        "overflow-wrap:anywhere}.po-bar b{color:#78e8c1;font-size:10px}.po-bar i{display:block;height:6px;"
+        "border-radius:8px;background:#ffffff1a;overflow:hidden}.po-bar u{display:block;height:100%;"
+        "border-radius:8px;background:linear-gradient(90deg,#37c995,#80ebbd)}"
+        ".po-line{display:flex;align-items:center;gap:6px;padding:5px 6px;margin-top:4px;border-radius:7px;"
+        "background:#0003;color:#e5edf4;font-size:9px}.po-line span{flex:1;font-weight:800}"
+        ".po-line b{color:#9eb1c1}.po-line em{font-style:normal;color:#78e8c1;margin-right:4px}"
+        ".po-edge{display:grid;grid-template-columns:minmax(0,1fr) auto auto auto;gap:7px;align-items:center;"
+        "padding:5px 6px;margin-top:4px;border-radius:7px;background:#ffffff08;font-size:9px}"
+        ".po-edge span{color:#c4d1dc;overflow-wrap:anywhere}.po-edge b{color:#e9f6f0}"
+        ".po-edge em{font-style:normal;font-weight:850}.po-edge em.good{color:#8cf0ce}.po-edge em.bad{color:#ff9d7a}"
+        ".po-caption{display:block;margin:9px 0 2px;color:#9eb1c1;font-size:9px}"
+        ".po-scores{display:flex;flex-wrap:wrap;gap:5px}.po-score{padding:5px 7px;border-radius:7px;"
+        "background:#ffffff10;color:#eaf7f1;font-size:10px;font-weight:800}.po-score small{margin-left:4px;"
+        "color:#78e8c1;font-size:9px}.po-proof{margin:10px 0 0;color:#9eb1c1;font-size:9px;line-height:1.5}"
+        "@media(max-width:640px){.po-cards{grid-template-columns:1fr}.po-bar{grid-template-columns:minmax(0,1fr) 60px auto}}</style>")
+    odds_used = block.get("odds_used") or {}
+    odds_note = ""
+    if odds_used.get("1x2"):
+        odds_note = ("cotes 1X2 transmises · "
+                     + " · ".join(f"{key} {num(value)}" for key, value in odds_used["1x2"].items()))
+    return (
+        styles +
+        "<details class='pl-pitch-oracle'><summary>Pitch Oracle · modèle propre à cette ligue, "
+        "distributions complètes et comparaison aux cotes</summary>"
+        "<div class='po-head'><span>Modèle " + safe(str(block.get('model_version') or '—'))
+        + "</span><span>Famille " + safe(str(block.get('family') or '—')) + "</span>"
+        + "<span>" + safe(str(reliability.get('n_matches') or '—')) + " matchs de la ligue</span>"
+        + "<span>" + safe(history_line) + "</span>"
+        + ("<span>" + safe(odds_note) + "</span>" if odds_note else "") + "</div>"
+        "<div class='po-cards'>" + "".join(cards) + "</div>"
+        + (("<p class='po-proof'>Backtest publié par le service — " + safe(" · ".join(proven))
+            + ". « fiable » signifie que le modèle bat la référence sur ce marché, pas que le pari est gagné.</p>")
+           if proven else "")
+        + "</details>"
+    )
+
+
 def render_match_section(analysis, home, away, match_id=None):
     safe = html.escape
     providers = analysis.get("providers") or []
@@ -320,19 +521,20 @@ def render_match_section(analysis, home, away, match_id=None):
                 f"<b>{safe(selection(pick.get('selection')))} · {pct(pick):.0f}%</b></div>"
             )
         guru_details = []
+        value_rows = (provider.get("value_bets") or []) if ok else []
+        for item in value_rows[:4]:
+            try:
+                line = f" · ligne {float(item['line']):g}" if item.get("line") is not None else ""
+                guru_details.append(
+                    "<div class='pl-model-pick'><span>Value bet · "
+                    + safe(str(item.get("market") or "Marché")) + line + "</span><b>"
+                    + f"{float(item['probability']) * 100:.1f}% · cote "
+                    + f"{float(item['offered_odds']):.2f} · edge {float(item['edge']) * 100:.1f}%"
+                    + "</b></div>"
+                )
+            except (KeyError, TypeError, ValueError):
+                continue
         if provider.get("name") == "FIFA Guru" and ok:
-            for item in (provider.get("value_bets") or [])[:4]:
-                try:
-                    line = f" · ligne {float(item['line']):g}" if item.get("line") is not None else ""
-                    guru_details.append(
-                        "<div class='pl-model-pick'><span>Value bet · "
-                        + safe(str(item.get("market") or "Marché")) + line + "</span><b>"
-                        + f"{float(item['probability']) * 100:.1f}% · cote "
-                        + f"{float(item['offered_odds']):.2f} · edge {float(item['edge']) * 100:.1f}%"
-                        + "</b></div>"
-                    )
-                except (KeyError, TypeError, ValueError):
-                    continue
             h2h = provider.get("head_to_head")
             if isinstance(h2h, dict) and h2h.get("matches"):
                 guru_details.append(
@@ -641,6 +843,7 @@ def render_match_section(analysis, home, away, match_id=None):
         for p in providers if p.get("ok") and p.get("explanation")
     )
     patterno_research_html = _patterno_research(analysis.get("patterno_context"), home, away)
+    pitch_oracle_html = _pitch_oracle_detail(analysis.get("pitch_oracle"), home, away)
     explain_widget = ""
     if match_id is not None:
         explain_widget = f"""
@@ -689,6 +892,7 @@ def render_match_section(analysis, home, away, match_id=None):
         {section('Prédictions par modèle', '<div class="pl-model-grid">' + ''.join(provider_html(p) for p in providers) + '</div>', collapsible=True)}
         {section('Parlons des équipes', teams_html, collapsible=True)}
         {patterno_research_html}
+        {pitch_oracle_html}
         {section('Force des équipes · style PES', radar_html, 'Échelle commune 0–100 · rouge domicile · bleu extérieur', collapsible=True)}
         {section('Qui va gagner ?', probability_html, f'1 = {home} · N = match nul · 2 = {away}', collapsible=True)}
         <div class="pl-market-grid">{market_table('Total de buts', 'Over / Under', 12)}{market_table('Pair / impair', 'Pair / impair', 4, show_unavailable=True)}</div>

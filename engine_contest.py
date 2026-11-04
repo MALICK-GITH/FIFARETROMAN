@@ -21,6 +21,7 @@ class EngineContestService:
         "AI FIFA Guru",
         "ParityAI",
         "FURY X1",
+        "Pitch Oracle",
         "Score League Enhanced",
         "ORACXPRED/MASTER",
         "ORACXPRED_LOCAL"

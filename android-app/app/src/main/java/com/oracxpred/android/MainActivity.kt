@@ -2074,6 +2074,55 @@ class MainActivity : Activity() {
             }
         }
 
+        zone.selectFirst(".pl-pitch-oracle")?.let { pitch ->
+            // Le détail complet du modèle de cette ligue : distributions, lignes
+            // jouables, prix réellement proposés et la preuve du backtest.
+            val head = pitch.select(".po-head span").map { it.text().trim() }.filter { it.isNotBlank() }
+            val cards = pitch.select(".po-card")
+            val proof = pitch.selectFirst(".po-proof")?.text().orEmpty().trim()
+            if (cards.isNotEmpty() || head.isNotEmpty() || proof.isNotBlank()) {
+                val block = cardColumn()
+                block.addView(label("Pitch Oracle · modèle entraîné sur cette ligue", 15f, LIME, bold = true))
+                if (head.isNotEmpty()) block.addView(label(head.joinToString(" · "), 10f, MUTED).withMargin(top = 4))
+                cards.forEach { card ->
+                    val title = card.selectFirst("h5")?.text().orEmpty().trim()
+                    val badge = card.selectFirst(".po-badge")?.text().orEmpty().trim()
+                    if (title.isBlank()) return@forEach
+                    val item = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(dp(10), dp(8), dp(10), dp(8))
+                        background = softBox(9)
+                    }
+                    item.addView(label(if (badge.isBlank()) title else "$title · $badge", 12f, WHITE, bold = true))
+                    card.selectFirst(".po-source")?.text()?.trim()?.takeIf(String::isNotBlank)?.let {
+                        item.addView(label(it, 10f, MUTED).withMargin(top = 3))
+                    }
+                    card.select(".po-bar").forEach { bar ->
+                        val name = bar.selectFirst("span")?.text().orEmpty().trim()
+                        val value = bar.selectFirst("b")?.text().orEmpty().trim()
+                        if (name.isNotBlank()) item.addView(label("$name  ·  $value", 11f, WHITE).withMargin(top = 3))
+                    }
+                    card.select(".po-line").take(4).forEach { line ->
+                        item.addView(label(line.text().trim().replace("  ", " "), 11f, WHITE).withMargin(top = 3))
+                    }
+                    val caption = card.selectFirst(".po-caption")?.text().orEmpty().trim()
+                    if (caption.isNotBlank()) item.addView(label(caption, 10f, MUTED).withMargin(top = 5))
+                    card.select(".po-edge").forEach { edge ->
+                        val gain = edge.selectFirst("em")?.text().orEmpty().trim()
+                        val cells = edge.select("span, b").map { it.text().trim() }.filter { it.isNotBlank() }
+                        if (cells.isEmpty()) return@forEach
+                        item.addView(label((cells + gain).joinToString("  ·  "), 10f,
+                            if (gain.startsWith("+")) LIME else WARN).withMargin(top = 3))
+                    }
+                    val scores = card.select(".po-score").take(5).joinToString("   ") { it.text().trim() }
+                    if (scores.isNotBlank()) item.addView(label(scores, 11f, WHITE).withMargin(top = 3))
+                    block.addView(item, fullWidth().also { it.topMargin = dp(5) })
+                }
+                if (proof.isNotBlank()) block.addView(label(proof, 10f, MUTED).withMargin(top = 7))
+                content.addView(block, fullWidth().also { it.bottomMargin = dp(9) })
+            }
+        }
+
         zone.select(".pl-patterno-team, .pl-patterno-h2h, .pl-patterno-league").forEach { history ->
             val heading = history.selectFirst("h5")?.text().orEmpty()
             val stats = history.select(".pl-patterno-statgrid > div")
@@ -2671,7 +2720,7 @@ class MainActivity : Activity() {
         }
         updateMarketControls()
         form.addView(fieldLabel("Moteur"))
-        val engines = listOf("Rapide ⚡ · tous les modules" to "old", "Précis 🎯 · tous les modules" to "oracxpred", "Ultra-rapide 🚀 · tous les modules" to "master")
+        val engines = listOf("Rapide ⚡ · tous les modules" to "old", "Précis 🎯 · tous les modules" to "oracxpred", "Ultra-rapide 🚀 · tous les modules" to "master", "Pitch Oracle 📊 · modèle par ligue" to "pitch")
         val engine = spinner(engines.map { it.first }, "Moteur de prédiction")
         engine.setSelection(engines.indexOfFirst { it.second == lastCouponSettings.optString("prediction_engine") }.coerceAtLeast(0))
         form.addView(engine, fullWidth())
@@ -2682,6 +2731,7 @@ class MainActivity : Activity() {
                 engineHelp.text = when (engines[position].second) {
                     "oracxpred" -> "Mode précis ORACXPRED · utilise le moteur complet et tous les modules disponibles."
                     "master" -> "Mode ultra-rapide MASTER · utilise le moteur maître, avec repli serveur si nécessaire."
+                    "pitch" -> "Pitch Oracle · un modèle entraîné sur cette ligue seule. Une jambe n’est proposée que si le backtest du modèle bat la référence, sinon le moteur rapide complète."
                     else -> "Mode rapide · utilise tous les modules de prédiction disponibles."
                 }
             }
@@ -2831,6 +2881,37 @@ class MainActivity : Activity() {
             card.addView(label(pick.optString("market", "Marché") + " — " + pick.optString("selection", "Sélection"), 14f, WHITE).withMargin(top = 7))
             card.addView(label("Probabilité ${pick.optString("probability", "—")}% · accord ${pick.optString("agreement", "—")}", 12f, MUTED).withMargin(top = 7))
             card.addView(label("Cote réelle ${jsonText(pick, "book_odds")} · cote juste ${jsonText(pick, "fair_odds")}", 12f, MUTED).withMargin(top = 5))
+            // L'écart entre la probabilité du modèle et la cote réellement proposée
+            // est la seule information qui distingue un pari intéressant d'un pari
+            // cherché. Affiché ici dans les deux sens, y compris quand il est nul.
+            val edgePercent = if (pick.has("edge") && pick.opt("edge") != JSONObject.NULL)
+                pick.optString("edge").toDoubleOrNull() else null
+            if (edgePercent != null) {
+                card.addView(label(
+                    if (edgePercent > 0) "Avantage sur cette cote · +${"%.1f".format(edgePercent * 100)} points, le modèle estime ce choix plus souvent que le bookmaker ne le paie"
+                    else "Cote déjà trop basse · ${"%.1f".format(edgePercent * 100)} points, ce choix est payé moins cher que son vrai risque",
+                    12f, if (edgePercent > 0) LIME else WARN).withMargin(top = 6))
+            }
+            val proof = pick.optJSONObject("evidence")
+            if (proof != null) {
+                val pValue = if (proof.has("p_value") && proof.opt("p_value") != JSONObject.NULL)
+                    proof.optString("p_value").toDoubleOrNull() else null
+                val accuracy = if (proof.has("model_accuracy") && proof.opt("model_accuracy") != JSONObject.NULL)
+                    proof.optString("model_accuracy").toDoubleOrNull() else null
+                val baseline = if (proof.has("baseline_accuracy") && proof.opt("baseline_accuracy") != JSONObject.NULL)
+                    proof.optString("baseline_accuracy").toDoubleOrNull() else null
+                val improvement = if (proof.has("improvement") && proof.opt("improvement") != JSONObject.NULL)
+                    proof.optString("improvement").toDoubleOrNull() else null
+                val proofText = when {
+                    accuracy != null && baseline != null ->
+                        "Preuve du modèle · ${"%.0f".format(accuracy * 100)} % de réussite contre ${"%.0f".format(baseline * 100)} % pour la référence" +
+                            (if (pValue != null) " · p = ${"%.2g".format(pValue)}" else "")
+                    improvement != null ->
+                        "Preuve du modèle · erreur moyenne réduite de ${"%.2f".format(improvement)} but par match par rapport à la référence"
+                    else -> "Preuve du modèle publiée par Pitch Oracle sur cette ligue"
+                }
+                card.addView(label(proofText, 11f, MUTED).withMargin(top = 4))
+            }
             val odds = pick.optJSONArray("odds_1x2") ?: JSONArray()
             if (odds.length() > 0) card.addView(label("Cotes 1X2 · " + (0 until odds.length()).mapNotNull { odds.optJSONObject(it)?.let { odd -> "${odd.optString("label")} ${odd.optString("cote")}" } }.joinToString(" · "), 11f, MUTED).withMargin(top = 4))
             val providers = pick.optJSONArray("providers") ?: JSONArray()

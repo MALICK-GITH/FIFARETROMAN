@@ -12,6 +12,7 @@ from models import (db, MatchArchive, TrackingCoupon, TrackingMatchObservation,
                     PushEvent, UserMatchFollow)
 from veritas import collector, results_api, store, validator
 from veritas.resolver import normalise_name
+from relay_odds import resolve_market_quote
 
 
 def _utcnow():
@@ -998,6 +999,20 @@ def sync_tracking(matches, analyzer, analyze_limit=3, stale=False, observed_at=N
         pick = max(consensus, key=lambda p: (p.get("provider_count", 0), p.get("probability", 0)))
         family, selection = pick.get("family", "Marché"), pick.get("selection", "")
         probability = _as_float(pick.get("probability")) or 0
+        # Le prix réellement proposé au moment de la décision est relevé ici, avec
+        # la sélection. Sans lui, un suivi automatique ne peut jamais être
+        # comparé à la cote qu'il aurait fallu jouer, et le bilan reste muet.
+        quote = resolve_market_quote(match, family, selection, pick.get("line"))
+        tracked_odds = (_as_float(pick.get("book_odds"))
+                        or (_as_float(quote.get("odds")) if quote.get("status") == "matched" else None))
+        quote_snapshot = {
+            "source": "Starz Relay Dash" if tracked_odds else None,
+            "indicator": quote.get("indicator"),
+            "status": quote.get("status") if tracked_odds else "unavailable",
+            "market": str(family), "selection": str(selection),
+            "line": _as_float(pick.get("line")), "odds": tracked_odds,
+            "captured_at": analysis.get("generated_at"),
+        }
         db.session.add(TrackedPrediction(
             match_id=str(match["I"]), home=str(match["O1"]), away=str(match["O2"]),
             league=str(match.get("LE") or match.get("L") or "Football virtuel"),
@@ -1005,6 +1020,9 @@ def sync_tracking(matches, analyzer, analyze_limit=3, stale=False, observed_at=N
             selection=selection_label(family, selection, str(match["O1"]), str(match["O2"]), pick.get("line")),
             side=side_for(selection), line=_as_float(pick.get("line")),
             probability=probability, fair_odds=_as_float(pick.get("fair_odds")),
+            book_odds=tracked_odds, market_quote_snapshot=json.dumps(quote_snapshot, ensure_ascii=False),
+            provider_count=int(pick.get("provider_count") or 0),
+            provider_total=int(pick.get("provider_total") or 0),
             confidence=_as_float(pick.get("confidence")), engine="consensus-v1", source="auto"))
         saved += 1
     if todo:

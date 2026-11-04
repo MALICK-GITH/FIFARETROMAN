@@ -33,7 +33,10 @@ from tracking_template import TRACKING_TEMPLATE
 from contest_template import CONTEST_TEMPLATE
 from engine_contest import EngineContestService
 from engine_reconciliation import EngineReconciliationService
-from coupon_engine_router import analyze_for_coupon as route_coupon_engine
+from coupon_engine_router import (
+    PredictionEngineError, analyze_for_coupon as route_coupon_engine,
+    is_redundant_total, quorum_ok, rank_for_coupon,
+)
 from relay_odds import resolve_market_quote, resolve_handicap_quote
 
 # Configurer l'encodage UTF-8 pour Windows
@@ -2058,7 +2061,7 @@ def api_generate_coupon():
         match_count = max(1, min(10, int(payload.get("count", 3))))
         minimum_probability = max(0.0, min(1.0, float(payload.get("risk_threshold", 55)) / 100))
         prediction_engine = str(payload.get("prediction_engine", "old")).strip().lower()
-        if prediction_engine not in {"old", "oracxpred", "master"}:
+        if prediction_engine not in {"old", "oracxpred", "master", "pitch"}:
             raise ValueError("Moteur de prédiction inconnu")
     except (TypeError, ValueError):
         return jsonify(success=False, error="Paramètres de coupon invalides."), 400
@@ -2234,6 +2237,40 @@ def api_generate_coupon():
     provider_summary = {}
     analyzed_count = 0
     market_diagnostics = []
+    # Un modèle de ligue publie la même table de total pour tous ses matchs : la
+    # répéter sur trois rencontres du même championnat ne donne pas trois
+    # informations, mais une seule habillée trois fois. Une ligne de total est
+    # donc retenue une fois par coupon et par ligue.
+    taken_totals = set()
+    def pitch_predictor(match):
+        """Interroge Pitch Oracle seul, avec les cotes réelles du flux Relay."""
+        from league_model_map import league_plan
+        import pitch_oracle
+        plan = league_plan(match.get("L") or match.get("LE") or "")
+        label = (plan.get("providers") or {}).get("Pitch Oracle")
+        if not label:
+            raise PredictionEngineError(
+                (plan.get("skipped") or {}).get("Pitch Oracle")
+                or "Ligue non reconnue par Pitch Oracle")
+        try:
+            raw = pitch_oracle.predict_or_raise(label, match.get("O1"), match.get("O2"),
+                                                pitch_oracle.odds_payload(match))
+        except Exception as exc:
+            # La raison technique du service reste dans le journal ; l'utilisateur
+            # reçoit le motif en français, sans détail interne du fournisseur.
+            app.logger.warning("Pitch Oracle indisponible (match=%s, ligue=%s, type=%s)",
+                               match.get("I"), label, type(exc).__name__)
+            raise PredictionEngineError(
+                "Pitch Oracle n'a pas répondu pour cette rencontre") from exc
+        # Le détail complet (toutes les lignes de total publiées, fiabilité
+        # déclarée, preuve du backtest) voyage avec l'analyse : il ne sert pas
+        # seulement à choisir une jambe.
+        raw = dict(raw)
+        raw["_detail"] = pitch_oracle.describe(raw, match)
+        raw["_detail"]["reliability"] = pitch_oracle.reliability(label)
+        raw["_detail"]["odds_used"] = pitch_oracle.odds_payload(match)
+        return raw
+
     def analyze_for_coupon(match, engine):
         enriched_match = dict(match)
         enriched_match["_odds_1x2"] = _match_1x2_odds_map(match)
@@ -2245,15 +2282,21 @@ def api_generate_coupon():
                 old_analyzer=analyze_match,
                 oracxpred_analyzer=analyze_match_oracxpred,
                 master_predictor=OracxpredMasterClient.predict,
+                pitch_predictor=pitch_predictor,
             )
         except Exception as exc:
             app.logger.warning("Analyse coupon indisponible (moteur=%s, match=%s, type=%s)",
                                engine, match.get("I"), type(exc).__name__)
+            # Un PredictionEngineError est déjà un motif français, borné et sans
+            # détail interne : c'est la vraie cause, elle doit rester visible.
+            reason = (str(exc).strip() if isinstance(exc, PredictionEngineError)
+                      and str(exc).strip() else
+                      "Le moteur demandé n’a pas fourni d’analyse exploitable.")
             return {
                 "providers": [], "recommendations": [], "engine": engine,
                 "requested_engine": engine, "actual_engine": None,
                 "fallback_used": False, "status": "error",
-                "error": "Le moteur demandé n’a pas fourni d’analyse exploitable.",
+                "error": reason,
             }
 
     with ThreadPoolExecutor(max_workers=3) as executor:
@@ -2271,8 +2314,10 @@ def api_generate_coupon():
                         match, item.get("family"), item.get("selection"), item.get("line"))
                 market_candidates = [item for item in recommendations
                                      if coupon_market_matches(item, market, auto_type)]
+                # Deux sources concordantes, ou une seule qui apporte la preuve
+                # chiffrée de sa valeur sur cette ligue : les deux admitent une jambe.
                 market_candidates_with_quorum = [item for item in market_candidates
-                                                  if int(item.get("provider_count", 0) or 0) >= 2
+                                                  if quorum_ok(item)
                                                   and (item.get("probability") or 0) >= minimum_probability
                                                   and coupon_market_eligible(item, market, auto_type)]
                 # Les moteurs avancés ne couvrent pas tous les marchés. Pour les filtres
@@ -2303,19 +2348,24 @@ def api_generate_coupon():
                     name = str(provider.get("name") or "Source")
                     summary = provider_summary.setdefault(name, {"ok": 0, "failed": 0})
                     summary["ok" if provider.get("ok") else "failed"] += 1
-                # Tous les modes exigent deux sources réelles pour appeler un choix consensus.
+                # Une jambe est admissible quand deux sources concordent, ou quand
+                # la source unique apporte une preuve statistique mesurée.
                 eligible = [item for item in recommendations
-                            if int(item.get("provider_count") or 0) >= 2
+                            if quorum_ok(item)
                             and float(item.get("probability") or 0) >= minimum_probability
                             and coupon_market_eligible(item, market, auto_type)]
+                league_label = str(match.get("L") or match.get("LE") or "")
+                usable = [item for item in eligible
+                          if not is_redundant_total(item, league_label, taken_totals)]
                 diagnostic_candidates = [item for item in recommendations
                                          if coupon_market_matches(item, market, auto_type)]
                 max_provider_count = max((int(item.get("provider_count", 0) or 0)
                                           for item in diagnostic_candidates), default=0)
                 if not diagnostic_candidates:
                     diagnostic_reason = "marché absent des réponses des modules"
-                elif max_provider_count < 2:
-                    diagnostic_reason = "consensus insuffisant : deux sources concordantes requises"
+                elif not any(quorum_ok(item) for item in diagnostic_candidates):
+                    diagnostic_reason = ("consensus insuffisant : deux sources concordantes requises, "
+                                         "ou une source unique apportant la preuve de sa fiabilité")
                 elif not eligible:
                     unresolved_handicap = [item for item in diagnostic_candidates
                                            if "handicap" in str(item.get("family") or "").lower()]
@@ -2325,6 +2375,9 @@ def api_generate_coupon():
                         diagnostic_reason = "cote Relay introuvable pour l’indicateur handicap G=2/T=7 ou T=8 et la ligne P demandée"
                     else:
                         diagnostic_reason = "sélections sous le seuil de risque ou sans cote réelle admissible"
+                elif not usable:
+                    diagnostic_reason = ("cette ligne de total est déjà retenue pour un autre match "
+                                         "de la même ligue")
                 else:
                     diagnostic_reason = "marché disponible et consensus admissible"
                 market_diagnostics.append({
@@ -2335,8 +2388,9 @@ def api_generate_coupon():
                     "provider_count": max_provider_count,
                     "provider_total": max((int(item.get("provider_total", 0) or 0)
                                             for item in diagnostic_candidates), default=0),
-                    "status": "available" if eligible else "unavailable",
-                    "reason": analysis.get("error") or diagnostic_reason,
+                    "status": "available" if usable else "unavailable",
+                    "reason": (analysis.get("error") or analysis.get("unavailable_reason")
+                               or diagnostic_reason),
                     "requested_engine": analysis.get("requested_engine", prediction_engine),
                     "actual_engine": analysis.get("actual_engine"),
                     "fallback_used": bool(analysis.get("fallback_used")),
@@ -2344,11 +2398,16 @@ def api_generate_coupon():
                     "primary_engine_status": analysis.get("primary_engine_status"),
                     "fallback_reason": analysis.get("fallback_reason"),
                 })
-                if not eligible:
+                if not usable:
                     continue
-                selected = max(eligible, key=lambda item: (
-                    int(bool(score_exact_market and item.get("book_odds"))),
-                    int(item.get("provider_count") or 0), float(item.get("probability") or 0)))
+                # Une jambe apportée par une source qui se prouve elle-même est
+                # jugée sur ce qu'elle rapporte réellement contre la cote du
+                # relais ; sinon l'ordre historique du coupon est conservé.
+                selected = rank_for_coupon(
+                    usable, prefer_edge=any(item.get("evidence") for item in usable),
+                    score_exact_market=bool(score_exact_market))
+                if selected is None:
+                    continue
                 try:
                     kickoff_label = datetime.datetime.fromtimestamp(
                         float(match.get("S")), datetime.timezone.utc).strftime("%d/%m · %H:%M UTC")
@@ -2377,6 +2436,23 @@ def api_generate_coupon():
                     match, selected.get("family"), selection, selected.get("line"))
                 if market_quote.get("status") == "matched":
                     bookmaker_odds = market_quote.get("odds")
+                # Le rendement espéré ne dépend que du prix réellement proposé :
+                #   edge  = probabilité du modèle − probabilité implicite de la cote
+                #   value = cote × probabilité du modèle − 1
+                # Il est recalculé ici, à la seconde où la jambe est choisie, et
+                # n'est jamais hérité d'une réponse mise en cache.
+                try:
+                    offered_price = float(bookmaker_odds) if bookmaker_odds else None
+                    model_probability = float(selected.get("probability") or 0)
+                except (TypeError, ValueError):
+                    offered_price = None
+                    model_probability = 0.0
+                if offered_price and offered_price > 1 and model_probability > 0:
+                    pick_edge = round(model_probability - 1 / offered_price, 4)
+                    pick_value = round(offered_price * model_probability - 1, 4)
+                else:
+                    pick_edge = None
+                    pick_value = None
                 logo_assets = _match_logo_assets(match)
                 picks.append({
                     "match_id": str(match.get("I")),
@@ -2413,6 +2489,9 @@ def api_generate_coupon():
                          "side": item.get("side"), "line": item.get("line"), "odds": item.get("odds")}
                         for item in market_quote.get("candidates", [])
                     ]),
+                    "edge": pick_edge,
+                    "value": pick_value,
+                    "evidence": selected.get("evidence"),
                     "confidence": selected.get("confidence"),
                     "provider_count": int(selected.get("provider_count", 0)),
                     "provider_total": int(selected.get("provider_total", 0)),
@@ -2431,6 +2510,8 @@ def api_generate_coupon():
                     "used_fallback": used_fallback,
                     "odds_1x2": _match_1x2_odds(match),
                 })
+                if str(selected.get("family") or "") == "Total de buts":
+                    taken_totals.add((league_label, line, selection.lower()))
             if len(picks) >= match_count:
                 break
     picks = picks[:match_count]

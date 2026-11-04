@@ -1,4 +1,10 @@
 {
+  "1.5.33": [
+    "Nouveau moteur « Pitch Oracle » : un modèle entraîné sur votre ligue, avec la preuve de son backtest",
+    "Chaque jambe du coupon indique son avantage réel sur la cote du bookmaker",
+    "L'analyse détaillée d'un match affiche les 25 lignes de total et les prix comparés",
+    "Un coupon ne répète plus la même ligne de total pour deux matchs de la même ligue"
+  ],
   "1.5.32": [
     "Le bandeau d'essai gratuit de l'accueil lance l'analyse d'un match au toucher",
     "L'essai gratuit est annoncé avec les mêmes mots sur l'accueil, le profil et l'inscription"

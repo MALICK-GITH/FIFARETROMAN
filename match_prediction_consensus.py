@@ -14,6 +14,7 @@ import requests
 from dotenv import load_dotenv
 from patterno_api import match_context as patterno_match_context, predict_match as patterno_predict
 from league_model_map import league_plan
+import pitch_oracle
 
 load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 
@@ -233,6 +234,16 @@ def fixture_recognition(provider, data):
         if home.get("resolved") and away.get("resolved"):
             return True, ""
         return False, "FURY X1 : équipe(s) non reconnue(s), prédiction générique ignorée"
+    if provider == "Pitch Oracle":
+        if str(data.get("status") or "").strip().lower() not in {"ok", "success", "true"}:
+            return False, "Pitch Oracle : le service n'a pas confirmé la prise en charge de ce match"
+        history = data.get("history") if isinstance(data.get("history"), dict) else {}
+        if (_positive_int(history.get("home_matches")) > 0
+                and _positive_int(history.get("away_matches")) > 0):
+            return True, ""
+        # `history` à zéro d'un côté : le modèle répond avec une distribution
+        # hors équipes, identique d'un match à l'autre.
+        return False, "Pitch Oracle : aucun historique pour ces équipes, prédiction générique ignorée"
     return True, ""
 
 
@@ -588,6 +599,80 @@ def _consume_fury_x1(data, markets):
         "explanation": "",
     }
 
+def _consume_pitch_oracle(data, markets):
+    """Fold the Pitch Oracle distributions into the shared market accumulator."""
+    blocks = data.get("markets") if isinstance(data.get("markets"), dict) else {}
+    winner = blocks.get("1x2") if isinstance(blocks.get("1x2"), dict) else {}
+    probabilities = winner.get("probs") if isinstance(winner.get("probs"), dict) else {}
+    for key, selection in (("1", "home"), ("X", "draw"), ("2", "away")):
+        _add_market(markets, "Pitch Oracle", "1X2", selection, probabilities.get(key))
+    parity = blocks.get("odd_even") if isinstance(blocks.get("odd_even"), dict) else {}
+    parity_probs = parity.get("probs") if isinstance(parity.get("probs"), dict) else {}
+    for key, value in parity_probs.items():
+        selection = {"pair": "even", "even": "even", "impair": "odd", "odd": "odd"}.get(str(key).strip().lower())
+        if selection:
+            _add_market(markets, "Pitch Oracle", "Pair / impair", selection, value)
+    exact = blocks.get("exact_score") if isinstance(blocks.get("exact_score"), dict) else {}
+    for row in (exact.get("top5") or []):
+        if isinstance(row, dict):
+            _add_market(markets, "Pitch Oracle", "Score exact", row.get("score"), row.get("prob"))
+    total = blocks.get("total") if isinstance(blocks.get("total"), dict) else {}
+    for row in pitch_oracle.tradeable_lines(total):
+        _add_market(markets, "Pitch Oracle", "Total de buts", "over", row.get("over"), row.get("line"))
+        _add_market(markets, "Pitch Oracle", "Total de buts", "under", row.get("under"), row.get("line"))
+
+    reliability = pitch_oracle.reliability(data.get("league"))
+    declared = (reliability.get("markets") or {})
+    notes = []
+    for market, label in (("1x2", "1X2"), ("total", "total"),
+                          ("odd_even", "pair/impair"), ("exact_score", "score exact")):
+        state = declared.get(market) or {}
+        if not state.get("available"):
+            continue
+        notes.append(f"{label} {'fiable' if state.get('reliable') else 'non garanti'}")
+
+    # Le service renvoie, pour chaque cote qu'il a reçue, l'écart et la valeur
+    # correspondants. Rien n'est donc inventé : une issue sans prix fourni
+    # n'apparaît pas dans la liste.
+    value_bets = []
+    picks = winner.get("picks") if isinstance(winner.get("picks"), dict) else {}
+    for key, label in (("1", "1X2 · domicile"), ("X", "1X2 · nul"), ("2", "1X2 · extérieur")):
+        priced = picks.get(key)
+        if not isinstance(priced, dict) or priced.get("edge") is None or not priced.get("odd"):
+            continue
+        probability = probabilities.get(key)
+        value_bets.append({"market": label, "offered_odds": priced.get("odd"),
+                           "probability": probability,
+                           "fair_odds": 1 / float(probability) if probability else None,
+                           "edge": priced.get("edge"), "line": None})
+    for row in (exact.get("picks") or []):
+        if not isinstance(row, dict) or row.get("edge") is None or not row.get("odd"):
+            continue
+        score = str(row.get("score") or "").replace(":", "-")
+        probability = next((item.get("prob") for item in (exact.get("top5") or [])
+                            if isinstance(item, dict)
+                            and str(item.get("score") or "").replace(":", "-") == score), None)
+        value_bets.append({"market": f"Score exact · {score}", "offered_odds": row.get("odd"),
+                           "probability": probability,
+                           "fair_odds": 1 / float(probability) if probability else None,
+                           "edge": row.get("edge"), "line": None})
+    value_bets = [item for item in value_bets
+                  if item.get("edge") is not None and item.get("offered_odds")]
+    value_bets.sort(key=lambda item: float(item["edge"]), reverse=True)
+
+    total_samples = reliability.get("n_matches")
+    return {
+        "expected": {},
+        "level": f"Pitch Oracle · {data.get('family') or reliability.get('family') or 'modèle ligue'}",
+        "samples": total_samples,
+        "quality": " · ".join(notes) or None,
+        "explanation": "",
+        "value_bets": value_bets,
+        "reliable_markets": {market: bool((state or {}).get("reliable"))
+                             for market, state in declared.items()},
+    }
+
+
 def analyze_match(match, include_patterno_context=False):
     """Query providers and return validated individual estimates plus quorum consensus."""
     cache_key = (str(match.get("I", "")), str(match.get("O1", "")), str(match.get("O2", "")),
@@ -619,6 +704,7 @@ def analyze_match(match, include_patterno_context=False):
     labels = plan["providers"]
     provider_results = {}
     jobs = {}
+    pitch_odds = {}
 
     if labels.get("Patterno"):
         jobs["Patterno"] = lambda: patterno_predict(teams["home"], teams["away"])
@@ -657,8 +743,20 @@ def analyze_match(match, include_patterno_context=False):
             {"source": "external_platform", "match": fury_event},
             fury_headers,
         )
+    if labels.get("Pitch Oracle"):
+        # Les cotes sont celles du flux, jamais une supposition : sans prix
+        # réel, le service ne renvoie ni edge ni value et la demande reste
+        # une simple distribution.
+        pitch_label = labels["Pitch Oracle"]
+        pitch_odds = pitch_oracle.odds_payload(match)
 
-    with ThreadPoolExecutor(max_workers=5) as executor:
+        def pitch_call():
+            return pitch_oracle.predict_or_raise(
+                pitch_label, teams["home"], teams["away"], pitch_odds)
+
+        jobs["Pitch Oracle"] = pitch_call
+
+    with ThreadPoolExecutor(max_workers=6) as executor:
         futures = {executor.submit(call): name for name, call in jobs.items()}
         context_future = (executor.submit(patterno_match_context, teams["home"], teams["away"], teams["league"])
                           if include_patterno_context else None)
@@ -677,10 +775,10 @@ def analyze_match(match, include_patterno_context=False):
     markets = {}
     consumers = {"Patterno": _consume_patterno, "Score League IA": _consume_score_league,
                  "FIFA Guru": _consume_guru, "ParityAI": _consume_parity,
-                 "FURY X1": _consume_fury_x1}
+                 "FURY X1": _consume_fury_x1, "Pitch Oracle": _consume_pitch_oracle}
     provider_views = []
     expected_goals = []
-    for name in ("Patterno", "Score League IA", "FIFA Guru", "ParityAI", "FURY X1"):
+    for name in ("Patterno", "Score League IA", "FIFA Guru", "ParityAI", "FURY X1", "Pitch Oracle"):
         item = provider_results.get(name) or {
             "ok": False, "reason": plan["skipped"].get(name, "Fournisseur indisponible")}
         view = {"name": name, "ok": item["ok"], "reason": item.get("reason", "")}
@@ -704,6 +802,33 @@ def analyze_match(match, include_patterno_context=False):
                 except Exception as exc:
                     view.update(ok=False, reason=str(exc)[:180])
         provider_views.append(view)
+
+    # Bloc détaillé de Pitch Oracle : table complète des lignes de total, cinq
+    # scores les plus probables, écarts sur cotes réelles et fiabilité déclarée
+    # par le service lui-même. Il nourrit l'interface sans entrer dans le quorum.
+    pitch_block = None
+    pitch_view = next((view for view in provider_views
+                       if view.get("name") == "Pitch Oracle" and view.get("ok")), None)
+    pitch_data = (provider_results.get("Pitch Oracle") or {}).get("data")
+    if pitch_view and isinstance(pitch_data, dict):
+        try:
+            pitch_block = pitch_oracle.describe(pitch_data, match)
+            pitch_block["reliability"] = pitch_oracle.reliability(pitch_data.get("league"))
+            pitch_block["odds_used"] = pitch_odds
+            total = (pitch_block.get("markets") or {}).get("total") or {}
+            for row in (total.get("edges") or []):
+                pitch_view.setdefault("value_bets", []).append({
+                    "market": f"Total · {'plus' if row.get('side') == 'over' else 'moins'}",
+                    "offered_odds": row.get("book_odds"), "probability": row.get("probability"),
+                    "fair_odds": row.get("fair_odds"), "edge": row.get("edge"),
+                    "line": row.get("line"),
+                })
+            pitch_view["value_bets"] = sorted(
+                pitch_view.get("value_bets") or [],
+                key=lambda item: float(item.get("edge") or 0), reverse=True)[:8]
+        except Exception as exc:
+            pitch_block = None
+            pitch_view.update(ok=False, reason=str(exc)[:180])
 
     _normalize_complete_distributions(markets)
     recommendations = []
@@ -796,6 +921,7 @@ def analyze_match(match, include_patterno_context=False):
               "providers_total": len(provider_views), "minimum_odds": MIN_FAIR_ODDS,
               "has_consensus": any(item["provider_count"] >= 2 for item in recommendations),
               "patterno_context": patterno_context if include_patterno_context else None,
+              "pitch_oracle": pitch_block,
               "cache_hit": False,
               "provenance": {"calculated_at": datetime.now(timezone.utc).isoformat(),
                              "source": "888Starz", "input": match_context}}

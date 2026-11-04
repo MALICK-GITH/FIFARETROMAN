@@ -23,6 +23,7 @@ CATALOG_TIMEOUT_SECONDS = 8
 SCORE_LEAGUES_URL = "https://score-league-api.lovable.app/api/public/leagues"
 GURU_LEAGUES_URL = "https://ai-fifa-guru.lovable.app/api/public/leagues"
 FURY_LEAGUES_URL = "https://fury-insight-api.lovable.app/api/public/v1/leagues"
+PITCH_LEAGUES_URL = "https://pitch-oracle-match-lab.lovable.app/api/public/v1/leagues"
 
 # Le flux conserve les noms français des saisons FC 25 et antérieures, alors que
 # les saisons FC 26 sont nommées en anglais par tous les catalogues.
@@ -43,9 +44,23 @@ _TRANSLATIONS = (
     ("superligue", "Superleague"),
 )
 
+# Certains modèles publient l'inverse des autres : Score League nomme la ligue
+# en anglais là où Pitch Oracle la nomme en français. Sans relecture en sens
+# inverse, une ligue entraînée passe pour absente du catalogue.
+_EXTRA_ALIASES = (
+    ("ligue européenne", "Europe League"),
+    ("ligue européenne", "Europa League"),
+    ("conference league", "Ligue de conférence"),
+    ("superleague", "Superligue"),
+    ("europe league", "Ligue européenne"),
+    ("world championship", "Championnat du monde"),
+)
+
 # Seuls ces modèles publient un catalogue de ligues qui fait foi : les autres
 # sont interrogés puis validés sur leur propre réponse.
-_GATED_PROVIDERS = ("Score League IA", "FIFA Guru")
+# Pitch Oracle renvoie un 404 sur une ligue qu'il n'a pas entraînée : son
+# catalogue est donc un filtre, pas une indication.
+_GATED_PROVIDERS = ("Score League IA", "FIFA Guru", "Pitch Oracle")
 
 _CATALOG_LOCK = threading.Lock()
 _CATALOGS = {}
@@ -60,11 +75,23 @@ def _key(value):
 
 
 _TRANSLATION_BY_KEY = {_key(french): english for french, english in _TRANSLATIONS}
+# Les alias inverses ne servent qu'en dernier recours : un libellé anglais de la
+# source ne doit pas évincer la forme française déjà publiée par un autre modèle.
+_REVERSE_BY_KEY = {}
+for _french, _english in tuple(_TRANSLATIONS) + tuple(_EXTRA_ALIASES):
+    _REVERSE_BY_KEY.setdefault(_key(_english), _french)
 
 
 def _translate(label):
     parts = [part.strip() for part in str(label or "").split(".") if part.strip()]
     translated = [_TRANSLATION_BY_KEY.get(_key(part), part) for part in parts]
+    return ". ".join(translated)
+
+
+def _untranslate(label):
+    """Rewrite an English competition label in the French form some models use."""
+    parts = [part.strip() for part in str(label or "").split(".") if part.strip()]
+    translated = [_REVERSE_BY_KEY.get(_key(part), part) for part in parts]
     return ". ".join(translated)
 
 
@@ -93,10 +120,28 @@ def _fury_names(payload):
     return names
 
 
+def _pitch_names(payload):
+    """Publish the Pitch Oracle labels, plus the reliability each league carries.
+
+    The service answers 404 for a label it has not trained, so its catalog is
+    the only safe gate. A league whose `available` flags are all false is left
+    out: the model exists but has nothing to say about that competition.
+    """
+    names = []
+    for row in payload.get("leagues") or []:
+        if not isinstance(row, dict) or not row.get("league"):
+            continue
+        if not any((row.get("available") or {}).values()):
+            continue
+        names.append(str(row["league"]))
+    return names
+
+
 _CATALOG_SOURCES = {
     "Score League IA": (SCORE_LEAGUES_URL, _score_names),
     "FIFA Guru": (GURU_LEAGUES_URL, _guru_names),
     "FURY X1": (FURY_LEAGUES_URL, _fury_names),
+    "Pitch Oracle": (PITCH_LEAGUES_URL, _pitch_names),
 }
 
 
@@ -165,6 +210,13 @@ def _candidates(feed_league):
         if translated and translated not in seen:
             seen.add(translated)
             candidates.append(translated)
+    # En dernier recours, la forme inverse : un modèle qui nomme en anglais une
+    # ligue que Pitch publie en français doit quand même être reconnu.
+    for label in list(candidates):
+        mirrored = _untranslate(label)
+        if mirrored and mirrored not in seen:
+            seen.add(mirrored)
+            candidates.append(mirrored)
     return candidates
 
 
