@@ -1,4 +1,8 @@
 {
+  "1.5.34": [
+    "Le retour Android ramène à l’écran précédent, et quitte l’application depuis les matchs",
+    "Un coupon peut créer un code 888starz ou 1xBet, y compris depuis l’historique"
+  ],
   "1.5.33": [
     "Nouveau moteur « Pitch Oracle » : un modèle entraîné sur votre ligue, avec la preuve de son backtest",
     "Chaque jambe du coupon indique son avantage réel sur la cote du bookmaker",

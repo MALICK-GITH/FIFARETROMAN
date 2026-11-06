@@ -1,0 +1,511 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>ORACXPRED — Présentation du système</title>
+<style>
+  :root{
+    --bg:#0B0F1A; --panel:#171C2C; --field:#1D2334; --line:#262D42;
+    --text:#E8ECF6; --muted:#9AA5BE; --accent:#7B85F0; --accent-2:#8A68C4; --accent-soft:#23203C;
+    --success:#3DD68C; --danger:#FF7C88; --warn:#E2B45C;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{background:var(--bg);color:var(--text);
+    font-family:"Segoe UI",Inter,system-ui,-apple-system,sans-serif;
+    -webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .slide{width:1280px;height:720px;position:relative;overflow:hidden;
+    padding:62px 72px 54px;display:flex;flex-direction:column;background:var(--bg);
+    page-break-after:always;break-after:page}
+  .slide:last-child{page-break-after:auto;break-after:auto}
+  .glow{position:absolute;width:620px;height:620px;right:-180px;top:-260px;border-radius:50%;
+    background:radial-gradient(circle,rgba(123,133,240,.16),rgba(123,133,240,0) 66%);pointer-events:none}
+  .glow.b{left:-240px;right:auto;top:auto;bottom:-320px;background:radial-gradient(circle,rgba(138,104,196,.12),rgba(138,104,196,0) 66%)}
+
+  .eyebrow{font-size:11px;letter-spacing:.22em;text-transform:uppercase;font-weight:700;color:var(--accent)}
+  h2{font-size:40px;line-height:1.08;letter-spacing:-.02em;font-weight:700;margin-top:14px}
+  .lead{font-size:16px;line-height:1.5;color:var(--muted);margin-top:14px;max-width:860px}
+  .body{flex:1;display:flex;flex-direction:column;justify-content:center;margin-top:28px}
+  .foot{position:absolute;left:72px;right:72px;bottom:24px;display:flex;justify-content:space-between;
+    font-size:11px;letter-spacing:.04em;color:#6B7690}
+  .foot .pg{font-variant-numeric:tabular-nums}
+
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:22px 22px 20px}
+  .card .k{font-size:11px;letter-spacing:.18em;text-transform:uppercase;color:var(--accent);font-weight:700}
+  .card h3{font-size:20px;line-height:1.25;font-weight:700;margin-top:10px}
+  .card p{font-size:14px;line-height:1.5;color:var(--muted);margin-top:8px}
+  .row{display:flex;gap:18px}
+  .num{font-variant-numeric:tabular-nums;font-weight:700;letter-spacing:-.03em}
+
+  /* cover */
+  .cover{padding:0;display:flex;flex-direction:row;align-items:stretch}
+  .cover .left{flex:1;padding:78px 0 64px 84px;display:flex;flex-direction:column;justify-content:space-between}
+  .cover .brandmark{display:flex;align-items:center;gap:12px}
+  .cover .dot{width:34px;height:34px;border-radius:11px;
+    background:linear-gradient(135deg,var(--accent),var(--accent-2))}
+  .cover .wordmark{font-size:13px;letter-spacing:.3em;font-weight:700;color:var(--text)}
+  .cover h1{font-size:104px;line-height:.92;letter-spacing:-.045em;font-weight:700;margin-top:6px}
+  .cover h1 span{color:var(--accent)}
+  .cover .tag{font-size:23px;line-height:1.4;color:#C7CFE2;max-width:560px;margin-top:26px}
+  .cover .meta{font-size:12px;color:var(--muted);letter-spacing:.06em}
+  .cover .right{width:418px;padding:78px 64px 64px 0;display:flex;flex-direction:column;justify-content:center;gap:14px}
+  .cover .fact{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:20px 22px}
+  .cover .fact .v{font-size:26px;font-weight:700;letter-spacing:-.02em}
+  .cover .fact .l{font-size:12px;color:var(--muted);margin-top:4px;line-height:1.4}
+
+  /* pillars */
+  .pillars{display:flex;gap:20px}
+  .pillar{flex:1;background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:30px 26px 28px;display:flex;flex-direction:column}
+  .pillar .idx{font-size:12px;color:var(--accent);letter-spacing:.18em;font-weight:700}
+  .pillar h3{font-size:23px;margin-top:14px;letter-spacing:.02em}
+  .pillar p{font-size:14.5px;line-height:1.6;color:var(--muted);margin-top:12px}
+  .pillar .out{font-size:12px;color:var(--accent);margin-top:auto;padding-top:22px;letter-spacing:.04em}
+  .stopline{margin-top:26px;display:flex;align-items:center;gap:16px}
+  .stopline .bar{width:46px;height:2px;background:var(--accent)}
+  .stopline .txt{font-size:18px;color:var(--text)}
+
+  /* timeline */
+  .timeline{position:relative;margin-top:8px}
+  .tl-track{position:absolute;left:0;right:0;top:31px;height:1px;background:var(--line)}
+  .tl-row{display:flex;gap:16px;position:relative}
+  .step{flex:1}
+  .step .node{width:62px;height:62px;border-radius:50%;background:var(--panel);border:1px solid var(--line);
+    display:flex;align-items:center;justify-content:center;font-size:16px;font-weight:700;color:var(--accent);
+    font-variant-numeric:tabular-nums}
+  .step h4{font-size:16px;margin-top:18px;font-weight:700}
+  .step p{font-size:12.5px;line-height:1.5;color:var(--muted);margin-top:7px;max-width:196px}
+  .note{margin-top:30px;background:var(--field);border:1px solid var(--line);border-radius:14px;
+    padding:14px 18px;font-size:12.5px;color:var(--muted);line-height:1.5}
+
+  /* engine */
+  .two{display:flex;gap:26px;align-items:stretch}
+  .col{flex:1;display:flex;flex-direction:column}
+  .panelbox{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:24px}
+  .panelbox .hd{font-size:11px;letter-spacing:.18em;text-transform:uppercase;color:var(--accent);font-weight:700}
+  .li{display:flex;gap:12px;padding:13px 0;border-top:1px solid var(--line)}
+  .li:first-of-type{border-top:0;padding-top:16px}
+  .li .mk{width:7px;height:7px;border-radius:50%;background:var(--accent);margin-top:7px;flex:none}
+  .li b{font-size:14.5px;font-weight:600}
+  .li span{font-size:12.5px;color:var(--muted);line-height:1.45;display:block;margin-top:3px}
+  .disclaim{font-size:12px;line-height:1.55;color:var(--muted);margin-top:18px}
+
+  /* veritas */
+  .vs{display:flex;gap:20px}
+  .vs .card{flex:1}
+  .vs h3{font-size:17px;margin-top:8px}
+  .bline{display:flex;gap:12px;align-items:flex-start;padding:11px 0;border-top:1px solid var(--line)}
+  .bline:first-of-type{border-top:0}
+  .bline .t{font-size:13.5px;line-height:1.45}
+  .ic{width:20px;height:20px;border-radius:6px;flex:none;margin-top:1px;
+    display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700}
+  .ic.ok{background:rgba(61,214,140,.14);color:var(--success)}
+  .ic.no{background:rgba(255,124,136,.12);color:var(--danger)}
+  .strip{margin-top:20px;background:var(--field);border:1px solid var(--line);border-radius:14px;
+    padding:14px 18px;font-size:12.5px;color:var(--muted);line-height:1.5}
+
+  /* statuses */
+  .statusgrid{display:flex;gap:20px;align-items:stretch}
+  .sgroup{flex:1;background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:22px}
+  .sgroup.hero{flex:1.25;background:var(--accent-soft);border-color:#3A3468}
+  .sgroup h4{font-size:14px;letter-spacing:.04em;font-weight:700}
+  .sgroup .cnt{font-size:11px;color:var(--muted);margin-top:4px}
+  .chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px}
+  .chip{font-size:12.5px;padding:7px 11px;border-radius:999px;background:var(--field);
+    border:1px solid var(--line);display:flex;align-items:center;gap:7px}
+  .chip .d{width:7px;height:7px;border-radius:50%}
+  .sgroup .desc{font-size:12.5px;line-height:1.55;color:var(--muted);margin-top:14px}
+  .sgroup .ex{font-size:11.5px;color:#7E8AA5;margin-top:8px;letter-spacing:.02em}
+
+  /* case study */
+  .kpis{display:flex;gap:18px}
+  .kpi{flex:1;background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:20px 22px}
+  .kpi .v{font-size:46px;line-height:1}
+  .kpi .l{font-size:12px;color:var(--muted);margin-top:8px;line-height:1.4}
+  .bars{margin-top:24px;background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:22px 24px}
+  .barrow{display:flex;align-items:center;gap:14px;margin-top:12px}
+  .barrow:first-of-type{margin-top:0}
+  .barrow .lab{width:150px;font-size:12px;color:var(--muted)}
+  .track{flex:1;height:16px;border-radius:8px;background:var(--field);overflow:hidden}
+  .fill{height:100%;border-radius:8px}
+  .barrow .val{width:64px;text-align:right;font-size:14px;font-weight:700;font-variant-numeric:tabular-nums}
+  .rules{margin-top:18px;font-size:13px;line-height:1.55;color:var(--muted)}
+  .rules b{color:var(--text);font-weight:600}
+
+  /* android */
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  .gcard{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:20px 22px}
+  .gcard h4{font-size:15px;font-weight:700}
+  .gcard p{font-size:12.5px;line-height:1.5;color:var(--muted);margin-top:7px}
+  .versionbar{margin-top:18px;display:flex;align-items:center;justify-content:space-between;
+    background:var(--field);border:1px solid var(--line);border-radius:14px;padding:14px 18px;font-size:12.5px;color:var(--muted)}
+  .versionbar b{color:var(--text);font-weight:600}
+
+  /* architecture */
+  .flow{display:flex;align-items:stretch;gap:10px}
+  .fbox{flex:1;background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:18px 16px;display:flex;flex-direction:column}
+  .fbox .n{font-size:10px;letter-spacing:.18em;color:var(--accent);font-weight:700}
+  .fbox h4{font-size:15.5px;margin-top:8px;line-height:1.25}
+  .fbox p{font-size:11.5px;line-height:1.5;color:var(--muted);margin-top:8px}
+  .arrow{display:flex;align-items:center;color:var(--accent);font-size:20px;padding:0 2px}
+  .archfoot{margin-top:20px;display:flex;gap:12px}
+  .pill{background:var(--field);border:1px solid var(--line);border-radius:999px;padding:9px 14px;font-size:12px;color:var(--muted)}
+  .pill b{color:var(--text);font-weight:600}
+
+  /* guardrails */
+  .guards{display:grid;grid-template-columns:1fr 1fr 1fr;gap:16px}
+  .guard{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:20px}
+  .guard .n{font-size:11px;color:var(--accent);font-weight:700;letter-spacing:.14em}
+  .guard h4{font-size:15px;margin-top:9px;font-weight:700;line-height:1.3}
+  .guard p{font-size:12.5px;line-height:1.5;color:var(--muted);margin-top:7px}
+
+  /* state */
+  .state{display:flex;gap:18px}
+  .state .kpi{flex:1}
+  .state .kpi .v{font-size:52px}
+  .src{margin-top:20px;font-size:11.5px;color:var(--muted)}
+
+  /* roadmap */
+  .road{display:flex;flex-direction:column}
+  .ritem{display:flex;gap:20px;align-items:baseline;padding:15px 0;border-top:1px solid var(--line)}
+  .ritem:first-child{border-top:0;padding-top:4px}
+  .ritem .n{width:36px;font-size:13px;font-weight:700;color:var(--accent);font-variant-numeric:tabular-nums}
+  .ritem .t{font-size:15.5px;font-weight:600}
+  .ritem .d{font-size:12.5px;color:var(--muted);margin-left:auto;max-width:520px;text-align:right;line-height:1.45}
+
+  /* closing */
+  .closing{justify-content:center;align-items:flex-start;padding-left:96px}
+  .closing .big{font-size:58px;line-height:1.06;letter-spacing:-.035em;font-weight:700;max-width:900px}
+  .closing .big span{color:var(--accent)}
+  .closing .sub{font-size:18px;color:var(--muted);margin-top:24px;line-height:1.5}
+  .closing .links{margin-top:38px;display:flex;gap:12px}
+  .closing .lnk{background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:12px 20px;font-size:13px}
+  .closing .lnk b{color:var(--accent);font-weight:600}
+
+  @media screen{
+    .slide{display:none}
+    .slide:target{display:flex}
+  }
+</style>
+</head>
+<body>
+
+<!-- 1. Couverture -->
+<section class="slide cover" id="s1">
+  <div class="glow"></div>
+  <div class="left">
+    <div class="brandmark"><div class="dot"></div><div class="wordmark">ORACXPRED</div></div>
+    <div>
+      <div class="eyebrow">Présentation du système</div>
+      <h1>Analyser.<br>Vérifier.<br><span>Prouver.</span></h1>
+      <div class="tag">La plateforme qui transforme un pronostic en décision vérifiable — du flux live jusqu’au règlement.</div>
+    </div>
+    <div class="meta">fifaretroman-53gf.onrender.com &nbsp;·&nbsp; 31 octobre 2026 &nbsp;·&nbsp; Document de présentation</div>
+  </div>
+  <div class="right">
+    <div class="fact"><div class="v">Web + Android</div><div class="l">Application Kotlin · APK 1.5.13 (code 23)</div></div>
+    <div class="fact"><div class="v">9 marchés</div><div class="l">réglés par le moteur VERITAS</div></div>
+    <div class="fact"><div class="v">159 → 27</div><div class="l">sélections en attente, après le correctif du 31/10</div></div>
+  </div>
+</section>
+
+<!-- 2. Trois fonctions -->
+<section class="slide" id="s2">
+  <div class="glow"></div>
+  <div class="eyebrow">Vue d’ensemble</div>
+  <h2>Un système, trois fonctions</h2>
+  <div class="lead">Chaque étage a un rôle unique. Le dernier ne peut jamais être court-circuité par les deux premiers.</div>
+  <div class="body">
+    <div class="pillars">
+      <div class="pillar">
+        <div class="idx">01</div>
+        <h3>Analyser</h3>
+        <p>Le flux live alimente un moteur de consensus : statistique, marché, simulation et forme. La sortie est une probabilité, une cote juste et un marché.</p>
+        <div class="out">Flux → probabilité · cote juste</div>
+      </div>
+      <div class="pillar">
+        <div class="idx">02</div>
+        <h3>Assembler</h3>
+        <p>Les sélections composent un coupon, avec sa cote totale et son suivi match par match, partagé entre le site et l’application.</p>
+        <div class="out">Sélections → coupon suivi</div>
+      </div>
+      <div class="pillar">
+        <div class="idx">03</div>
+        <h3>Vérifier</h3>
+        <p>VERITAS confronte chaque sélection au résultat réel. Quand la preuve manque, il le dit — il ne devine jamais.</p>
+        <div class="out">Résultat réel → règlement</div>
+      </div>
+    </div>
+    <div class="stopline"><div class="bar"></div><div class="txt">La règle qui tient l’ensemble : <b>aucune décision sans preuve.</b></div></div>
+  </div>
+  <div class="foot"><span>ORACXPRED · Présentation du système</span><span class="pg">02 / 13</span></div>
+</section>
+
+<!-- 3. Parcours -->
+<section class="slide" id="s3">
+  <div class="glow"></div>
+  <div class="eyebrow">Parcours utilisateur</div>
+  <h2>Du match observé au coupon prouvé</h2>
+  <div class="lead">Cinq étapes, un seul fil de données : ce qui est observé est ce qui sera vérifié.</div>
+  <div class="body">
+    <div class="timeline">
+      <div class="tl-track"></div>
+      <div class="tl-row">
+        <div class="step"><div class="node">01</div><h4>Flux live</h4><p>Jusqu’à ≈ 107 matchs observés, rafraîchis toutes les 12 s côté serveur.</p></div>
+        <div class="step"><div class="node">02</div><h4>Analyse</h4><p>Probabilité, cote juste, marché retenu et niveau de confiance.</p></div>
+        <div class="step"><div class="node">03</div><h4>Coupon</h4><p>Sélections assemblées, cote totale calculée, coupon partageable.</p></div>
+        <div class="step"><div class="node">04</div><h4>Suivi</h4><p>Statut par sélection, score observé, mise à jour à chaque relevé.</p></div>
+        <div class="step"><div class="node">05</div><h4>Preuve</h4><p>Règlement, historique, export PDF — chaque décision est traçable.</p></div>
+      </div>
+    </div>
+    <div class="note">Les résultats sont relevés par cron toutes les 1 à 2 minutes ; le suivi affiche le dernier score réellement observé, jamais une estimation.</div>
+  </div>
+  <div class="foot"><span>ORACXPRED · Présentation du système</span><span class="pg">03 / 13</span></div>
+</section>
+
+<!-- 4. Moteur -->
+<section class="slide" id="s4">
+  <div class="glow"></div>
+  <div class="eyebrow">Moteur de pronostic</div>
+  <h2>Quatre signaux, une décision lisible</h2>
+  <div class="lead">Le moteur ne produit pas une intuition : il produit des grandeurs comparables et un marché identifiable.</div>
+  <div class="body">
+    <div class="two">
+      <div class="col">
+        <div class="panelbox" style="height:100%">
+          <div class="hd">Ce que reçoit l’utilisateur</div>
+          <div class="li"><div class="mk"></div><div><b>Résultat le plus probable</b><span>Issue 1X2 retenue pour le match analysé.</span></div></div>
+          <div class="li"><div class="mk"></div><div><b>Probabilité en %</b><span>Lecture directe, comparable entre matchs.</span></div></div>
+          <div class="li"><div class="mk"></div><div><b>Cote juste</b><span>Cote théorique déduite de la probabilité.</span></div></div>
+          <div class="li"><div class="mk"></div><div><b>Marché et sélection</b><span>Le pari précis qui porte la recommandation.</span></div></div>
+        </div>
+      </div>
+      <div class="col">
+        <div class="panelbox" style="height:100%">
+          <div class="hd">Les quatre familles de signaux</div>
+          <div class="li"><div class="mk"></div><div><b>Statistique</b><span>Forces et faiblesses des deux équipes.</span></div></div>
+          <div class="li"><div class="mk"></div><div><b>Marché</b><span>Probabilités implicites contenues dans les cotes.</span></div></div>
+          <div class="li"><div class="mk"></div><div><b>Simulation</b><span>Scénarios répétés pour estimer la distribution des scores.</span></div></div>
+          <div class="li"><div class="mk"></div><div><b>Forme</b><span>Contexte récent et dynamique du moment.</span></div></div>
+        </div>
+      </div>
+    </div>
+    <div class="disclaim">Transparence : les probabilités affichées ne garantissent aucun résultat. Aucun rapport de précision reproductible sur un jeu chronologique commun n’est publié à ce jour — le système l’assume plutôt que de l’habiller.</div>
+  </div>
+  <div class="foot"><span>ORACXPRED · Présentation du système</span><span class="pg">04 / 13</span></div>
+</section>
+
+<!-- 5. VERITAS -->
+<section class="slide" id="s5">
+  <div class="glow"></div>
+  <div class="eyebrow">VERITAS</div>
+  <h2>Ce qui déclenche un règlement — et ce qui ne le déclenche jamais</h2>
+  <div class="lead">Le moteur de vérification n’accepte qu’une chose : une preuve explicite de fin de match.</div>
+  <div class="body">
+    <div class="vs">
+      <div class="card">
+        <div class="k">Déclenche le règlement</div>
+        <h3>Une preuve de fin</h3>
+        <div class="bline"><div class="ic ok">✓</div><div class="t">Marqueur de fin explicite du flux (<b>F = true</b>).</div></div>
+        <div class="bline"><div class="ic ok">✓</div><div class="t">Statut « Jeu terminé » ou « Match terminé ».</div></div>
+        <div class="bline"><div class="ic ok">✓</div><div class="t">Score final connu, cohérent avec le marché.</div></div>
+      </div>
+      <div class="card">
+        <div class="k">Ne déclenche jamais</div>
+        <h3>Une supposition</h3>
+        <div class="bline"><div class="ic no">✕</div><div class="t">L’heure théorique de fin d’un match.</div></div>
+        <div class="bline"><div class="ic no">✕</div><div class="t">Un score partiel ou absent.</div></div>
+        <div class="bline"><div class="ic no">✕</div><div class="t">La disparition du match du flux.</div></div>
+      </div>
+    </div>
+    <div class="strip">Règlement en ajout seul · journal d’audit complet · file de revue humaine · verrou coopératif de 300 s · 9 marchés couverts (1X2, double chance, total, parité, BTTS, score exact, total équipe, handicap).</div>
+  </div>
+  <div class="foot"><span>ORACXPRED · Présentation du système</span><span class="pg">05 / 13</span></div>
+</section>
+
+<!-- 6. Statuts -->
+<section class="slide" id="s6">
+  <div class="glow"></div>
+  <div class="eyebrow">Lecture du résultat</div>
+  <h2>Neuf statuts, trois familles</h2>
+  <div class="lead">Un statut doit toujours dire la même chose, sur le site, dans l’application et dans le PDF exporté.</div>
+  <div class="body">
+    <div class="statusgrid">
+      <div class="sgroup">
+        <h4>Décidé</h4><div class="cnt">5 statuts · preuve acquise</div>
+        <div class="chips">
+          <div class="chip"><span class="d" style="background:#3DD68C"></span>Gagné</div>
+          <div class="chip"><span class="d" style="background:#FF7C88"></span>Perdu</div>
+          <div class="chip"><span class="d" style="background:#9AA5BE"></span>Remboursé</div>
+          <div class="chip"><span class="d" style="background:#3DD68C"></span>Demi-gagné</div>
+          <div class="chip"><span class="d" style="background:#FF7C88"></span>Demi-perdu</div>
+        </div>
+        <div class="desc">Le score final est connu et le marché est réglé selon sa règle.</div>
+        <div class="ex">Ex. 2:1 sur un 1X2 domicile → Gagné</div>
+      </div>
+      <div class="sgroup">
+        <h4>En attente de preuve</h4><div class="cnt">3 statuts · rien n’est décidé</div>
+        <div class="chips">
+          <div class="chip"><span class="d" style="background:#E2B45C"></span>En attente</div>
+          <div class="chip"><span class="d" style="background:#E2B45C"></span>Inconnu</div>
+          <div class="chip"><span class="d" style="background:#E2B45C"></span>En revue</div>
+        </div>
+        <div class="desc">Le match est suivi, mais la preuve manque encore. Aucun gain ni perte n’est affiché.</div>
+        <div class="ex">Ex. match en cours, score non final</div>
+      </div>
+      <div class="sgroup hero">
+        <h4>Hors décision</h4><div class="cnt">1 statut · le cas honnête</div>
+        <div class="chips">
+          <div class="chip" style="background:#2B2750;border-color:#3F3970"><span class="d" style="background:#B0A8F8"></span>Non vérifiable</div>
+        </div>
+        <div class="desc">Le match a quitté le flux sans preuve. Ni gain ni perte, score observé conservé, et la sélection reste réexaminable si une preuve tardive arrive.</div>
+        <div class="ex">Ex. match sorti du flux sans marqueur</div>
+      </div>
+    </div>
+    <div class="strip" style="margin-top:24px">Un statut n’est pas un jugement : c’est l’état de la preuve au moment du relevé.</div>
+  </div>
+  <div class="foot"><span>ORACXPRED · Présentation du système</span><span class="pg">06 / 13</span></div>
+</section>
+
+<!-- 7. Cas du 31/10 -->
+<section class="slide" id="s7">
+  <div class="glow"></div>
+  <div class="eyebrow">Étude de cas · 31 octobre 2026</div>
+  <h2>Sortir de l’attente infinie</h2>
+  <div class="lead">Les matchs virtuels quittent parfois le flux sans jamais livrer de marqueur de fin.</div>
+  <div class="body">
+    <div class="kpis">
+      <div class="kpi"><div class="v num">159</div><div class="l">sélections en attente avant le correctif</div></div>
+      <div class="kpi"><div class="v num">136</div><div class="l">dont le match avait disparu sans preuve</div></div>
+      <div class="kpi"><div class="v num">3</div><div class="l">coupons clients bloqués « En attente »</div></div>
+    </div>
+    <div class="bars">
+      <div class="barrow"><div class="lab">Avant</div><div class="track"><div class="fill" style="width:100%;background:#3A3468"></div></div><div class="val">159</div></div>
+      <div class="barrow"><div class="lab">Après le correctif</div><div class="track"><div class="fill" style="width:17%;background:var(--accent)"></div></div><div class="val">27</div></div>
+      <div class="rules"><b>La sortie retenue :</b> une sélection dont le coup d’envoi et le dernier relevé datent de plus de 20 minutes, sans marqueur, passe en « non vérifiable ». Aucune sélection déjà décidée n’a été modifiée, aucun score n’a été inventé.</div>
+    </div>
+  </div>
+  <div class="foot"><span>ORACXPRED · Présentation du système</span><span class="pg">07 / 13</span></div>
+</section>
+
+<!-- 8. Android -->
+<section class="slide" id="s8">
+  <div class="glow"></div>
+  <div class="eyebrow">Application Android</div>
+  <h2>Le suivi dans la poche, sans intermédiaire</h2>
+  <div class="lead">L’application parle directement au serveur de production ; elle n’embarque aucune donnée figée.</div>
+  <div class="body">
+    <div class="grid2">
+      <div class="gcard"><h4>Mise à jour vérifiée</h4><p>Taille, empreinte SHA-256, nom de paquet et certificat de signature sont contrôlés avant de confier l’APK à Android.</p></div>
+      <div class="gcard"><h4>Alertes ciblées</h4><p>Une notification push part uniquement lorsqu’un coupon passe gagné, perdu ou remboursé. Les résultats partiels restent silencieux.</p></div>
+      <div class="gcard"><h4>Carte de mise à jour repensée</h4><p>Version 1.5.13 : pourcentage, taille, vitesse, annulation — dans le style de l’application, sans détour par le site.</p></div>
+      <div class="gcard"><h4>Écrans VERITAS</h4><p>Journal, historique de coupon, export PDF et matchs suivis affichent les neuf statuts, demi-résultats et dossiers en revue.</p></div>
+    </div>
+    <div class="versionbar"><span><b>APK 1.5.13</b> · code 23 · 7,2 Mo</span><span>Servi par le site, mis à jour depuis l’application</span></div>
+  </div>
+  <div class="foot"><span>ORACXPRED · Présentation du système</span><span class="pg">08 / 13</span></div>
+</section>
+
+<!-- 9. Architecture -->
+<section class="slide" id="s9">
+  <div class="glow"></div>
+  <div class="eyebrow">Architecture</div>
+  <h2>Une chaîne courte, sans zone d’ombre</h2>
+  <div class="lead">Cinq maillons, chacun avec un rôle borné et un journal.</div>
+  <div class="body">
+    <div class="flow">
+      <div class="fbox"><div class="n">SOURCE</div><h4>Relais 888Starz</h4><p>Flux live, ≈ 107 matchs au maximum par appel, quel que soit le paramètre demandé.</p></div>
+      <div class="arrow">→</div>
+      <div class="fbox"><div class="n">COLLECTE</div><h4>Cron 1–2 min</h4><p>Relevés espacés d’au moins 12 s, verrou anti-chevauchement, stockage en base.</p></div>
+      <div class="arrow">→</div>
+      <div class="fbox"><div class="n">MOTEUR</div><h4>Consensus + coupons</h4><p>Routeur explicite des modes de coupon : old, oracxpred, master.</p></div>
+      <div class="arrow">→</div>
+      <div class="fbox"><div class="n">VÉRIFICATION</div><h4>VERITAS</h4><p>Résolution du match, validation, règlement en ajout seul, audit.</p></div>
+      <div class="arrow">→</div>
+      <div class="fbox"><div class="n">CLIENTS</div><h4>Web + Android</h4><p>Flask côté site, Kotlin côté mobile, alertes Firebase.</p></div>
+    </div>
+    <div class="archfoot">
+      <div class="pill"><b>Base</b> Supabase Postgres · pooler 15 clients</div>
+      <div class="pill"><b>Hébergement</b> Render · redéploiement au push</div>
+      <div class="pill"><b>Push</b> Firebase Cloud Messaging, Android uniquement</div>
+    </div>
+  </div>
+  <div class="foot"><span>ORACXPRED · Présentation du système</span><span class="pg">09 / 13</span></div>
+</section>
+
+<!-- 10. Garde-fous -->
+<section class="slide" id="s10">
+  <div class="glow"></div>
+  <div class="eyebrow">Garde-fous</div>
+  <h2>Six règles qui protègent la crédibilité</h2>
+  <div class="lead">Elles coûtent parfois du confort ; elles évitent surtout de transformer une incertitude en fausse certitude.</div>
+  <div class="body">
+    <div class="guards">
+      <div class="guard"><div class="n">01</div><h4>Aucune décision sans preuve</h4><p>Un score inconnu n’est jamais interprété comme un match perdu.</p></div>
+      <div class="guard"><div class="n">02</div><h4>Pas de réécriture</h4><p>Les règlements sont en ajout seul : un résultat publié n’est pas modifié en silence.</p></div>
+      <div class="guard"><div class="n">03</div><h4>Masquage des sélections</h4><p>Les sélections automatiques restent invisibles aux comptes qui ne les ont pas débloquées.</p></div>
+      <div class="guard"><div class="n">04</div><h4>APK contrôlé</h4><p>Taille, SHA-256, paquet et certificat vérifiés avant chaque installation.</p></div>
+      <div class="guard"><div class="n">05</div><h4>Cron protégé</h4><p>Secret d’au moins 32 caractères, refus des appels non signés, verrou de règlement.</p></div>
+      <div class="guard"><div class="n">06</div><h4>Traçabilité</h4><p>Journal d’audit, file de revue et alertes admin pour chaque décision sensible.</p></div>
+    </div>
+    <div class="strip" style="margin-top:26px">Ces garde-fous vivent dans le code et les tests, pas seulement dans une charte : ils s’appliquent aussi quand personne ne regarde.</div>
+  </div>
+  <div class="foot"><span>ORACXPRED · Présentation du système</span><span class="pg">10 / 13</span></div>
+</section>
+
+<!-- 11. État -->
+<section class="slide" id="s11">
+  <div class="glow"></div>
+  <div class="eyebrow">État au 31 octobre 2026</div>
+  <h2>Où en est le système</h2>
+  <div class="lead">Chiffres relevés sur la base et les services de production le 31 octobre.</div>
+  <div class="body">
+    <div class="state">
+      <div class="kpi"><div class="v num">27</div><div class="l">sélections encore en attente de preuve</div></div>
+      <div class="kpi"><div class="v num">3 885</div><div class="l">sélections historiques tranchées, sans marqueur VERITAS</div></div>
+      <div class="kpi"><div class="v num">≈ 802</div><div class="l">sélections « inconnu » à réconcilier</div></div>
+      <div class="kpi"><div class="v num">1,3 s</div><div class="l">page Suivi, contre 4,5 à 7 s avant les agrégats SQL</div></div>
+    </div>
+    <div class="src">Aucun de ces chiffres n’est une projection : ils proviennent des requêtes de production et du premier cycle de cron après le correctif.</div>
+    <div class="archfoot" style="margin-top:26px">
+      <div class="pill"><b>API</b> /api/app/config → 1.5.13 · code 23</div>
+      <div class="pill"><b>Règlement</b> 0 coupon bloqué « En attente »</div>
+      <div class="pill"><b>Collecte</b> cron actif, relevés de 1 à 2 min</div>
+    </div>
+  </div>
+  <div class="foot"><span>ORACXPRED · Présentation du système</span><span class="pg">11 / 13</span></div>
+</section>
+
+<!-- 12. Feuille de route -->
+<section class="slide" id="s12">
+  <div class="glow"></div>
+  <div class="eyebrow">Feuille de route</div>
+  <h2>Cinq chantiers pour durcir la preuve</h2>
+  <div class="lead">Tous portent sur la même promesse : rendre chaque décision vérifiable, et chaque panne visible.</div>
+  <div class="body">
+    <div class="road">
+      <div class="ritem"><div class="n">01</div><div class="t">Réconcilier l’historique</div><div class="d">Traiter les sélections legacy « inconnu » avec les preuves encore disponibles.</div></div>
+      <div class="ritem"><div class="n">02</div><div class="t">Page Collecte admin</div><div class="d">Suivre la couverture du flux et exporter les relevés en CSV / JSONL.</div></div>
+      <div class="ritem"><div class="n">03</div><div class="t">Rotation du secret cron</div><div class="d">Remplacer le secret local invalide et documenter la procédure.</div></div>
+      <div class="ritem"><div class="n">04</div><div class="t">Surveillance des trous de collecte</div><div class="d">Alerter dès qu’aucun relevé n’est arrivé dans la fenêtre attendue.</div></div>
+      <div class="ritem"><div class="n">05</div><div class="t">Marqueur de build</div><div class="d">Exposer le commit déployé pour prouver chaque mise en ligne côté serveur.</div></div>
+    </div>
+    <div class="strip" style="margin-top:26px">Priorité immédiate : les chantiers 01 et 04. La réconciliation et la surveillance touchent directement la preuve et la détection des pannes.</div>
+  </div>
+  <div class="foot"><span>ORACXPRED · Présentation du système</span><span class="pg">12 / 13</span></div>
+</section>
+
+<!-- 13. Clôture -->
+<section class="slide closing" id="s13">
+  <div class="glow"></div>
+  <div class="glow b"></div>
+  <div class="eyebrow">ORACXPRED</div>
+  <div class="big">La confiance ne se déclare pas.<br>Elle <span>se prouve</span>.</div>
+  <div class="sub">Prédire est une opinion. Régler est une responsabilité — le système choisit la seconde.</div>
+  <div class="links">
+    <div class="lnk"><b>fifaretroman-53gf.onrender.com</b></div>
+    <div class="lnk">Application Android <b>1.5.13</b></div>
+  </div>
+  <div class="foot"><span>Présentation du système · 31 octobre 2026</span><span class="pg">13 / 13</span></div>
+</section>
+
+</body>
+</html>

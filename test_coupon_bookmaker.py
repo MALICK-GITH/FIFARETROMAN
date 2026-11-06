@@ -1,0 +1,307 @@
+import os
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import coupon_bookmaker as cb
+
+
+class FakeResponse:
+    def __init__(self, payload=None, status_code=200):
+        self._payload = payload
+        self.status_code = status_code
+
+    def json(self):
+        if isinstance(self._payload, Exception):
+            raise self._payload
+        return self._payload
+
+
+class FakeSession:
+    def __init__(self, handler=None, get_payload=None):
+        self.headers = {}
+        self.proxies = {}
+        self.calls = []
+        self.handler = handler
+        self.get_payload = get_payload
+
+    def get(self, url, timeout=None):
+        self.calls.append(("GET", url, None))
+        if isinstance(self.get_payload, Exception):
+            raise self.get_payload
+        return FakeResponse(self.get_payload if self.get_payload is not None else {"Value": []})
+
+    def post(self, url, json=None, timeout=None):
+        self.calls.append(("POST", url, json))
+        if self.handler:
+            return self.handler(url, json)
+        return FakeResponse({"Success": True, "Value": "ABC123"})
+
+
+def coupon_handler(url, payload):
+    if url.endswith("/SaveCoupon"):
+        return FakeResponse({"Success": True, "Value": "M8K9T"})
+    if url.endswith("/GetCoupon"):
+        return FakeResponse({"Success": True, "Value": {"Events": [{}, {}]}})
+    return FakeResponse({"Success": False, "Error": "inconnu"}, 404)
+
+
+class SelectionMappingTests(unittest.TestCase):
+    def test_1x2_uses_types_one_two_three(self):
+        self.assertEqual(cb.selection_to_leg({"market": "1X2", "side": "HOME"})[0],
+                         {"type": 1.0, "param": 0.0})
+        self.assertEqual(cb.selection_to_leg({"market": "1X2", "side": "DRAW"})[0],
+                         {"type": 2.0, "param": 0.0})
+        self.assertEqual(cb.selection_to_leg({"market": "1X2", "side": "AWAY"})[0],
+                         {"type": 3.0, "param": 0.0})
+
+    def test_double_chance_uses_types_four_five_six(self):
+        for side, expected in (("1X", 4), ("12", 5), ("X2", 6)):
+            leg, reason = cb.selection_to_leg({"market": "Double chance", "side": side})
+            self.assertIsNone(reason)
+            self.assertEqual(leg, {"type": float(expected), "param": 0.0})
+
+    def test_total_requires_and_forwards_the_line(self):
+        leg, reason = cb.selection_to_leg(
+            {"market": "Total de buts", "side": "OVER", "line": 2.5})
+        self.assertIsNone(reason)
+        self.assertEqual(leg, {"type": 9.0, "param": 2.5})
+
+        leg, reason = cb.selection_to_leg(
+            {"market": "Total de buts", "side": "UNDER", "line": 3.5})
+        self.assertEqual(leg, {"type": 10.0, "param": 3.5})
+
+        leg, reason = cb.selection_to_leg({"market": "Total de buts", "side": "OVER"})
+        self.assertIsNone(leg)
+        self.assertIn("ligne", reason)
+
+    def test_btts_uses_the_official_types(self):
+        self.assertEqual(cb.selection_to_leg({"market": "Les deux marquent", "side": "YES"})[0],
+                         {"type": 180.0, "param": 0.0})
+        self.assertEqual(cb.selection_to_leg({"market": "BTTS", "side": "NO"})[0],
+                         {"type": 181.0, "param": 0.0})
+
+    def test_handicap_forwards_the_signed_line(self):
+        leg, reason = cb.selection_to_leg(
+            {"market": "Handicap", "side": "HOME", "line": -1.5})
+        self.assertIsNone(reason)
+        self.assertEqual(leg, {"type": 7.0, "param": -1.5})
+
+    def test_draw_no_bet_keeps_its_own_types(self):
+        leg, reason = cb.selection_to_leg(
+            {"market": "Remboursé si nul", "market_key": "1x2", "side": "AWAY"})
+        self.assertIsNone(reason)
+        self.assertEqual(leg, {"type": 8.0, "param": 0.0})
+
+    def test_parity_and_score_are_refused_instead_of_guessed(self):
+        leg, reason = cb.selection_to_leg({"market": "Pair / impair", "side": "PAIR"})
+        self.assertIsNone(leg)
+        self.assertIn("non compatible", reason)
+
+        leg, reason = cb.selection_to_leg({"market": "Score exact", "side": "2-1"})
+        self.assertIsNone(leg)
+        self.assertIn("non compatible", reason)
+
+    def test_selections_from_picks_reports_invalid_rows(self):
+        picks = [
+            SimpleNamespace(match_id="123", home="A", away="B", market="1X2",
+                            market_key="1x2", side="HOME", line=None, book_odds=1.8),
+            SimpleNamespace(match_id=None, home="C", away="D", market="1X2",
+                            market_key="1x2", side="AWAY", line=None, book_odds=2.1),
+            SimpleNamespace(match_id="789", home="E", away="F", market="Pair / impair",
+                            market_key="parity", side="PAIR", line=None, book_odds=1.9),
+        ]
+        selections, errors = cb.selections_from_picks(picks)
+        self.assertEqual(selections, [{"game_id": 123, "type": 1, "param": 0.0, "coef": 1.8}])
+        self.assertEqual(len(errors), 2)
+        self.assertTrue(any("identifiant" in error for error in errors))
+        self.assertTrue(any("non compatible" in error for error in errors))
+
+
+class CouponManagerTests(unittest.TestCase):
+    def test_888starz_payload_uses_partner_233_kind_1_and_refreshed_odds(self):
+        session = FakeSession(handler=coupon_handler)
+        manager = cb.CouponManager("888starz", session=session)
+        manager.hosts = ["https://fake"]
+        selections = [
+            {"game_id": 111, "type": 1, "param": 0, "coef": 1.50},
+            {"game_id": 222, "type": 9, "param": 2.5, "coef": 1.50},
+        ]
+        with patch.object(manager, "fetch_live_odds", return_value={
+            111: {(1, 0.0): 1.91},
+            222: {(9, 2.5): 1.72},
+        }):
+            result = manager.generate_coupon(selections)
+
+        self.assertTrue(result["success"])
+        self.assertEqual(result["code"], "M8K9T")
+        self.assertEqual(result["partner"], 233)
+        self.assertEqual(result["host_used"], "https://fake")
+        self.assertEqual(result["matches_count"], 2)
+        self.assertTrue(result["verification"]["verified"])
+
+        save_calls = [call for call in session.calls if call[1].endswith("/SaveCoupon")]
+        self.assertEqual(len(save_calls), 1)
+        payload = save_calls[0][2]
+        self.assertEqual(payload["partner"], 233)
+        self.assertEqual(payload["Type"], 2)
+        self.assertEqual(payload["Summ"], "0")
+        self.assertEqual(payload["Events"][0]["Kind"], 1)
+        self.assertEqual(payload["Events"][0]["Coef"], 1.91)
+        self.assertEqual(payload["Events"][0]["Price"], 1.91)
+        self.assertEqual(payload["Events"][1]["Param"], 2.5)
+        self.assertEqual(payload["Events"][1]["Coef"], 1.72)
+
+        verify_calls = [call for call in session.calls if call[1].endswith("/GetCoupon")]
+        self.assertEqual(verify_calls[0][2]["partner"], 233)
+        self.assertEqual(verify_calls[0][2]["Guid"], "M8K9T")
+
+    def test_single_selection_uses_type_one(self):
+        session = FakeSession(handler=lambda url, payload: FakeResponse(
+            {"Success": True, "Value": "SINGLE"} if url.endswith("/SaveCoupon")
+            else {"Success": True, "Value": {"Events": [{}]}}))
+        manager = cb.CouponManager("888starz", session=session)
+        manager.hosts = ["https://fake"]
+        with patch.object(manager, "fetch_live_odds", return_value={}):
+            result = manager.generate_coupon(
+                [{"game_id": 111, "type": 1, "param": 0, "coef": 1.8}])
+        self.assertTrue(result["success"])
+        payload = next(call[2] for call in session.calls if call[1].endswith("/SaveCoupon"))
+        self.assertEqual(payload["Type"], 1)
+
+    def test_1xbet_uses_partner_one(self):
+        manager = cb.CouponManager("1xbet", session=FakeSession())
+        self.assertEqual(manager.partner, 1)
+        self.assertEqual(manager.hosts[0], "https://1xbet.mobi")
+        self.assertIn("partner=1", manager.feed_url(manager.hosts[0]))
+
+    def test_settings_stay_in_the_module_even_if_the_server_sets_them(self):
+        with patch.dict(os.environ, {
+            "BOOKMAKER_COUPON_PARTNER_888STARZ": "244",
+            "BOOKMAKER_COUPON_HOSTS_888STARZ": "https://example.invalid",
+            "BOOKMAKER_COUPON_PROXY": "http://user:pass@10.0.0.1:8080",
+            "BOOKMAKER_COUPON_ODDS_URL": "https://example.invalid/odds",
+            "MATCH_API_URL": "https://example.invalid/live",
+        }):
+            manager = cb.CouponManager("888starz", session=FakeSession())
+        self.assertEqual(manager.partner, 233)
+        self.assertEqual(manager.hosts, [
+            "https://888starz.bet", "https://888starz.com", "https://888starz.cc"])
+        self.assertEqual(manager.session.proxies, {})
+        self.assertEqual(manager.odds_fallback_url, cb.STARZ_RELAY_ODDS_URL)
+        self.assertIn("partner=233", manager.feed_url("https://888starz.bet"))
+
+    def test_incomplete_verification_rejects_the_code(self):
+        def handler(url, payload):
+            if url.endswith("/SaveCoupon"):
+                return FakeResponse({"Success": True, "Value": "M8K9T"})
+            return FakeResponse({"Success": True, "Value": {"Events": [{}]}})
+
+        session = FakeSession(handler=handler)
+        manager = cb.CouponManager("888starz", session=session)
+        manager.hosts = ["https://fake"]
+        with patch.object(manager, "fetch_live_odds", return_value={}):
+            result = manager.generate_coupon([
+                {"game_id": 111, "type": 1, "param": 0, "coef": 1.8},
+                {"game_id": 222, "type": 9, "param": 2.5, "coef": 1.7},
+            ])
+        self.assertFalse(result["success"])
+        self.assertIsNone(result["code"])
+        self.assertIn("rejeté", result["error"])
+        self.assertIn("1/2", result["error"])
+
+    def test_missing_price_is_never_replaced_by_a_guess(self):
+        manager = cb.CouponManager("888starz", session=FakeSession())
+        manager.hosts = ["https://fake"]
+        with patch.object(manager, "fetch_live_odds", return_value={}):
+            result = manager.generate_coupon(
+                [{"game_id": 111, "type": 1, "param": 0, "coef": None}])
+        self.assertFalse(result["success"])
+        self.assertIn("Cote indisponible", result["error"])
+
+    def test_price_changed_triggers_one_fresh_odds_retry(self):
+        state = {"save": 0}
+
+        def handler(url, payload):
+            if url.endswith("/SaveCoupon"):
+                state["save"] += 1
+                if state["save"] == 1:
+                    return FakeResponse({"Success": False, "Error": "Price changed"})
+                return FakeResponse({"Success": True, "Value": "RETRY"})
+            return FakeResponse({"Success": True, "Value": {"Events": [{}]}})
+
+        session = FakeSession(handler=handler)
+        manager = cb.CouponManager("888starz", session=session)
+        manager.hosts = ["https://fake"]
+        with patch.object(manager, "fetch_live_odds",
+                          side_effect=[{}, {111: {(1, 0.0): 1.93}}]):
+            result = manager.generate_coupon(
+                [{"game_id": 111, "type": 1, "param": 0, "coef": 1.80}])
+
+        self.assertTrue(result["success"])
+        self.assertEqual(result["code"], "RETRY")
+        self.assertEqual(state["save"], 2)
+        last_payload = [call[2] for call in session.calls
+                        if call[1].endswith("/SaveCoupon")][-1]
+        self.assertEqual(last_payload["Events"][0]["Coef"], 1.93)
+
+    def test_host_fallback_uses_the_next_mirror(self):
+        def handler(url, payload):
+            if "host1" in url:
+                return FakeResponse({"Success": False, "Error": "Forbidden"}, 403)
+            if url.endswith("/SaveCoupon"):
+                return FakeResponse({"Success": True, "Value": "MIRROR"})
+            return FakeResponse({"Success": True, "Value": {"Events": [{}]}})
+
+        manager = cb.CouponManager("888starz", session=FakeSession(handler=handler))
+        manager.hosts = ["https://host1", "https://host2"]
+        with patch.object(manager, "fetch_live_odds", return_value={}):
+            result = manager.generate_coupon(
+                [{"game_id": 111, "type": 1, "param": 0, "coef": 1.80}])
+        self.assertTrue(result["success"])
+        self.assertEqual(result["host_used"], "https://host2")
+
+    def test_feed_parser_accepts_nested_event_rows(self):
+        payload = {"Value": [{
+            "I": 987,
+            "E": [{"T": 9, "P": 2.5, "C": 1.72}],
+            "AE": [{"G": 17, "ME": [{"T": 10, "P": 2.5, "C": 2.05}]}],
+        }]}
+        odds = cb._odds_map_from_payload(payload)
+        self.assertEqual(odds[987][(9, 2.5)], 1.72)
+        self.assertEqual(odds[987][(10, 2.5)], 2.05)
+
+
+class HighLevelEntryPointTests(unittest.TestCase):
+    def test_picks_are_converted_before_calling_the_manager(self):
+        picks = [{
+            "match_id": "555", "home": "A", "away": "B", "market": "1X2",
+            "market_key": "1x2", "side": "HOME", "line": None, "book_odds": 1.77,
+        }]
+        with patch.object(cb.CouponManager, "generate_coupon",
+                          return_value={"success": True, "code": "OK"}) as mocked:
+            result = cb.generate_coupon_from_picks(picks, bookmaker="888starz")
+        self.assertTrue(result["success"])
+        selections = mocked.call_args.args[0]
+        self.assertEqual(selections, [{
+            "game_id": 555, "type": 1, "param": 0.0, "coef": 1.77,
+        }])
+
+    def test_unsupported_pick_blocks_the_whole_coupon(self):
+        picks = [{
+            "match_id": "555", "home": "A", "away": "B", "market": "Pair / impair",
+            "market_key": "parity", "side": "PAIR", "line": None, "book_odds": 1.9,
+        }]
+        result = cb.generate_coupon_from_picks(picks, bookmaker="888starz")
+        self.assertFalse(result["success"])
+        self.assertIsNone(result["code"])
+        self.assertTrue(result["unsupported"])
+
+    def test_unknown_bookmaker_is_rejected(self):
+        result = cb.generate_coupon_from_picks([], bookmaker="betano")
+        self.assertFalse(result["success"])
+        self.assertIn("non pris en charge", result["error"])
+
+
+if __name__ == "__main__":
+    unittest.main()

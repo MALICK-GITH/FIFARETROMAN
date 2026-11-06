@@ -1,0 +1,552 @@
+"""Génération et vérification des codes coupon 1xPlatform (888starz / 1xBet).
+
+Toutes les constantes de routage sont dans ce fichier. Le déploiement n'a
+aucune variable d'environnement à renseigner pour créer un code :
+
+* ``partner`` 233 pour 888starz, 1 pour 1xBet (un autre identifiant produit
+  « Code incorrect » dans l'application) ;
+* miroirs de chaque marque, avec ``1xbet.mobi`` en premier ;
+* flux ``Get1x2_VZip`` (sports=85) pour relire la cote juste avant l'envoi ;
+* matchs FIFA virtuels en ``Kind = 1`` (live), jamais ``Kind = 3`` ;
+* ``Type = 2`` dès qu'il y a plusieurs sélections, sinon ``Type = 1`` ;
+* relecture ``GetCoupon`` avant d'afficher le code.
+
+Le module ne dépend ni de Flask ni de la base de données.
+"""
+
+from __future__ import annotations
+
+import urllib.parse
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+import requests
+
+# Identifiants de routage 1xPlatform. Ils font partie du contrat d'API,
+# pas d'un réglage de serveur.
+DEFAULT_PARTNERS = {"888starz": 233, "1xbet": 1}
+
+DEFAULT_HOSTS = {
+    "888starz": [
+        "https://888starz.bet",
+        "https://888starz.com",
+        "https://888starz.cc",
+    ],
+    "1xbet": [
+        "https://1xbet.mobi",
+        "https://1xbet.com",
+    ],
+}
+
+# Groupe de routage du flux Live propre à chaque marque.
+FEED_GROUPS = {"888starz": "789", "1xbet": "285"}
+
+# Le relais déjà utilisé par l'application renvoie le même JSON que
+# Get1x2_VZip. Il sert de première source de cotes 888starz, sans réglage.
+STARZ_RELAY_ODDS_URL = (
+    "https://starz-relay-dash.lovable.app/api/888/live"
+    "?sports=85&count=50&lng=fr&country=96"
+)
+
+COUPON_TIMEOUT = 7.0
+
+UA_MOBILE = (
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/130.0 Mobile Safari/537.36"
+)
+
+HEADERS = {
+    "Content-Type": "application/json",
+    "Accept": "application/json, text/plain, */*",
+    "User-Agent": UA_MOBILE,
+    "Accept-Language": "fr,fr-FR;q=0.9,en;q=0.8",
+}
+
+BOOKMAKER_ALIASES = {
+    "888": "888starz",
+    "888starz": "888starz",
+    "888starz.bet": "888starz",
+    "1x": "1xbet",
+    "1xbet": "1xbet",
+    "1xbet.mobi": "1xbet",
+}
+
+# Types 1xPlatform utilisés par les marchés que l'application sait produire.
+# Les types de handicap reprennent la nomenclature observée dans le flux
+# Starz Relay : T=7 pour le domicile, T=8 pour l'extérieur, P = ligne signée.
+SIDE_ALIASES = {
+    "1": "HOME",
+    "HOME": "HOME",
+    "DOMICILE": "HOME",
+    "2": "AWAY",
+    "AWAY": "AWAY",
+    "EXTERIEUR": "AWAY",
+    "EXTÉRIEUR": "AWAY",
+    "X": "DRAW",
+    "DRAW": "DRAW",
+    "NUL": "DRAW",
+    "MATCH NUL": "DRAW",
+    "PLUS": "OVER",
+    "OVER": "OVER",
+    "MOINS": "UNDER",
+    "UNDER": "UNDER",
+    "OUI": "YES",
+    "YES": "YES",
+    "NON": "NO",
+    "NO": "NO",
+    "1X": "1X",
+    "12": "12",
+    "X2": "X2",
+    "PAIR": "PAIR",
+    "EVEN": "PAIR",
+    "IMPAIR": "IMPAIR",
+    "ODD": "IMPAIR",
+}
+
+UNSUPPORTED_MARKETS = {
+    "parity": "Pair / Impair",
+    "cs": "Score exact",
+    "tt_home": "Total individuel domicile",
+    "tt_away": "Total individuel extérieur",
+}
+
+
+class CouponBuildError(ValueError):
+    """Erreur de construction d'un coupon à partir des sélections locales."""
+
+
+def normalize_bookmaker(value: Any) -> str:
+    key = str(value or "888starz").strip().lower()
+    if key not in BOOKMAKER_ALIASES:
+        raise CouponBuildError(
+            "Bookmaker non pris en charge. Choisissez 888starz ou 1xBet.")
+    return BOOKMAKER_ALIASES[key]
+
+
+def _as_float(value: Any) -> Optional[float]:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number
+
+
+def _as_int(value: Any) -> Optional[int]:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _pick_value(pick: Any, key: str, default: Any = None) -> Any:
+    if isinstance(pick, dict):
+        return pick.get(key, default)
+    return getattr(pick, key, default)
+
+
+def _side(value: Any) -> str:
+    return SIDE_ALIASES.get(str(value or "").strip().upper(), "")
+
+
+def _market_key(family: Any, explicit: Any = None) -> str:
+    key = str(explicit or "").strip().lower()
+    text = str(family or "").strip().casefold()
+    # Le libellé reste prioritaire sur la clé stockée : un « Remboursé si nul »
+    # historique peut avoir été classé « 1x2 » par l'ancien suivi.
+    if "rembours" in text or "draw no bet" in text or text == "dnb":
+        return "handicap"
+    if "double" in text:
+        return "dc"
+    if "marquent" in text or "btts" in text or "both teams" in text:
+        return "btts"
+    if "handicap" in text:
+        return "handicap"
+    if "pair" in text or "impair" in text or "parity" in text:
+        return "parity"
+    if "score" in text:
+        return "cs"
+    if "individuel" in text or "team total" in text or "équipe" in text:
+        return "tt_home" if "domicile" in text or "home" in text else "tt_away"
+    if "total" in text:
+        return "total"
+    if key:
+        return key
+    return "1x2"
+
+
+def selection_to_leg(pick: Any) -> Tuple[Optional[Dict[str, float]], Optional[str]]:
+    """Convertit une sélection locale en couple ``Type`` / ``Param`` 1xPlatform.
+
+    Retourne ``(leg, None)`` si le marché est pris en charge, sinon
+    ``(None, motif)``. Aucun marché n'est deviné : les marchés absents du
+    dictionnaire officiel sont refusés explicitement.
+    """
+    market_key = _market_key(_pick_value(pick, "market"), _pick_value(pick, "market_key"))
+    side = _side(_pick_value(pick, "side")) or _side(_pick_value(pick, "raw_selection"))
+    line = _as_float(_pick_value(pick, "line"))
+
+    if market_key == "1x2":
+        type_id = {"HOME": 1, "DRAW": 2, "AWAY": 3}.get(side)
+        if not type_id:
+            return None, "issue 1X2 inconnue"
+        return {"type": float(type_id), "param": 0.0}, None
+
+    if market_key == "dc":
+        type_id = {"1X": 4, "12": 5, "X2": 6}.get(side)
+        if not type_id:
+            return None, "double chance inconnue (attendu : 1X, 12 ou X2)"
+        return {"type": float(type_id), "param": 0.0}, None
+
+    if market_key == "total":
+        type_id = {"OVER": 9, "UNDER": 10}.get(side)
+        if not type_id:
+            return None, "sens du total inconnu (attendu : plus ou moins)"
+        if line is None:
+            return None, "ligne de total absente"
+        return {"type": float(type_id), "param": float(line)}, None
+
+    if market_key == "btts":
+        type_id = {"YES": 180, "NO": 181}.get(side)
+        if not type_id:
+            return None, "réponse « les deux marquent » inconnue (attendu : oui ou non)"
+        return {"type": float(type_id), "param": 0.0}, None
+
+    if market_key == "handicap":
+        type_id = {"HOME": 7, "AWAY": 8}.get(side)
+        if not type_id:
+            return None, "côté du handicap inconnu (attendu : domicile ou extérieur)"
+        return {"type": float(type_id), "param": float(line or 0.0)}, None
+
+    label = UNSUPPORTED_MARKETS.get(market_key, str(_pick_value(pick, "market") or "marché"))
+    return None, f"marché non compatible avec un code bookmaker ({label})"
+
+
+def selections_from_picks(picks: Iterable[Any]) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """Construit les sélections 1xPlatform à partir des lignes suivies en base."""
+    selections: List[Dict[str, Any]] = []
+    errors: List[str] = []
+    for pick in picks:
+        home = str(_pick_value(pick, "home", "") or "?")
+        away = str(_pick_value(pick, "away", "") or "?")
+        game_id = _as_int(_pick_value(pick, "match_id")) or _as_int(_pick_value(pick, "game_id"))
+        if not game_id or game_id <= 0:
+            errors.append(f"{home} – {away} : identifiant de match invalide")
+            continue
+        leg, reason = selection_to_leg(pick)
+        if leg is None:
+            errors.append(f"{home} – {away} : {reason}")
+            continue
+        coef = _as_float(_pick_value(pick, "book_odds")) or _as_float(
+            _pick_value(pick, "coef"))
+        selections.append({
+            "game_id": game_id,
+            "type": int(leg["type"]),
+            "param": float(leg["param"]),
+            "coef": coef,
+        })
+    return selections, errors
+
+
+def _odds_map_from_payload(data: Any) -> Dict[int, Dict[Tuple[int, float], float]]:
+    """Extrait ``{GameId: {(Type, Param): Cote}}`` du flux Get1x2_VZip."""
+    if not isinstance(data, dict):
+        return {}
+    matches = data.get("Value")
+    if not isinstance(matches, list):
+        return {}
+    odds_map: Dict[int, Dict[Tuple[int, float], float]] = {}
+    for match in matches:
+        if not isinstance(match, dict):
+            continue
+        game_id = _as_int(match.get("I"))
+        if not game_id:
+            continue
+        prices: Dict[Tuple[int, float], float] = {}
+        for container in (match.get("E"), match.get("AE")):
+            if not isinstance(container, list):
+                continue
+            for event in container:
+                if not isinstance(event, dict):
+                    continue
+                rows = [event] if "C" in event else event.get("ME") or []
+                for row in rows:
+                    if not isinstance(row, dict):
+                        continue
+                    type_id = _as_int(row.get("T", event.get("T")))
+                    price = _as_float(row.get("C"))
+                    param = _as_float(row.get("P", event.get("P", 0)))
+                    if type_id is None or price is None or price <= 0:
+                        continue
+                    prices[(type_id, float(param or 0.0))] = price
+        odds_map[game_id] = prices
+    return odds_map
+
+
+def _failure(message: str, *, bookmaker: str = "", partner: int = 0,
+             extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    result = {
+        "success": False,
+        "code": None,
+        "bookmaker": bookmaker or None,
+        "host_used": None,
+        "partner": partner or None,
+        "matches_count": 0,
+        "error": message,
+    }
+    if extra:
+        result.update(extra)
+    return result
+
+
+class CouponManager:
+    """Génère et vérifie un code coupon partageable pour une marque donnée."""
+
+    def __init__(self, bookmaker: str = "888starz",
+                 timeout: Optional[float] = None, session: Optional[requests.Session] = None):
+        self.bookmaker = normalize_bookmaker(bookmaker)
+        self.partner = DEFAULT_PARTNERS[self.bookmaker]
+        self.hosts = list(DEFAULT_HOSTS[self.bookmaker])
+        self.timeout = COUPON_TIMEOUT if timeout is None else timeout
+        self.session = session or requests.Session()
+        self.session.headers.update(HEADERS)
+        # 888starz seulement : le relais public de l'application. 1xBet reste
+        # sur ses propres hôtes, pour ne jamais mélanger les cotes des deux marques.
+        self.odds_fallback_url = STARZ_RELAY_ODDS_URL if self.bookmaker == "888starz" else ""
+        self.last_feed_error: Optional[str] = None
+
+    def feed_url(self, host: str) -> str:
+        params = {
+            "sports": "85",
+            "count": "50",
+            "lng": "fr",
+            "gr": FEED_GROUPS[self.bookmaker],
+            "mode": "4",
+            "country": "96",
+            "partner": str(self.partner),
+            "getEmpty": "true",
+            "virtualSports": "true",
+            "noFilterBlockEvent": "true",
+        }
+        return f"{host}/service-api/LiveFeed/Get1x2_VZip?" + urllib.parse.urlencode(params)
+
+    def fetch_live_odds(self) -> Dict[int, Dict[Tuple[int, float], float]]:
+        """Récupère les cotes instantanées pour éviter ``Price changed``."""
+        urls: List[str] = []
+        if self.odds_fallback_url:
+            urls.append(self.odds_fallback_url)
+        urls.extend(self.feed_url(host) for host in self.hosts)
+
+        seen = set()
+        for url in urls:
+            if url in seen:
+                continue
+            seen.add(url)
+            try:
+                response = self.session.get(url, timeout=self.timeout)
+                if response.status_code != 200:
+                    self.last_feed_error = f"HTTP {response.status_code}"
+                    continue
+                odds = _odds_map_from_payload(response.json())
+                if odds:
+                    self.last_feed_error = None
+                    return odds
+                self.last_feed_error = "aucune cote dans le flux"
+            except (requests.RequestException, ValueError):
+                self.last_feed_error = "flux injoignable"
+        return {}
+
+    def _apply_live_odds(
+        self,
+        selections: List[Dict[str, Any]],
+        odds_map: Dict[int, Dict[Tuple[int, float], float]],
+    ) -> Tuple[List[Dict[str, Any]], List[str]]:
+        prepared: List[Dict[str, Any]] = []
+        missing: List[str] = []
+        for selection in selections:
+            game_id = int(selection["game_id"])
+            type_id = int(selection["type"])
+            param = float(selection["param"])
+            live_price = odds_map.get(game_id, {}).get((type_id, param))
+            coef = live_price if live_price and live_price > 1 else selection.get("coef")
+            if coef is None or float(coef) <= 1:
+                missing.append(f"{game_id} (T{type_id}/P{param:+g})")
+                continue
+            prepared.append({
+                "game_id": game_id,
+                "type": type_id,
+                "param": param,
+                "coef": float(coef),
+            })
+        return prepared, missing
+
+    @staticmethod
+    def _is_price_error(message: str) -> bool:
+        text = str(message or "").casefold()
+        return any(token in text for token in (
+            "price", "cote", "blocked", "bloqu", "changed", "suspendu", "suspended"))
+
+    def _save_coupon(self, host: str, payload: Dict[str, Any]) -> Tuple[Optional[str], str]:
+        url = f"{host}/service-api/LiveBet/Open/SaveCoupon"
+        response = self.session.post(url, json=payload, timeout=self.timeout)
+        if response.status_code != 200:
+            return None, f"HTTP {response.status_code} sur {host}"
+        try:
+            data = response.json()
+        except ValueError:
+            return None, f"Réponse illisible sur {host}"
+        if not isinstance(data, dict):
+            return None, f"Réponse inattendue sur {host}"
+        if not data.get("Success"):
+            return None, str(data.get("Error") or "Erreur inconnue renvoyée par le bookmaker")
+        value = data.get("Value")
+        if isinstance(value, dict):
+            value = value.get("Guid") or value.get("Code") or value.get("Coupon")
+        code = str(value).strip() if value is not None else ""
+        if not code:
+            return None, "Le bookmaker n'a renvoyé aucun code"
+        return code, ""
+
+    def verify_code(self, host: str, code: str,
+                    expected_events: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """Relit le coupon pour certifier que tous les matchs sont présents."""
+        url = f"{host}/service-api/LiveBet/Open/GetCoupon"
+        payload = {"Guid": code, "Lng": "fr", "partner": self.partner}
+        expected = len(expected_events)
+        try:
+            response = self.session.post(url, json=payload, timeout=self.timeout)
+            data = response.json()
+        except (requests.RequestException, ValueError) as exc:
+            # Le guide accepte le code par défaut si le contrôle est injoignable :
+            # le coupon a déjà été créé, l'utilisateur ne doit pas le perdre.
+            return {"valid": True, "verified": False, "found": None,
+                    "expected": expected,
+                    "reason": f"Vérification indisponible ({type(exc).__name__})"}
+        if not isinstance(data, dict) or not data.get("Success"):
+            reason = (data.get("Error") if isinstance(data, dict) else None) \
+                or "Coupon introuvable"
+            return {"valid": False, "verified": True, "found": 0,
+                    "expected": expected, "reason": str(reason)}
+        value = data.get("Value")
+        events = value.get("Events") if isinstance(value, dict) else value
+        found = len(events) if isinstance(events, list) else 0
+        if found < expected:
+            return {"valid": False, "verified": True, "found": found,
+                    "expected": expected,
+                    "reason": f"Matchs expirés ({found}/{expected} valides)"}
+        return {"valid": True, "verified": True, "found": found,
+                "expected": expected, "reason": "OK"}
+
+    def generate_coupon(self, selections: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """Crée le code, avec un nouvel essai si la cote a changé entre-temps."""
+        if not selections:
+            return _failure("Aucune sélection fournie.", bookmaker=self.bookmaker,
+                            partner=self.partner)
+
+        base: List[Dict[str, Any]] = []
+        errors: List[str] = []
+        for index, selection in enumerate(selections, start=1):
+            game_id = _as_int(selection.get("game_id"))
+            type_id = _as_int(selection.get("type"))
+            param = _as_float(selection.get("param", 0))
+            coef = _as_float(selection.get("coef"))
+            if game_id is None or game_id <= 0:
+                errors.append(f"sélection {index} : identifiant de match invalide")
+            elif type_id is None or type_id <= 0:
+                errors.append(f"sélection {index} : type de marché invalide")
+            elif param is None:
+                errors.append(f"sélection {index} : paramètre de marché invalide")
+            elif coef is not None and coef <= 1:
+                errors.append(f"sélection {index} : cote invalide")
+            else:
+                base.append({"game_id": game_id, "type": type_id,
+                             "param": float(param), "coef": coef})
+        if errors:
+            return _failure("Sélections invalides : " + " ; ".join(errors),
+                            bookmaker=self.bookmaker, partner=self.partner)
+
+        last_error = "Serveurs injoignables"
+        for attempt in range(2):
+            prepared, missing = self._apply_live_odds(base, self.fetch_live_odds())
+            if missing:
+                return _failure(
+                    "Cote indisponible pour : " + ", ".join(missing)
+                    + ". Relancez la génération du coupon.",
+                    bookmaker=self.bookmaker, partner=self.partner)
+            coupon_type = 2 if len(prepared) > 1 else 1
+            payload = {
+                "Events": [
+                    {
+                        "GameId": selection["game_id"],
+                        "Kind": 1,  # OBLIGATOIRE : 1 = LIVE / FIFA VIRTUEL
+                        "Type": selection["type"],
+                        "Coef": selection["coef"],
+                        "Price": selection["coef"],
+                        "Param": selection["param"],
+                        "PlayerId": 0,
+                        "Seconds": 0,
+                    }
+                    for selection in prepared
+                ],
+                "Summ": "0",  # 0 = code partageable, sans mise
+                "Lng": "fr",
+                "Vid": 0,
+                "Source": 0,
+                "Type": coupon_type,
+                "CfView": 0,
+                "notWait": False,
+                "partner": self.partner,
+            }
+
+            price_changed = False
+            for host in self.hosts:
+                try:
+                    code, error = self._save_coupon(host, payload)
+                except requests.RequestException:
+                    last_error = f"Erreur réseau sur {host}"
+                    continue
+                if not code:
+                    last_error = error or f"Création refusée sur {host}"
+                    if self._is_price_error(last_error):
+                        price_changed = True
+                    continue
+                verification = self.verify_code(host, code, prepared)
+                if verification["valid"]:
+                    return {
+                        "success": True,
+                        "code": code,
+                        "bookmaker": self.bookmaker,
+                        "host_used": host,
+                        "partner": self.partner,
+                        "matches_count": len(prepared),
+                        "error": None,
+                        "verification": verification,
+                    }
+                last_error = f"Code {code} rejeté : {verification['reason']}"
+
+            # Une seule seconde tentative : on relit les cotes immédiatement
+            # après un refus de type « Price changed ».
+            if price_changed and attempt == 0:
+                continue
+            break
+
+        return _failure(last_error, bookmaker=self.bookmaker,
+                        partner=self.partner)
+
+
+def generate_coupon_from_picks(picks: Iterable[Any], bookmaker: str = "888starz") -> Dict[str, Any]:
+    """Point d'entrée utilisé par l'application à partir des sélections en base."""
+    try:
+        normalized = normalize_bookmaker(bookmaker)
+    except CouponBuildError as exc:
+        return _failure(str(exc))
+    selections, errors = selections_from_picks(picks)
+    if errors:
+        return _failure(
+            "Impossible de convertir ce coupon en code bookmaker : " + " ; ".join(errors)
+            + ". Marchés compatibles : 1X2, Double chance, Total de buts, "
+              "Les deux marquent, Handicap.",
+            bookmaker=normalized, extra={"unsupported": errors})
+    if not selections:
+        return _failure("Ce coupon ne contient aucune sélection exploitable.",
+                        bookmaker=normalized)
+    return CouponManager(normalized).generate_coupon(selections)

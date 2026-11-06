@@ -337,6 +337,10 @@ class MainActivity : Activity() {
     private var lastCouponSettings = JSONObject()
     private var currentRoute = "home"
     private var messageDetailOpen = false
+    private data class AppScreen(val key: String, val redraw: () -> Unit)
+    private val screenStack = ArrayDeque<AppScreen>()
+    private var restoringScreen = false
+    private val tabScreens = setOf("home", "coupon", "analysis", "tracking", "profile")
     private var adminUsersSearch = ""
     private val navItems = LinkedHashMap<String, View>()
     private val preferenceSwitches = LinkedHashMap<String, CheckBox>()
@@ -405,6 +409,11 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= 33) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT
+            ) { handleAppBack() }
+        }
         // Restaure l'installation en attente après une rotation ou un passage
         // par l'écran système d'autorisation.
         savedInstanceState?.let { state ->
@@ -697,9 +706,60 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun noteScreen(key: String, redraw: () -> Unit) {
+        if (restoringScreen) return
+        val existing = screenStack.indexOfLast { it.key == key }
+        if (key in tabScreens) {
+            screenStack.clear()
+        } else if (existing >= 0) {
+            while (screenStack.lastIndex > existing) screenStack.removeLast()
+            screenStack.removeLast()
+        }
+        screenStack.addLast(AppScreen(key, redraw))
+        while (screenStack.size > 20) screenStack.removeFirst()
+    }
+
+    private fun restorePreviousScreen() {
+        if (screenStack.size > 1) {
+            screenStack.removeLast()
+            restoringScreen = true
+            try {
+                screenStack.last().redraw()
+            } finally {
+                restoringScreen = false
+            }
+        } else if (screenStack.lastOrNull()?.key != "home") {
+            showMatches(load = true)
+        } else {
+            finish()
+        }
+    }
+
+    private var lastBackAt = 0L
+
+    private fun handleAppBack() {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - lastBackAt < 300) return
+        lastBackAt = now
+        tutorialOverlay?.let { tour ->
+            if (tour.hasPrevious()) tour.previous() else tour.dismiss(skipped = true)
+            return
+        }
+        if (busyOwner != 0) { cancelVisibleRequest(); return }
+        val web = adminWebView
+        if (web != null && web.parent === content && web.canGoBack()) {
+            web.goBack()
+            return
+        }
+        restorePreviousScreen()
+    }
+
     private fun showMatches(load: Boolean, force: Boolean = false, silent: Boolean = false) {
         updateNavActive("home")
-        if (!silent) clearContent()
+        if (!silent) {
+            noteScreen("home") { showMatches(load = true) }
+            clearContent()
+        }
         showPullHint(0f)
         if (!load) return
         // Un flux lu récemment s'affiche immédiatement : revenir en arrière ne
@@ -1628,6 +1688,7 @@ class MainActivity : Activity() {
 
     private fun showMatchDetail(match: JSONObject) {
         val id = match.optString("I")
+        noteScreen("match:$id") { showMatchDetail(match) }
         clearContent()
         sectionTitle("Détail du match", leagueOf(match))
         val card = cardColumn()
@@ -1695,6 +1756,7 @@ class MainActivity : Activity() {
         request("Chargement des statistiques et des cotes…", longRunning = true, task = { loadMatchPage(id) }) { result ->
             val document = org.jsoup.Jsoup.parse(result.body)
             val analytics = document.selectFirst("#detail-analytics")
+            noteScreen("analytics:$id") { showMatchAnalytics(match) }
             clearContent()
             sectionTitle("Cotes et données du match", "Tableaux natifs repris depuis le serveur ORACXPRED")
             if (analytics == null) {
@@ -1821,6 +1883,7 @@ class MainActivity : Activity() {
         val zone = analysisZone
         if (zone == null) { showAnalysisHub(); return }
         val matchId = analysisMatchId.orEmpty()
+        noteScreen("pronostic:$matchId") { renderPronosticScreen() }
         updateNavActive("analysis")
         clearContent()
         sectionTitle("Pronostic du match", "Le verdict des moteurs en un coup d’œil")
@@ -2011,6 +2074,7 @@ class MainActivity : Activity() {
         if (zone == null) { showAnalysisHub(); return }
         val matchId = analysisMatchId.orEmpty()
         val fallback = analysisFallback
+        noteScreen("analysis-detail:$matchId") { renderAnalysisScreen() }
         updateNavActive("analysis")
         clearContent()
         sectionTitle("Analyse détaillée", "Moteurs, marchés secondaires et historique")
@@ -2163,7 +2227,12 @@ class MainActivity : Activity() {
 
     private fun showAnalysisHub() {
         updateNavActive("analysis")
-        if (hasSession() && analysisZone != null) { renderPronosticScreen(); return }
+        if (!restoringScreen && hasSession() && analysisZone != null) {
+            noteScreen("analysis") { showAnalysisHub() }
+            renderPronosticScreen()
+            return
+        }
+        noteScreen("analysis") { showAnalysisHub() }
         clearContent()
         sectionTitle("Analyses", "L’étude détaillée d’un match par les moteurs")
         val intro = cardColumn()
@@ -2180,6 +2249,7 @@ class MainActivity : Activity() {
     }
 
     private fun showAnalysisNative(text: String, title: String, matchId: String? = null) {
+        noteScreen("analysis-text:${matchId ?: title}") { showAnalysisNative(text, title, matchId) }
         if (matchId != null) {
             // Réponse sans zone structurée : elle n’est pas rejouable, on vide
             // donc la reprise pour ne pas rouvrir une ancienne analyse.
@@ -2480,6 +2550,7 @@ class MainActivity : Activity() {
             return
         }
         updateNavActive(when (origin) { "coupon" -> "coupon"; "analysis" -> "analysis"; else -> "profile" })
+        noteScreen("offers:$origin") { showOffers(origin, matchId) }
         clearContent()
         sectionTitle("Plus de prédictions", "Choisissez une offre, puis validez sur WhatsApp")
 
@@ -2614,6 +2685,7 @@ class MainActivity : Activity() {
 
     private fun showCouponForm() {
         updateNavActive("coupon")
+        noteScreen("coupon") { showCouponForm() }
         clearContent()
         sectionTitle("Pronostics", "Générez un coupon d’analyses proposé par les moteurs")
         val loggedIn = hasSession()
@@ -2772,7 +2844,7 @@ class MainActivity : Activity() {
         generateButton = generate
         content.addView(generate, fullWidth())
         tutorialAnchors["coupon.generate"] = generate
-        content.addView(label("Si votre compte utilise un essai ou des crédits, l’application vous demandera de confirmer avant de les consommer.", 12f, MUTED).withMargin(top = 12))
+        content.addView(label("Si votre compte utilise un essai ou des crédits, l’application vous demandera de confirmer avant de les consommer. Le code 888starz ou 1xBet se crée ensuite, une fois le coupon enregistré.", 12f, MUTED).withMargin(top = 12))
     }
 
     private fun generateCoupon(payload: JSONObject) {
@@ -2849,6 +2921,7 @@ class MainActivity : Activity() {
     }
 
     private fun showCouponResults(json: JSONObject) {
+        noteScreen("coupon-result") { showCouponResults(json) }
         clearContent()
         // Le solde vient de changer : le cache de compte n'est plus valable.
         invalidateAccountSummary()
@@ -2949,6 +3022,7 @@ class MainActivity : Activity() {
         val code = json.optString("coupon_code")
         if (code.isNotBlank() && code != "null") {
             content.addView(messageCard("Coupon enregistré · $code"))
+            if (picks.length() > 0) addBookmakerCodePanel(content, code)
             // Le résultat sera vérifié en arrière-plan par WorkManager, même si
             // l’utilisateur ferme l’application avant la fin des matchs.
             NotificationStore(this).trackCoupon(code, "pending")
@@ -2962,6 +3036,81 @@ class MainActivity : Activity() {
             content.addView(label("Détails de génération · moteur demandé ${trace.optString("requested_engine", "—")} · moteur(s) réel(s) ${trace.optJSONArray("actual_engines")?.let { arr -> (0 until arr.length()).joinToString(", ") { arr.optString(it) } }.orEmpty().ifBlank { "—" }} · repli ${if (trace.optBoolean("fallback_used")) "oui" else "non"}", 10f, MUTED).withMargin(bottom = 8))
         }
         content.addView(actionButton("Nouveau coupon") { showCouponForm() }, fullWidth())
+    }
+
+    private fun addBookmakerCodePanel(parent: LinearLayout, couponCode: String) {
+        val bookmakers = listOf("888starz" to "Code 888starz", "1xbet" to "Code 1xBet")
+        val box = cardColumn()
+        box.addView(label("Code bookmaker", 14f, WHITE, bold = true))
+        box.addView(label("Même code que sur le site : à coller dans l’application 888starz ou 1xBet avant la fin des matchs.", 12f, MUTED).withMargin(top = 4))
+        box.addView(fieldLabel("Bookmaker"))
+        val select = spinner(bookmakers.map { it.second }, "Choisir le bookmaker")
+        box.addView(select, fullWidth())
+        val codeView = label("", 28f, LIME, bold = true).apply {
+            visibility = View.GONE
+            letterSpacing = 0.12f
+        }
+        val detail = label("", 12f, MUTED).apply { visibility = View.GONE }
+        val button = actionButton("Créer le code bookmaker") {}
+        val copy = secondaryButton("Copier le code") {}.apply { visibility = View.GONE }
+        var shareCode = ""
+        fun copyCode() {
+            if (shareCode.isBlank()) return
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Code bookmaker", shareCode))
+            Toast.makeText(this, "Code copié : $shareCode", Toast.LENGTH_LONG).show()
+        }
+        button.setOnClickListener {
+            val choice = bookmakers.getOrNull(select.selectedItemPosition)?.first ?: "888starz"
+            val brand = bookmakers.getOrNull(select.selectedItemPosition)?.second ?: "888starz"
+            button.isEnabled = false
+            copy.visibility = View.GONE
+            request(
+                "Création du code…",
+                longRunning = true,
+                task = {
+                    api.post(
+                        "/api/coupon/${android.net.Uri.encode(couponCode)}/bookmaker-code",
+                        JSONObject().put("bookmaker", choice)
+                    )
+                }
+            ) { result ->
+                button.isEnabled = true
+                button.text = "Recréer le code"
+                val json = result.jsonOrNull()
+                if (!result.ok || json == null || !json.optBoolean("success")) {
+                    val fallback = if (result.status == 429) {
+                        "Trop de demandes. Patientez une minute avant de recréer un code."
+                    } else {
+                        "Le bookmaker n’a pas renvoyé de code."
+                    }
+                    shareCode = ""
+                    codeView.visibility = View.GONE
+                    detail.visibility = View.VISIBLE
+                    detail.setTextColor(WARN)
+                    detail.text = result.errorMessage(fallback)
+                    return@request
+                }
+                shareCode = json.optString("code")
+                val count = json.optInt("matches_count")
+                val brandName = json.optString("bookmaker", brand)
+                codeView.visibility = View.VISIBLE
+                codeView.text = shareCode
+                detail.visibility = View.VISIBLE
+                detail.setTextColor(MUTED)
+                detail.text = "$brandName · $count sélection" + (if (count > 1) "s" else "") +
+                    "\nPartenaire ${json.optInt("partner")} · ${json.optString("host_used")}" +
+                    "\nCollez ce code dans l’application avant la fin des matchs."
+                copy.visibility = View.VISIBLE
+                copyCode()
+            }
+        }
+        copy.setOnClickListener { copyCode() }
+        box.addView(button, fullWidth().also { it.topMargin = dp(8) })
+        box.addView(codeView, fullWidth().also { it.topMargin = dp(10) })
+        box.addView(detail, fullWidth().also { it.topMargin = dp(4) })
+        box.addView(copy, fullWidth().also { it.topMargin = dp(8) })
+        parent.addView(box, fullWidth().also { it.topMargin = dp(8); it.bottomMargin = dp(8) })
     }
 
     private fun addCouponRetryActions() {
@@ -3148,6 +3297,7 @@ class MainActivity : Activity() {
     }
 
     private fun showGallery() {
+        noteScreen("gallery") { showGallery() }
         clearContent()
         sectionTitle("Ma galerie", "Images enregistrées dans l’espace privé de cette application")
         val gallery = File(filesDir, "gallery")
@@ -3208,6 +3358,7 @@ class MainActivity : Activity() {
     }
 
     private fun showHistory(page: Int = 1, fromDate: String = "", toDate: String = "") {
+        noteScreen("history") { showHistory(page, fromDate, toDate) }
         updateNavActive("profile")
         if (!hasSession()) {
             showLogin("Connectez-vous pour voir vos coupons sauvegardés.")
@@ -3264,6 +3415,10 @@ class MainActivity : Activity() {
                     val imageData = historicalCouponImageData(coupon)
                     card.addView(secondaryButton("Enregistrer l’image du bilan dans ma galerie") { saveCouponImage(imageData) }, fullWidth().also { it.topMargin = dp(8) })
                     card.addView(secondaryButton("Exporter ce coupon en PDF") { exportCouponPdf(coupon) }, fullWidth().also { it.topMargin = dp(6) })
+                    val couponCode = coupon.optString("code")
+                    if (coupon.optString("status", "pending") == "pending" && couponCode.isNotBlank() && couponCode != "null") {
+                        addBookmakerCodePanel(card, couponCode)
+                    }
                 }
                 content.addView(card, fullWidth().also { it.bottomMargin = dp(10) })
             }
@@ -3346,6 +3501,7 @@ class MainActivity : Activity() {
     private fun showTracking(status: String = "all", league: String = "all") {
         updateNavActive("tracking")
         if (!hasSession()) { showLogin("Connectez-vous pour consulter votre suivi."); return }
+        noteScreen("tracking") { showTracking(status, league) }
         clearContent()
         sectionTitle("Suivi automatique", "Résultats, historique des sélections et matchs suivis")
         val controls = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -3564,6 +3720,7 @@ class MainActivity : Activity() {
 
     private fun showMore() {
         updateNavActive("profile")
+        noteScreen("profile") { showMore() }
         clearContent()
         val loggedIn = hasSession()
         val hero = profileHeroCard()
@@ -4598,6 +4755,7 @@ class MainActivity : Activity() {
     private fun showSettings() {
         if (!hasSession()) { showLogin("Connectez-vous pour accéder aux paramètres de votre compte."); return }
         updateNavActive("profile")
+        noteScreen("settings") { showSettings() }
         clearContent()
         sectionTitle("Paramètres et sécurité", "Apparence, alertes, mot de passe et session")
         content.addView(actionGroup(listOf(
@@ -4646,6 +4804,7 @@ class MainActivity : Activity() {
                             league: String = "Toutes", query: String = "") {
         if (!hasSession()) { showLogin("Connectez-vous pour consulter les résultats."); return }
         updateNavActive("profile")
+        noteScreen("results") { showResults(tab, dayOffset, league, query) }
         clearContent()
         sectionTitle("Résultats", "Scores récents et vérification des coupons")
 
@@ -4912,6 +5071,7 @@ class MainActivity : Activity() {
 
     private fun showDeveloperPage() {
         updateNavActive("profile")
+        noteScreen("developer") { showDeveloperPage() }
         clearContent()
         sectionTitle("Développeur", "Présentation du créateur du système ORACXPRED")
         val portrait = ImageView(this).apply {
@@ -4961,6 +5121,7 @@ class MainActivity : Activity() {
     private fun showNotifications() {
         updateNavActive("profile")
         messageDetailOpen = false
+        noteScreen("notifications") { showNotifications() }
         clearContent()
         sectionTitle("Messages", "Résultats, coupons, compte et annonces")
         if (!hasSession()) {
@@ -5111,6 +5272,7 @@ class MainActivity : Activity() {
     private fun showMessageDetail(notificationId: Int, preview: JSONObject? = null) {
         updateNavActive("profile")
         messageDetailOpen = true
+        noteScreen("message:$notificationId") { showMessageDetail(notificationId, preview) }
         clearContent()
         sectionTitle("Message", "ORACXPRED · boîte de réception")
         if (notificationId <= 0) {
@@ -5424,6 +5586,7 @@ class MainActivity : Activity() {
 
     private fun showContest() {
         updateNavActive("profile")
+        noteScreen("contest") { showContest() }
         clearContent()
         sectionTitle("Concours des moteurs", "Classement et duels réglés à partir des résultats")
         request("Chargement du classement…", {
@@ -5468,6 +5631,7 @@ class MainActivity : Activity() {
 
     private fun showCollectedMatches() {
         updateNavActive("profile")
+        noteScreen("collected") { showCollectedMatches() }
         clearContent()
         sectionTitle("Matchs collectés", "Données importées pour l’analyse et le concours")
         request("Chargement des matchs collectés…", { api.get("/api/matchs-collectes?limit=100") }) { result ->
@@ -5562,6 +5726,7 @@ class MainActivity : Activity() {
     private fun showAdminMenu() {
         if (!isAdminAccount) { showMore(); return }
         updateNavActive("profile")
+        noteScreen("admin") { showAdminMenu() }
         clearContent()
         sectionTitle("Administration", "Outils complets du site · accès contrôlé par le serveur")
         val pages = listOf(
@@ -6211,6 +6376,7 @@ class MainActivity : Activity() {
     }
 
     private fun showSiteWebPage(path: String, pageTitle: String, admin: Boolean = false) {
+        noteScreen("web:$path") { showSiteWebPage(path, pageTitle, admin) }
         clearContent()
         sectionTitle(pageTitle, "Page ORACXPRED complète et interactive")
         if (admin) content.addView(actionButton("Retour à tous les outils administrateur") { showAdminMenu() }, fullWidth().also { it.bottomMargin = dp(8) })
@@ -6394,6 +6560,7 @@ class MainActivity : Activity() {
     private fun showAssistant(initialPrompt: String? = null) {
         if (!hasSession()) { showLogin("Connectez-vous pour utiliser l’assistant."); return }
         updateNavActive("profile")
+        noteScreen("assistant") { showAssistant(initialPrompt) }
         clearContent()
         sectionTitle("Assistant ORACXPRED", "Questions sur les matchs, les cotes et les fonctions du compte")
         content.addView(label("Analyse indicative uniquement. Aucune réponse ne garantit un résultat.", 12f, MUTED).withMargin(bottom = 10))
@@ -6526,6 +6693,7 @@ class MainActivity : Activity() {
     }
 
     private fun loadNativePortal(path: String, title: String) {
+        noteScreen("portal:$path") { loadNativePortal(path, title) }
         val generation = contentGeneration
         request("Chargement de la page…", {
             if (path == "/profile") {
@@ -6728,6 +6896,7 @@ class MainActivity : Activity() {
     }
 
     private fun showLogin(message: String? = null) {
+        noteScreen("login") { showLogin(message) }
         clearContent()
         sectionTitle("Connexion", "Connectez-vous à votre compte ORACXPRED")
         if (message != null) content.addView(messageCard(message), fullWidth().also { it.bottomMargin = dp(10) })
@@ -6775,6 +6944,7 @@ class MainActivity : Activity() {
     }
 
     private fun showRegister() {
+        noteScreen("register") { showRegister() }
         clearContent()
         sectionTitle("Créer un compte", "Votre compte sera enregistré sur le serveur ORACXPRED")
         content.addView(messageCard(TRIAL_REGISTER_NOTE), fullWidth().also { it.bottomMargin = dp(12) })
@@ -7527,18 +7697,7 @@ class MainActivity : Activity() {
 
     @Deprecated("Use the system back dispatcher")
     override fun onBackPressed() {
-        // Le tutoriel capte Retour : on revient d'une étape ou on l'ignore.
-        tutorialOverlay?.let { tour ->
-            if (tour.hasPrevious()) tour.previous() else tour.dismiss(skipped = true)
-            return
-        }
-        // Pendant un chargement, Retour annule l'attente au lieu de quitter l'écran.
-        if (busyOwner != 0) { cancelVisibleRequest(); return }
-        // Depuis un message, Retour ramène à la boîte au lieu de l'accueil.
-        if (messageDetailOpen) { showNotifications(); return }
-        val web = adminWebView
-        if (web != null && web.parent === content && web.canGoBack()) web.goBack()
-        else showMatches(load = true)
+        handleAppBack()
     }
 
     // ------------------------------------------------------------------
@@ -8401,7 +8560,11 @@ internal class ApiClient(private val cookies: CookieManager, private val deviceI
         val connection = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = method
             connectTimeout = CONNECT_TIMEOUT_MS
-            readTimeout = if (path == "/api/coupon/generate" || path.startsWith("/match/")) {
+            readTimeout = if (
+                path == "/api/coupon/generate" ||
+                path.contains("/bookmaker-code") ||
+                path.startsWith("/match/")
+            ) {
                 LONG_READ_TIMEOUT_MS
             } else {
                 READ_TIMEOUT_MS

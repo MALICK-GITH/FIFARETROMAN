@@ -14,7 +14,6 @@ import json
 import urllib.parse
 import secrets
 import threading
-from concurrent.futures import ThreadPoolExecutor
 from collections import defaultdict
 from dotenv import load_dotenv
 from match_prediction_consensus import analyze_match, render_match_section
@@ -38,6 +37,10 @@ from coupon_engine_router import (
     is_redundant_total, quorum_ok, rank_for_coupon,
 )
 from relay_odds import resolve_market_quote, resolve_handicap_quote
+from coupon_bookmaker import (
+    CouponBuildError, generate_coupon_from_picks as generate_bookmaker_coupon,
+    normalize_bookmaker,
+)
 
 # Configurer l'encodage UTF-8 pour Windows
 if sys.platform == 'win32':
@@ -2299,221 +2302,225 @@ def api_generate_coupon():
                 "error": reason,
             }
 
-    with ThreadPoolExecutor(max_workers=3) as executor:
-        offset = 0
-        while offset < len(upcoming) and len(picks) < match_count:
-            batch_size = min(3, match_count - len(picks))
-            batch = upcoming[offset:offset + batch_size]
-            offset += len(batch)
-            results = list(executor.map(lambda m: analyze_for_coupon(m, prediction_engine), batch))
-            for match, analysis in zip(batch, results):
-                analyzed_count += 1
-                recommendations = analysis.get("recommendations", [])
-                for item in recommendations:
-                    item["book_odds"] = _match_bookmaker_odds(
-                        match, item.get("family"), item.get("selection"), item.get("line"))
-                market_candidates = [item for item in recommendations
+    # La session SQL tient une connexion Supabase pendant toute la requête.
+    # On la rend avant les appels externes, sinon le pool (2+3) sature
+    # et la génération répond 500. Les matchs sont analysés un par un :
+    # le pool de threads se fermait au milieu et refusait la suite.
+    db.session.remove()
+    offset = 0
+    while offset < len(upcoming) and len(picks) < match_count:
+        batch_size = min(3, match_count - len(picks))
+        batch = upcoming[offset:offset + batch_size]
+        offset += len(batch)
+        results = [analyze_for_coupon(match, prediction_engine) for match in batch]
+        for match, analysis in zip(batch, results):
+            analyzed_count += 1
+            recommendations = analysis.get("recommendations", [])
+            for item in recommendations:
+                item["book_odds"] = _match_bookmaker_odds(
+                    match, item.get("family"), item.get("selection"), item.get("line"))
+            market_candidates = [item for item in recommendations
+                                 if coupon_market_matches(item, market, auto_type)]
+            # Deux sources concordantes, ou une seule qui apporte la preuve
+            # chiffrée de sa valeur sur cette ligue : les deux admitent une jambe.
+            market_candidates_with_quorum = [item for item in market_candidates
+                                              if quorum_ok(item)
+                                              and (item.get("probability") or 0) >= minimum_probability
+                                              and coupon_market_eligible(item, market, auto_type)]
+            # Les moteurs avancés ne couvrent pas tous les marchés. Pour les filtres
+            # absents ou sans sélection admissible, compléter par le moteur partagé.
+            # Le quorum, le seuil de risque et le marché restent vérifiés ensuite.
+            used_fallback = False
+            if prediction_engine != "old" and not market_candidates_with_quorum:
+                requested_status = analysis.get("status", "unavailable")
+                fallback_analysis = analyze_for_coupon(match, "old")
+                fallback_candidates = [item for item in fallback_analysis.get("recommendations", [])
+                                       if coupon_market_matches(item, market, auto_type)]
+                if fallback_candidates:
+                    analysis = fallback_analysis
+                    analysis["fallback_used"] = True
+                    analysis["engine"] = "Rapide · APIs (secours explicite)"
+                    analysis["requested_engine"] = prediction_engine
+                    analysis["actual_engine"] = analysis.get("actual_engine") or "old"
+                    analysis["primary_engine_status"] = requested_status
+                    analysis["fallback_reason"] = "aucune sélection admissible du moteur demandé"
+                    recommendations = analysis.get("recommendations", [])
+                    for item in recommendations:
+                        item["book_odds"] = _match_bookmaker_odds(
+                            match, item.get("family"), item.get("selection"), item.get("line"))
+                    used_fallback = True
+            for provider in analysis.get("providers", []):
+                if not isinstance(provider, dict):
+                    continue
+                name = str(provider.get("name") or "Source")
+                summary = provider_summary.setdefault(name, {"ok": 0, "failed": 0})
+                summary["ok" if provider.get("ok") else "failed"] += 1
+            # Une jambe est admissible quand deux sources concordent, ou quand
+            # la source unique apporte une preuve statistique mesurée.
+            eligible = [item for item in recommendations
+                        if quorum_ok(item)
+                        and float(item.get("probability") or 0) >= minimum_probability
+                        and coupon_market_eligible(item, market, auto_type)]
+            league_label = str(match.get("L") or match.get("LE") or "")
+            usable = [item for item in eligible
+                      if not is_redundant_total(item, league_label, taken_totals)]
+            diagnostic_candidates = [item for item in recommendations
                                      if coupon_market_matches(item, market, auto_type)]
-                # Deux sources concordantes, ou une seule qui apporte la preuve
-                # chiffrée de sa valeur sur cette ligue : les deux admitent une jambe.
-                market_candidates_with_quorum = [item for item in market_candidates
-                                                  if quorum_ok(item)
-                                                  and (item.get("probability") or 0) >= minimum_probability
-                                                  and coupon_market_eligible(item, market, auto_type)]
-                # Les moteurs avancés ne couvrent pas tous les marchés. Pour les filtres
-                # absents ou sans sélection admissible, compléter par le moteur partagé.
-                # Le quorum, le seuil de risque et le marché restent vérifiés ensuite.
-                used_fallback = False
-                if prediction_engine != "old" and not market_candidates_with_quorum:
-                    requested_status = analysis.get("status", "unavailable")
-                    fallback_analysis = analyze_for_coupon(match, "old")
-                    fallback_candidates = [item for item in fallback_analysis.get("recommendations", [])
-                                           if coupon_market_matches(item, market, auto_type)]
-                    if fallback_candidates:
-                        analysis = fallback_analysis
-                        analysis["fallback_used"] = True
-                        analysis["engine"] = "Rapide · APIs (secours explicite)"
-                        analysis["requested_engine"] = prediction_engine
-                        analysis["actual_engine"] = analysis.get("actual_engine") or "old"
-                        analysis["primary_engine_status"] = requested_status
-                        analysis["fallback_reason"] = "aucune sélection admissible du moteur demandé"
-                        recommendations = analysis.get("recommendations", [])
-                        for item in recommendations:
-                            item["book_odds"] = _match_bookmaker_odds(
-                                match, item.get("family"), item.get("selection"), item.get("line"))
-                        used_fallback = True
-                for provider in analysis.get("providers", []):
-                    if not isinstance(provider, dict):
-                        continue
-                    name = str(provider.get("name") or "Source")
-                    summary = provider_summary.setdefault(name, {"ok": 0, "failed": 0})
-                    summary["ok" if provider.get("ok") else "failed"] += 1
-                # Une jambe est admissible quand deux sources concordent, ou quand
-                # la source unique apporte une preuve statistique mesurée.
-                eligible = [item for item in recommendations
-                            if quorum_ok(item)
-                            and float(item.get("probability") or 0) >= minimum_probability
-                            and coupon_market_eligible(item, market, auto_type)]
-                league_label = str(match.get("L") or match.get("LE") or "")
-                usable = [item for item in eligible
-                          if not is_redundant_total(item, league_label, taken_totals)]
-                diagnostic_candidates = [item for item in recommendations
-                                         if coupon_market_matches(item, market, auto_type)]
-                max_provider_count = max((int(item.get("provider_count", 0) or 0)
-                                          for item in diagnostic_candidates), default=0)
-                if not diagnostic_candidates:
-                    diagnostic_reason = "marché absent des réponses des modules"
-                elif not any(quorum_ok(item) for item in diagnostic_candidates):
-                    diagnostic_reason = ("consensus insuffisant : deux sources concordantes requises, "
-                                         "ou une source unique apportant la preuve de sa fiabilité")
-                elif not eligible:
-                    unresolved_handicap = [item for item in diagnostic_candidates
-                                           if "handicap" in str(item.get("family") or "").lower()]
-                    if unresolved_handicap and any(item.get("line") is None for item in unresolved_handicap):
-                        diagnostic_reason = "ligne handicap absente : préciser P avec G=2 et T=7 (domicile) ou T=8 (extérieur)"
-                    elif unresolved_handicap and any(not item.get("book_odds") for item in unresolved_handicap):
-                        diagnostic_reason = "cote Relay introuvable pour l’indicateur handicap G=2/T=7 ou T=8 et la ligne P demandée"
-                    else:
-                        diagnostic_reason = "sélections sous le seuil de risque ou sans cote réelle admissible"
-                elif not usable:
-                    diagnostic_reason = ("cette ligne de total est déjà retenue pour un autre match "
-                                         "de la même ligue")
+            max_provider_count = max((int(item.get("provider_count", 0) or 0)
+                                      for item in diagnostic_candidates), default=0)
+            if not diagnostic_candidates:
+                diagnostic_reason = "marché absent des réponses des modules"
+            elif not any(quorum_ok(item) for item in diagnostic_candidates):
+                diagnostic_reason = ("consensus insuffisant : deux sources concordantes requises, "
+                                     "ou une source unique apportant la preuve de sa fiabilité")
+            elif not eligible:
+                unresolved_handicap = [item for item in diagnostic_candidates
+                                       if "handicap" in str(item.get("family") or "").lower()]
+                if unresolved_handicap and any(item.get("line") is None for item in unresolved_handicap):
+                    diagnostic_reason = "ligne handicap absente : préciser P avec G=2 et T=7 (domicile) ou T=8 (extérieur)"
+                elif unresolved_handicap and any(not item.get("book_odds") for item in unresolved_handicap):
+                    diagnostic_reason = "cote Relay introuvable pour l’indicateur handicap G=2/T=7 ou T=8 et la ligne P demandée"
                 else:
-                    diagnostic_reason = "marché disponible et consensus admissible"
-                market_diagnostics.append({
-                    "match_id": str(match.get("I")),
-                    "home": str(match.get("O1") or ""),
-                    "away": str(match.get("O2") or ""),
-                    "market": auto_type if market == "Auto" else market,
-                    "provider_count": max_provider_count,
-                    "provider_total": max((int(item.get("provider_total", 0) or 0)
-                                            for item in diagnostic_candidates), default=0),
-                    "status": "available" if usable else "unavailable",
-                    "reason": (analysis.get("error") or analysis.get("unavailable_reason")
-                               or diagnostic_reason),
-                    "requested_engine": analysis.get("requested_engine", prediction_engine),
-                    "actual_engine": analysis.get("actual_engine"),
-                    "fallback_used": bool(analysis.get("fallback_used")),
-                    "analysis_status": analysis.get("status", "unavailable"),
-                    "primary_engine_status": analysis.get("primary_engine_status"),
-                    "fallback_reason": analysis.get("fallback_reason"),
-                })
-                if not usable:
-                    continue
-                # Une jambe apportée par une source qui se prouve elle-même est
-                # jugée sur ce qu'elle rapporte réellement contre la cote du
-                # relais ; sinon l'ordre historique du coupon est conservé.
-                selected = rank_for_coupon(
-                    usable, prefer_edge=any(item.get("evidence") for item in usable),
-                    score_exact_market=bool(score_exact_market))
-                if selected is None:
-                    continue
+                    diagnostic_reason = "sélections sous le seuil de risque ou sans cote réelle admissible"
+            elif not usable:
+                diagnostic_reason = ("cette ligne de total est déjà retenue pour un autre match "
+                                     "de la même ligue")
+            else:
+                diagnostic_reason = "marché disponible et consensus admissible"
+            market_diagnostics.append({
+                "match_id": str(match.get("I")),
+                "home": str(match.get("O1") or ""),
+                "away": str(match.get("O2") or ""),
+                "market": auto_type if market == "Auto" else market,
+                "provider_count": max_provider_count,
+                "provider_total": max((int(item.get("provider_total", 0) or 0)
+                                        for item in diagnostic_candidates), default=0),
+                "status": "available" if usable else "unavailable",
+                "reason": (analysis.get("error") or analysis.get("unavailable_reason")
+                           or diagnostic_reason),
+                "requested_engine": analysis.get("requested_engine", prediction_engine),
+                "actual_engine": analysis.get("actual_engine"),
+                "fallback_used": bool(analysis.get("fallback_used")),
+                "analysis_status": analysis.get("status", "unavailable"),
+                "primary_engine_status": analysis.get("primary_engine_status"),
+                "fallback_reason": analysis.get("fallback_reason"),
+            })
+            if not usable:
+                continue
+            # Une jambe apportée par une source qui se prouve elle-même est
+            # jugée sur ce qu'elle rapporte réellement contre la cote du
+            # relais ; sinon l'ordre historique du coupon est conservé.
+            selected = rank_for_coupon(
+                usable, prefer_edge=any(item.get("evidence") for item in usable),
+                score_exact_market=bool(score_exact_market))
+            if selected is None:
+                continue
+            try:
+                kickoff_label = datetime.datetime.fromtimestamp(
+                    float(match.get("S")), datetime.timezone.utc).strftime("%d/%m · %H:%M UTC")
+            except (TypeError, ValueError, OSError):
+                kickoff_label = "Hora indisponible"
+            selection = str(selected.get("selection") or "")
+            selection_labels = {
+                "home": str(match.get("O1")), "away": str(match.get("O2")), "draw": "Match nul",
+                "over": "Plus", "under": "Moins", "yes": "Oui", "no": "Non",
+                "even": "Pair", "odd": "Impair", "pair": "Pair", "impair": "Impair",
+            }
+            display_selection = selection_labels.get(selection.lower(), selection)
+            line = selected.get("line")
+            if line is not None and selection.lower() in ("over", "under"):
+                display_selection = f"{display_selection} de {line} buts"
+            market_quote = resolve_market_quote(
+                match, selected.get("family"), selection, line)
+            is_handicap = "handicap" in str(selected.get("family") or "").lower()
+            if is_handicap and line is not None:
                 try:
-                    kickoff_label = datetime.datetime.fromtimestamp(
-                        float(match.get("S")), datetime.timezone.utc).strftime("%d/%m · %H:%M UTC")
-                except (TypeError, ValueError, OSError):
-                    kickoff_label = "Hora indisponible"
-                selection = str(selected.get("selection") or "")
-                selection_labels = {
-                    "home": str(match.get("O1")), "away": str(match.get("O2")), "draw": "Match nul",
-                    "over": "Plus", "under": "Moins", "yes": "Oui", "no": "Non",
-                    "even": "Pair", "odd": "Impair", "pair": "Pair", "impair": "Impair",
-                }
-                display_selection = selection_labels.get(selection.lower(), selection)
-                line = selected.get("line")
-                if line is not None and selection.lower() in ("over", "under"):
-                    display_selection = f"{display_selection} de {line} buts"
-                market_quote = resolve_market_quote(
-                    match, selected.get("family"), selection, line)
-                is_handicap = "handicap" in str(selected.get("family") or "").lower()
-                if is_handicap and line is not None:
-                    try:
-                        display_selection = f"{display_selection} ({float(line):+g})"
-                    except (TypeError, ValueError):
-                        display_selection = f"{display_selection} ({line})"
-                fair_odds = selected.get("fair_odds")
-                bookmaker_odds = _match_bookmaker_odds(
-                    match, selected.get("family"), selection, selected.get("line"))
-                if market_quote.get("status") == "matched":
-                    bookmaker_odds = market_quote.get("odds")
-                # Le rendement espéré ne dépend que du prix réellement proposé :
-                #   edge  = probabilité du modèle − probabilité implicite de la cote
-                #   value = cote × probabilité du modèle − 1
-                # Il est recalculé ici, à la seconde où la jambe est choisie, et
-                # n'est jamais hérité d'une réponse mise en cache.
-                try:
-                    offered_price = float(bookmaker_odds) if bookmaker_odds else None
-                    model_probability = float(selected.get("probability") or 0)
+                    display_selection = f"{display_selection} ({float(line):+g})"
                 except (TypeError, ValueError):
-                    offered_price = None
-                    model_probability = 0.0
-                if offered_price and offered_price > 1 and model_probability > 0:
-                    pick_edge = round(model_probability - 1 / offered_price, 4)
-                    pick_value = round(offered_price * model_probability - 1, 4)
-                else:
-                    pick_edge = None
-                    pick_value = None
-                logo_assets = _match_logo_assets(match)
-                picks.append({
-                    "match_id": str(match.get("I")),
-                    "home": str(match.get("O1")), "away": str(match.get("O2")),
+                    display_selection = f"{display_selection} ({line})"
+            fair_odds = selected.get("fair_odds")
+            bookmaker_odds = _match_bookmaker_odds(
+                match, selected.get("family"), selection, selected.get("line"))
+            if market_quote.get("status") == "matched":
+                bookmaker_odds = market_quote.get("odds")
+            # Le rendement espéré ne dépend que du prix réellement proposé :
+            #   edge  = probabilité du modèle − probabilité implicite de la cote
+            #   value = cote × probabilité du modèle − 1
+            # Il est recalculé ici, à la seconde où la jambe est choisie, et
+            # n'est jamais hérité d'une réponse mise en cache.
+            try:
+                offered_price = float(bookmaker_odds) if bookmaker_odds else None
+                model_probability = float(selected.get("probability") or 0)
+            except (TypeError, ValueError):
+                offered_price = None
+                model_probability = 0.0
+            if offered_price and offered_price > 1 and model_probability > 0:
+                pick_edge = round(model_probability - 1 / offered_price, 4)
+                pick_value = round(offered_price * model_probability - 1, 4)
+            else:
+                pick_edge = None
+                pick_value = None
+            logo_assets = _match_logo_assets(match)
+            picks.append({
+                "match_id": str(match.get("I")),
+                "home": str(match.get("O1")), "away": str(match.get("O2")),
+                "home_logo": _same_origin_888starz_logo(logo_assets["team1_logo"]),
+                "away_logo": _same_origin_888starz_logo(logo_assets["team2_logo"]),
+                "home_logo_fallback": _same_origin_888starz_logo(logo_assets["team1_logo_fallback"]),
+                "away_logo_fallback": _same_origin_888starz_logo(logo_assets["team2_logo_fallback"]),
+                "league_logo": _same_origin_888starz_logo(logo_assets["league_logo"]),
+                "logos_snapshot": {
                     "home_logo": _same_origin_888starz_logo(logo_assets["team1_logo"]),
                     "away_logo": _same_origin_888starz_logo(logo_assets["team2_logo"]),
-                    "home_logo_fallback": _same_origin_888starz_logo(logo_assets["team1_logo_fallback"]),
-                    "away_logo_fallback": _same_origin_888starz_logo(logo_assets["team2_logo_fallback"]),
                     "league_logo": _same_origin_888starz_logo(logo_assets["league_logo"]),
-                    "logos_snapshot": {
-                        "home_logo": _same_origin_888starz_logo(logo_assets["team1_logo"]),
-                        "away_logo": _same_origin_888starz_logo(logo_assets["team2_logo"]),
-                        "league_logo": _same_origin_888starz_logo(logo_assets["league_logo"]),
-                    },
-                    "odds_1x2": _match_1x2_odds(match),
-                    "league": str(match.get("L") or match.get("LE") or "Football virtuel"),
-                    "kickoff": kickoff_label,
-                    "market": str(selected.get("family") or market),
-                    "market_key": market_key_for(selected.get("family"), selection),
-                    "raw_selection": selection,
-                    "display_selection": display_selection,
-                    "side": side_for(selection),
-                    "line": selected.get("line"),
-                    "kickoff_ts": int(float(match.get("S") or 0)),
-                    "selection": display_selection,
-                    "probability": round(float(selected.get("probability", 0)) * 100, 1),
-                    "fair_odds": round(float(fair_odds), 2) if fair_odds else None,
-                    "book_odds": round(float(bookmaker_odds), 3) if bookmaker_odds else None,
-                    "bookmaker_market_indicator": (
-                        market_quote.get("indicator") if market_quote.get("status") == "matched" else None),
-                    "bookmaker_market_status": market_quote.get("status"),
-                    "bookmaker_odds_candidates": ([
-                        {"source": item.get("source"), "indicator": item.get("indicator"),
-                         "side": item.get("side"), "line": item.get("line"), "odds": item.get("odds")}
-                        for item in market_quote.get("candidates", [])
-                    ]),
-                    "edge": pick_edge,
-                    "value": pick_value,
-                    "evidence": selected.get("evidence"),
-                    "confidence": selected.get("confidence"),
-                    "provider_count": int(selected.get("provider_count", 0)),
-                    "provider_total": int(selected.get("provider_total", 0)),
-                    "providers": selected.get("providers") or [],
-                    "agreement": (f"{int(selected.get('provider_count') or 0)}/"
-                                  f"{int(selected.get('provider_total') or 0)}"
-                                  if selected.get("provider_total") else None),
-                    "prediction_engine": analysis.get("engine") or prediction_engine,
-                    "requested_engine": analysis.get("requested_engine", prediction_engine),
-                    "actual_engine": analysis.get("actual_engine"),
-                    "fallback_used": bool(analysis.get("fallback_used") or used_fallback),
-                    "analysis_generated_at": analysis.get("generated_at"),
-                    "analysis_data_timestamp": analysis.get("data_timestamp"),
-                    "primary_engine_status": analysis.get("primary_engine_status"),
-                    "fallback_reason": analysis.get("fallback_reason"),
-                    "used_fallback": used_fallback,
-                    "odds_1x2": _match_1x2_odds(match),
-                })
-                if str(selected.get("family") or "") == "Total de buts":
-                    taken_totals.add((league_label, line, selection.lower()))
-            if len(picks) >= match_count:
-                break
+                },
+                "odds_1x2": _match_1x2_odds(match),
+                "league": str(match.get("L") or match.get("LE") or "Football virtuel"),
+                "kickoff": kickoff_label,
+                "market": str(selected.get("family") or market),
+                "market_key": market_key_for(selected.get("family"), selection),
+                "raw_selection": selection,
+                "display_selection": display_selection,
+                "side": side_for(selection),
+                "line": selected.get("line"),
+                "kickoff_ts": int(float(match.get("S") or 0)),
+                "selection": display_selection,
+                "probability": round(float(selected.get("probability", 0)) * 100, 1),
+                "fair_odds": round(float(fair_odds), 2) if fair_odds else None,
+                "book_odds": round(float(bookmaker_odds), 3) if bookmaker_odds else None,
+                "bookmaker_market_indicator": (
+                    market_quote.get("indicator") if market_quote.get("status") == "matched" else None),
+                "bookmaker_market_status": market_quote.get("status"),
+                "bookmaker_odds_candidates": ([
+                    {"source": item.get("source"), "indicator": item.get("indicator"),
+                     "side": item.get("side"), "line": item.get("line"), "odds": item.get("odds")}
+                    for item in market_quote.get("candidates", [])
+                ]),
+                "edge": pick_edge,
+                "value": pick_value,
+                "evidence": selected.get("evidence"),
+                "confidence": selected.get("confidence"),
+                "provider_count": int(selected.get("provider_count", 0)),
+                "provider_total": int(selected.get("provider_total", 0)),
+                "providers": selected.get("providers") or [],
+                "agreement": (f"{int(selected.get('provider_count') or 0)}/"
+                              f"{int(selected.get('provider_total') or 0)}"
+                              if selected.get("provider_total") else None),
+                "prediction_engine": analysis.get("engine") or prediction_engine,
+                "requested_engine": analysis.get("requested_engine", prediction_engine),
+                "actual_engine": analysis.get("actual_engine"),
+                "fallback_used": bool(analysis.get("fallback_used") or used_fallback),
+                "analysis_generated_at": analysis.get("generated_at"),
+                "analysis_data_timestamp": analysis.get("data_timestamp"),
+                "primary_engine_status": analysis.get("primary_engine_status"),
+                "fallback_reason": analysis.get("fallback_reason"),
+                "used_fallback": used_fallback,
+                "odds_1x2": _match_1x2_odds(match),
+            })
+            if str(selected.get("family") or "") == "Total de buts":
+                taken_totals.add((league_label, line, selection.lower()))
+        if len(picks) >= match_count:
+            break
     picks = picks[:match_count]
     engine_trace = {
         "requested_engine": prediction_engine,
@@ -2589,6 +2596,48 @@ def api_generate_coupon():
                    confirmation_required=False,
                    message=("" if picks else
                             "Aucun pari ne respecte ces filtres pour les matchs analysés. Essayez un autre marché ou un risque plus élevé."))
+
+
+@app.route('/api/coupon/<string:code>/bookmaker-code', methods=['POST'])
+@limiter.limit("5 per minute")
+def api_coupon_bookmaker_code(code):
+    """Transforme un coupon confirmé en code partageable 888starz / 1xBet."""
+    user = get_current_user()
+    if not user or not user.is_active:
+        return jsonify(success=False,
+                       error="Connectez-vous pour générer un code bookmaker."), 401
+    coupon = TrackingCoupon.query.filter_by(code=code).first()
+    if not coupon:
+        return jsonify(success=False, error="Coupon introuvable."), 404
+    if coupon.user_id and coupon.user_id != user.id and not user.is_admin:
+        return jsonify(success=False,
+                       error="Ce coupon appartient à un autre compte."), 403
+
+    payload = request.get_json(silent=True) or {}
+    try:
+        bookmaker = normalize_bookmaker(payload.get("bookmaker"))
+    except CouponBuildError as exc:
+        return jsonify(success=False, error=str(exc)), 400
+
+    picks = coupon.picks.order_by(TrackedPrediction.id.asc()).all()
+    if not picks:
+        return jsonify(success=False,
+                       error="Ce coupon ne contient aucune sélection."), 422
+
+    try:
+        result = generate_bookmaker_coupon(picks, bookmaker=bookmaker)
+    except Exception:
+        app.logger.exception("Échec de la génération du code bookmaker (coupon=%s)", code)
+        return jsonify(success=False,
+                       error="La création du code bookmaker a échoué. Réessayez."), 502
+
+    if result.get("success"):
+        return jsonify(result), 200
+    # Un marché non convertible est une erreur de contenu (422) ; un refus du
+    # bookmaker ou un réseau bloqué reste une erreur de passerelle (502).
+    status = 422 if result.get("unsupported") else 502
+    return jsonify(result), status
+
 
 @app.route('/')
 def home():

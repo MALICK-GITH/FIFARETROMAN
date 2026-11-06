@@ -1,0 +1,1830 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#0E1116">
+<title>Facebook · Aperçu de l'application</title>
+<style>
+  :root {
+    --blue: #1877F2;
+    --blue-deep: #0B5FCC;
+    --ink: #050505;
+    --muted: #65676B;
+    --line: #E4E6EB;
+    --chip: #F0F2F5;
+    --chip-hover: #E4E6EB;
+    --bg: #F0F2F5;
+    --white: #FFFFFF;
+    --like: #1877F2;
+    --heart: #F33E58;
+    --laugh: #F7B125;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  html, body { min-height: 100%; }
+
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    color: var(--ink);
+    background: #0E1116;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  button {
+    font: inherit;
+    color: inherit;
+    background: none;
+    border: 0;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  a { color: inherit; }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible {
+    outline: 3px solid rgba(24, 119, 242, .55);
+    outline-offset: 2px;
+  }
+
+  /* ---------- Stage ---------- */
+
+  .stage {
+    min-height: 100dvh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 22px;
+    padding: 48px 20px;
+    background:
+      radial-gradient(900px 520px at 18% 0%, rgba(24, 119, 242, .22), transparent 62%),
+      radial-gradient(760px 520px at 88% 100%, rgba(227, 74, 121, .12), transparent 60%),
+      radial-gradient(rgba(255, 255, 255, .045) 1px, transparent 1.4px) 0 0 / 24px 24px,
+      #0E1116;
+  }
+
+  .phone {
+    position: relative;
+    width: 390px;
+    height: clamp(620px, calc(100dvh - 150px), 844px);
+    padding: 11px;
+    border-radius: 58px;
+    background: linear-gradient(160deg, #2A2F38, #0B0E12 45%, #1A1F27);
+    box-shadow:
+      0 0 0 1px rgba(255, 255, 255, .08),
+      0 60px 120px -40px rgba(0, 0, 0, .9),
+      0 30px 60px -30px rgba(24, 119, 242, .25);
+  }
+
+  .phone::before,
+  .phone::after {
+    content: "";
+    position: absolute;
+    width: 3px;
+    background: #2A2F38;
+  }
+  .phone::before { right: -3px; top: 186px; height: 74px; border-radius: 0 3px 3px 0; }
+  .phone::after { left: -3px; top: 150px; height: 54px; border-radius: 3px 0 0 3px; }
+
+  .phone-screen {
+    position: relative;
+    height: 100%;
+    border-radius: 47px;
+    overflow: hidden;
+    background: var(--bg);
+    display: flex;
+    flex-direction: column;
+  }
+
+  .stage-note {
+    font-size: 12.5px;
+    line-height: 1.7;
+    letter-spacing: .2px;
+    color: rgba(255, 255, 255, .5);
+    text-align: center;
+  }
+  .stage-note span { color: rgba(255, 255, 255, .32); }
+
+  /* ---------- Status bar ---------- */
+
+  .statusbar {
+    position: relative;
+    z-index: 20;
+    height: 48px;
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 26px 0 32px;
+    background: #fff;
+    font-size: 14.5px;
+    font-weight: 600;
+    letter-spacing: .2px;
+  }
+
+  .island {
+    position: absolute;
+    left: 50%;
+    top: 8px;
+    transform: translateX(-50%);
+    width: 102px;
+    height: 27px;
+    border-radius: 20px;
+    background: #05070A;
+  }
+
+  .status-icons { display: flex; align-items: center; gap: 5px; color: var(--ink); }
+
+  /* ---------- Top bar ---------- */
+
+  .topbar {
+    position: relative;
+    z-index: 15;
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 2px 16px 11px;
+    background: #fff;
+  }
+
+  .logo {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--blue);
+    text-decoration: none;
+    border-radius: 10px;
+  }
+  .logo svg { width: 32px; height: 32px; flex: none; }
+  .wordmark {
+    font-size: 25px;
+    font-weight: 800;
+    letter-spacing: -1.3px;
+    transform: translateY(-1px);
+  }
+
+  .top-actions { display: flex; gap: 8px; }
+
+  .icon-btn {
+    position: relative;
+    width: 38px;
+    height: 38px;
+    border-radius: 50%;
+    background: var(--chip);
+    display: grid;
+    place-items: center;
+    color: #1B1F23;
+    transition: background .15s ease, transform .15s ease;
+  }
+  .icon-btn:hover { background: var(--chip-hover); }
+  .icon-btn:active { transform: scale(.94); }
+  .icon-btn svg { width: 20px; height: 20px; }
+
+  .badge {
+    position: absolute;
+    top: -2px;
+    right: -2px;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 4px;
+    border-radius: 9px;
+    background: #E41E3F;
+    color: #fff;
+    font-size: 11px;
+    font-weight: 700;
+    display: grid;
+    place-items: center;
+    border: 2px solid #fff;
+    line-height: 1;
+  }
+
+  /* ---------- Feed ---------- */
+
+  .feed {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: none;
+    padding: 8px 0 16px;
+    background: var(--bg);
+  }
+  .feed::-webkit-scrollbar { display: none; }
+
+  .card,
+  .composer,
+  .post {
+    background: #fff;
+    border-radius: 12px;
+    margin: 0 8px 8px;
+  }
+
+  /* ---------- Composer ---------- */
+
+  .composer { padding: 10px 12px 6px; }
+
+  .composer-row { display: flex; align-items: center; gap: 10px; }
+
+  .avatar {
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    color: #fff;
+    font-weight: 600;
+    font-size: 15px;
+    letter-spacing: .3px;
+    flex: none;
+    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .07);
+    user-select: none;
+  }
+  .avatar.sm { width: 32px; height: 32px; font-size: 11.5px; }
+
+  .av-ad { background: linear-gradient(140deg, #FFB86B, #E2557B); }
+  .av-fn { background: linear-gradient(140deg, #39C8A0, #1B6E7A); }
+  .av-kb { background: linear-gradient(140deg, #6FB1FC, #3B4FE0); }
+  .av-yd { background: linear-gradient(140deg, #C3A4FF, #6C4CE0); }
+  .av-aw { background: linear-gradient(140deg, #FF9A8B, #E8447C); }
+
+  .composer-input {
+    flex: 1;
+    height: 40px;
+    border-radius: 20px;
+    background: var(--chip);
+    padding: 0 16px;
+    text-align: left;
+    color: var(--muted);
+    font-size: 15px;
+    transition: background .15s ease;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .composer-input:hover { background: var(--chip-hover); }
+
+  .composer-divider { height: 1px; background: var(--line); margin: 10px 0 2px; }
+
+  .composer-actions { display: grid; grid-template-columns: repeat(3, 1fr); }
+
+  .composer-action {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    height: 38px;
+    border-radius: 8px;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--muted);
+    transition: background .15s ease;
+  }
+  .composer-action:hover { background: var(--chip); }
+  .composer-action svg { width: 21px; height: 21px; flex: none; }
+  .ic-live { color: #F3425F; }
+  .ic-photo { color: #45BD62; }
+  .ic-smile { color: #F7B928; }
+
+  /* ---------- Stories ---------- */
+
+  .stories {
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    padding: 2px 8px 10px;
+    scrollbar-width: none;
+    scroll-snap-type: x mandatory;
+  }
+  .stories::-webkit-scrollbar { display: none; }
+
+  .story {
+    position: relative;
+    flex: none;
+    width: 112px;
+    height: 188px;
+    border-radius: 16px;
+    overflow: hidden;
+    scroll-snap-align: start;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, .08);
+    text-align: left;
+    isolation: isolate;
+    transition: transform .18s ease, box-shadow .18s ease;
+  }
+  .story:hover { transform: translateY(-2px); box-shadow: 0 10px 22px -10px rgba(0, 0, 0, .4); }
+  .story:focus-visible { outline-offset: -3px; }
+
+  .story-bg { position: absolute; inset: 0; display: grid; place-items: center; }
+  .story-bg::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(120px 120px at 72% 18%, rgba(255, 255, 255, .3), transparent 70%);
+  }
+
+  .sg-own { background: linear-gradient(160deg, #46527A, #232B46 55%, #121828); }
+  .sg-1 { background: linear-gradient(160deg, #FFB25E, #E74E6C 52%, #7A2A66); }
+  .sg-2 { background: linear-gradient(160deg, #F5BE6E, #C25B33 50%, #5E2418); }
+  .sg-3 { background: linear-gradient(160deg, #63D1C9, #2A7E9B 55%, #1B355F); }
+  .sg-4 { background: linear-gradient(160deg, #B4DE7A, #4E9E5A 52%, #1C5340); }
+
+  .story-emoji {
+    width: 64px;
+    height: 64px;
+    border-radius: 50%;
+    overflow: hidden;
+    display: grid;
+    place-items: center;
+    font-size: 78px;
+    line-height: 1;
+    border: 2px solid rgba(255, 255, 255, .42);
+    background: rgba(255, 255, 255, .1);
+    box-shadow: 0 10px 22px rgba(0, 0, 0, .28);
+    transform: translateY(-10px);
+    user-select: none;
+  }
+
+  .story-emoji svg { width: 100%; height: 100%; display: block; }
+
+  .story-big-avatar {
+    width: 68px;
+    height: 68px;
+    font-size: 24px;
+    border: 2px solid rgba(255, 255, 255, .5);
+    box-shadow: 0 10px 22px rgba(0, 0, 0, .3);
+    transform: translateY(-10px);
+  }
+
+  .story-shade {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    background: linear-gradient(180deg, transparent 46%, rgba(0, 0, 0, .58));
+  }
+
+  .story-avatar {
+    position: absolute;
+    top: 9px;
+    left: 9px;
+    z-index: 2;
+    padding: 2px;
+    border-radius: 50%;
+    background: #fff;
+    display: grid;
+  }
+  .story-avatar .avatar { width: 30px; height: 30px; font-size: 11px; box-shadow: none; }
+
+  .story--own .story-avatar { display: none; }
+
+  .story-name {
+    position: absolute;
+    left: 10px;
+    right: 10px;
+    bottom: 10px;
+    z-index: 2;
+    color: #fff;
+    font-size: 13px;
+    font-weight: 600;
+    text-shadow: 0 1px 6px rgba(0, 0, 0, .55);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* ---------- Posts ---------- */
+
+  .post { overflow: hidden; }
+
+  .post-head { display: flex; align-items: center; gap: 10px; padding: 12px 14px 0; }
+  .post-head .avatar { width: 42px; height: 42px; }
+
+  .post-id { flex: 1; min-width: 0; }
+
+  .post-name {
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .post-meta {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin-top: 1px;
+    font-size: 12.5px;
+    color: var(--muted);
+  }
+  .post-meta svg { width: 12px; height: 12px; flex: none; }
+
+  .more-btn {
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    color: var(--muted);
+    flex: none;
+  }
+  .more-btn:hover { background: var(--chip); }
+
+  .post-text { padding: 10px 14px 12px; font-size: 15px; line-height: 1.45; }
+
+  .post-media { position: relative; background: #0B0B0B; user-select: none; cursor: pointer; }
+  .post-media svg.scene { display: block; width: 100%; height: auto; }
+
+  .heart-burst {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    pointer-events: none;
+    opacity: 0;
+  }
+  .heart-burst svg {
+    width: 88px;
+    height: 88px;
+    fill: #fff;
+    filter: drop-shadow(0 12px 26px rgba(0, 0, 0, .45));
+  }
+  .heart-burst.pop { animation: heartPop .8s cubic-bezier(.2, .7, .3, 1); }
+
+  @keyframes heartPop {
+    0% { opacity: 0; transform: scale(.4); }
+    22% { opacity: 1; transform: scale(1.12) rotate(-4deg); }
+    55% { transform: scale(.97); }
+    100% { opacity: 0; transform: scale(1.06); }
+  }
+
+  /* Event card */
+
+  .event { margin: 0 14px 12px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+
+  .event-cover {
+    position: relative;
+    height: 118px;
+    background: linear-gradient(120deg, #F6B85E, #D96A3B 55%, #8E3B5E);
+    overflow: hidden;
+  }
+  .event-cover::before {
+    content: "";
+    position: absolute;
+    right: 22px;
+    top: 15px;
+    width: 88px;
+    height: 88px;
+    border-radius: 50%;
+    background:
+      radial-gradient(circle at 50% 50%, #F3D6A6 0 12%, #2A1418 12.5% 100%),
+      repeating-radial-gradient(circle at 50% 50%, rgba(255, 255, 255, .14) 0 1px, transparent 1px 5px);
+    box-shadow: 0 12px 26px rgba(0, 0, 0, .32);
+  }
+  .event-cover::after {
+    content: "";
+    position: absolute;
+    left: -34px;
+    bottom: -58px;
+    width: 150px;
+    height: 150px;
+    border-radius: 50%;
+    border: 1.5px solid rgba(255, 255, 255, .28);
+  }
+
+  .event-date {
+    position: absolute;
+    top: 10px;
+    left: 10px;
+    z-index: 1;
+    background: #fff;
+    border-radius: 8px;
+    padding: 4px 9px 5px;
+    text-align: center;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, .18);
+  }
+  .event-date .dow { display: block; font-size: 10px; font-weight: 700; letter-spacing: .7px; color: #E41E3F; }
+  .event-date .day { display: block; font-size: 17px; font-weight: 700; line-height: 1.15; }
+
+  .event-body { padding: 12px; }
+  .event-title { font-size: 16px; font-weight: 600; }
+  .event-meta { margin-top: 3px; font-size: 13px; color: var(--muted); }
+  .event-actions { display: flex; gap: 8px; margin-top: 10px; }
+
+  .event-btn {
+    flex: 1;
+    height: 34px;
+    border-radius: 8px;
+    background: var(--chip);
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--ink);
+    transition: background .15s ease;
+  }
+  .event-btn:hover { background: var(--chip-hover); }
+  .event-btn.on { color: var(--blue); background: #E7F0FE; }
+
+  /* Stats */
+
+  .post-stats {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 14px;
+    font-size: 13.5px;
+    color: var(--muted);
+  }
+
+  .reactions { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
+
+  .reaction-cluster { display: flex; flex: none; }
+  .reaction-cluster span {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    border: 2px solid #fff;
+    margin-left: -5px;
+    flex: none;
+  }
+  .reaction-cluster span:first-child { margin-left: 0; }
+  .reaction-cluster svg { width: 11px; height: 11px; display: block; }
+  .r-like { background: var(--like); }
+  .r-heart { background: var(--heart); }
+  .r-laugh { background: var(--laugh); }
+  .reaction-cluster[hidden] { display: none; }
+
+  .reaction-text {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .stats-right { flex: none; font-size: 13px; }
+  .stats-right[hidden] { display: none; }
+
+  /* Actions */
+
+  .post-actions {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    padding: 0 6px 2px;
+    border-top: 1px solid var(--line);
+    margin: 0 12px;
+  }
+
+  .action-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    height: 42px;
+    margin: 2px 2px;
+    border-radius: 8px;
+    font-size: 14.5px;
+    font-weight: 600;
+    color: var(--muted);
+    transition: background .15s ease, color .15s ease;
+  }
+  .action-btn:hover { background: var(--chip); }
+  .action-btn svg { width: 20px; height: 20px; flex: none; }
+  .action-btn.liked { color: var(--blue); }
+  .action-btn.liked svg path { fill: currentColor; }
+
+  /* Comments */
+
+  .post-comments { display: none; padding: 10px 14px 12px; border-top: 1px solid var(--line); }
+  .post-comments.open { display: block; }
+
+  .comment { display: flex; gap: 8px; margin-bottom: 9px; }
+  .comment-wrap { min-width: 0; }
+
+  .comment-bubble {
+    background: var(--chip);
+    border-radius: 14px;
+    padding: 8px 12px;
+    font-size: 14px;
+    line-height: 1.35;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+  .comment-name { display: block; margin-bottom: 1px; font-size: 13px; font-weight: 600; color: var(--ink); }
+  .comment-text { color: var(--ink); }
+  .comment-time { display: block; margin: 4px 0 0 12px; font-size: 12px; font-weight: 600; color: var(--muted); }
+
+  .comment-form { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+
+  .comment-input {
+    flex: 1;
+    min-width: 0;
+    height: 36px;
+    border-radius: 18px;
+    background: var(--chip);
+    border: 1px solid transparent;
+    padding: 0 14px;
+    font-family: inherit;
+    font-size: 14px;
+    color: var(--ink);
+    transition: background .15s ease, border-color .15s ease, box-shadow .15s ease;
+  }
+  .comment-input::placeholder { color: var(--muted); }
+  .comment-input:focus {
+    background: #fff;
+    border-color: #CCD0D5;
+    outline: none;
+    box-shadow: 0 0 0 3px rgba(24, 119, 242, .15);
+  }
+
+  .comment-send {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    color: var(--blue);
+    flex: none;
+  }
+  .comment-send:hover { background: var(--chip); }
+  .comment-send svg { width: 17px; height: 17px; }
+
+  .feed-end {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 14px 0 4px;
+    font-size: 12.5px;
+    color: #8A8D91;
+  }
+  .feed-end svg { width: 14px; height: 14px; }
+
+  /* ---------- Tab bar ---------- */
+
+  .tabbar {
+    position: relative;
+    z-index: 10;
+    flex: none;
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    align-items: center;
+    padding: 6px 4px calc(10px + env(safe-area-inset-bottom));
+    background: #fff;
+    border-top: 1px solid var(--line);
+  }
+
+  .tab {
+    position: relative;
+    height: 44px;
+    display: grid;
+    place-items: center;
+    color: #8A8D91;
+    border-radius: 10px;
+    transition: color .15s ease, background .15s ease;
+  }
+  .tab:hover { background: #F5F6F7; }
+  .tab svg { width: 26px; height: 26px; }
+  .tab.active { color: var(--blue); }
+  .tab .icon-fill { display: none; }
+  .tab.active .icon-outline { display: none; }
+  .tab.active .icon-fill { display: block; }
+  .tab .badge { top: 2px; right: 10px; }
+
+  /* ---------- Story viewer ---------- */
+
+  .story-viewer {
+    position: absolute;
+    inset: 0;
+    z-index: 50;
+    display: flex;
+    flex-direction: column;
+    background: #000;
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity .25s ease, visibility .25s ease;
+    overscroll-behavior: contain;
+  }
+  .story-viewer.open { opacity: 1; visibility: visible; }
+
+  .sv-bg { position: absolute; inset: 0; }
+  .sv-bg::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(120% 80% at 50% 12%, rgba(255, 255, 255, .16), transparent 60%);
+  }
+
+  .sv-vignette {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    pointer-events: none;
+    background: linear-gradient(180deg, rgba(0, 0, 0, .48), transparent 26%, transparent 52%, rgba(0, 0, 0, .74));
+  }
+
+  .sv-progress {
+    position: relative;
+    z-index: 3;
+    display: flex;
+    gap: 3px;
+    padding: 20px 12px 0;
+    flex: none;
+  }
+  .seg { flex: 1; height: 2.5px; border-radius: 2px; background: rgba(255, 255, 255, .32); overflow: hidden; }
+  .seg .fill { display: block; height: 100%; width: 0; background: #fff; }
+  .seg .fill.done { width: 100%; }
+  .seg .fill.run { animation: storyFill linear forwards; }
+
+  @keyframes storyFill { from { width: 0; } to { width: 100%; } }
+
+  .sv-head {
+    position: relative;
+    z-index: 3;
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px 8px 14px;
+  }
+  .sv-avatar { width: 34px; height: 34px; font-size: 12.5px; border: 1.5px solid rgba(255, 255, 255, .85); }
+  .sv-name { color: #fff; font-size: 14px; font-weight: 600; }
+  .sv-time { color: rgba(255, 255, 255, .72); font-size: 12px; }
+
+  .sv-close {
+    margin-left: auto;
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    color: #fff;
+    transition: background .15s ease;
+  }
+  .sv-close:hover { background: rgba(255, 255, 255, .14); }
+  .sv-close svg { width: 20px; height: 20px; }
+
+  .sv-stage {
+    position: relative;
+    z-index: 2;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    padding: 0 22px calc(36px + env(safe-area-inset-bottom));
+    pointer-events: none;
+  }
+
+  .sv-emoji {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    padding-bottom: 6%;
+  }
+
+  .sv-medallion {
+    width: 164px;
+    height: 164px;
+    border-radius: 50%;
+    overflow: hidden;
+    display: grid;
+    place-items: center;
+    font-size: 205px;
+    line-height: 1;
+    border: 3px solid rgba(255, 255, 255, .34);
+    background: rgba(255, 255, 255, .08);
+    box-shadow: 0 26px 70px rgba(0, 0, 0, .38);
+    transform: translateY(-8%);
+    animation: svEmoji .5s cubic-bezier(.2, .8, .3, 1) both;
+    user-select: none;
+  }
+
+  .sv-medallion.is-avatar {
+    font-size: 56px;
+    font-weight: 700;
+    letter-spacing: 2px;
+    color: #fff;
+    background: linear-gradient(140deg, #FFB86B, #E2557B);
+    border-color: rgba(255, 255, 255, .55);
+    text-shadow: 0 2px 10px rgba(0, 0, 0, .18);
+  }
+
+  .sv-medallion.has-art { font-size: 0; background: #12161C; }
+  .sv-medallion svg { width: 100%; height: 100%; display: block; }
+
+  @keyframes svEmoji {
+    from { opacity: 0; transform: translateY(-8%) scale(.84); }
+    to { opacity: 1; transform: translateY(-8%) scale(1); }
+  }
+
+  .sv-caption p {
+    color: #fff;
+    font-size: 21px;
+    font-weight: 600;
+    line-height: 1.3;
+    margin-bottom: 4px;
+    text-shadow: 0 2px 18px rgba(0, 0, 0, .45);
+  }
+  .sv-caption span { color: rgba(255, 255, 255, .75); font-size: 13px; }
+
+  .sv-tap { position: absolute; top: 0; bottom: 0; z-index: 2; background: transparent; }
+  .sv-tap--prev { left: 0; width: 32%; }
+  .sv-tap--next { right: 0; width: 68%; }
+
+  /* ---------- Compose sheet ---------- */
+
+  .sheet-backdrop {
+    position: absolute;
+    inset: 0;
+    z-index: 54;
+    background: rgba(0, 0, 0, .45);
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity .25s ease, visibility .25s ease;
+  }
+  .sheet-backdrop.open { opacity: 1; visibility: visible; }
+
+  .sheet {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 55;
+    background: #fff;
+    border-radius: 20px 20px 0 0;
+    padding: 10px 16px calc(20px + env(safe-area-inset-bottom));
+    transform: translateY(102%);
+    transition: transform .3s cubic-bezier(.2, .8, .25, 1);
+    display: flex;
+    flex-direction: column;
+    max-height: 88%;
+  }
+  .sheet.open { transform: translateY(0); }
+
+  .sheet-handle {
+    width: 38px;
+    height: 4px;
+    border-radius: 2px;
+    background: #DADDE1;
+    margin: 0 auto 10px;
+    flex: none;
+  }
+
+  .sheet-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+  .sheet-head h2 { font-size: 18px; font-weight: 700; }
+  .sheet-close {
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    color: var(--muted);
+    background: var(--chip);
+  }
+  .sheet-close:hover { background: var(--chip-hover); }
+  .sheet-close svg { width: 18px; height: 18px; }
+
+  .sheet-user { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+  .sheet-user strong { display: block; font-size: 14.5px; font-weight: 600; }
+  .sheet-visibility {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-top: 3px;
+    padding: 2px 8px;
+    border-radius: 6px;
+    background: var(--chip);
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+  }
+
+  .sheet textarea {
+    width: 100%;
+    border: 0;
+    resize: none;
+    font-family: inherit;
+    font-size: 17px;
+    line-height: 1.45;
+    min-height: 108px;
+    padding: 6px 0;
+    outline: none;
+    color: var(--ink);
+  }
+  .sheet textarea::placeholder { color: #8A8D91; }
+
+  .primary-btn {
+    margin-top: 8px;
+    height: 44px;
+    border-radius: 10px;
+    background: var(--blue);
+    color: #fff;
+    font-size: 15px;
+    font-weight: 700;
+    transition: background .15s ease;
+  }
+  .primary-btn:hover { background: var(--blue-deep); }
+  .primary-btn:disabled { background: var(--line); color: #8A8D91; cursor: default; }
+
+  /* ---------- Toast ---------- */
+
+  .toast {
+    position: absolute;
+    left: 50%;
+    bottom: 84px;
+    z-index: 60;
+    max-width: calc(100% - 48px);
+    padding: 10px 16px;
+    border-radius: 8px;
+    background: #1C1E21;
+    color: #fff;
+    font-size: 13.5px;
+    text-align: center;
+    opacity: 0;
+    transform: translate(-50%, 8px);
+    transition: opacity .22s ease, transform .22s ease;
+    pointer-events: none;
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+  /* ---------- Responsive ---------- */
+
+  @media (max-width: 480px) {
+    body { background: var(--bg); }
+    .stage {
+      display: block;
+      min-height: 100dvh;
+      padding: 0;
+      background: var(--bg);
+    }
+    .phone {
+      width: 100%;
+      height: 100dvh;
+      padding: 0;
+      border-radius: 0;
+      background: transparent;
+      box-shadow: none;
+    }
+    .phone::before, .phone::after { display: none; }
+    .phone-screen { border-radius: 0; }
+    .statusbar, .stage-note { display: none; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: .01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: .01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+</style>
+</head>
+<body>
+
+<div class="stage">
+  <div class="phone">
+    <div class="phone-screen">
+
+      <!-- Status bar -->
+      <div class="statusbar" aria-hidden="true">
+        <span>9:41</span>
+        <span class="island"></span>
+        <span class="status-icons">
+          <svg width="17" height="11" viewBox="0 0 17 11" fill="currentColor"><rect x="0" y="7" width="3" height="4" rx="1"/><rect x="4.6" y="5" width="3" height="6" rx="1"/><rect x="9.2" y="2.6" width="3" height="8.4" rx="1"/><rect x="13.8" y="0" width="3" height="11" rx="1"/></svg>
+          <svg width="16" height="12" viewBox="0 0 16 12" fill="currentColor"><path d="M8 2.2c2.3 0 4.4.9 6 2.4l-1.3 1.3A6.9 6.9 0 0 0 8 4.3c-1.8 0-3.4.6-4.7 1.6L2 4.6a8.6 8.6 0 0 1 6-2.4zm0 3.4c1.4 0 2.7.5 3.7 1.3l-1.3 1.3c-.65-.55-1.5-.9-2.4-.9s-1.75.35-2.4.9L4.3 6.9A5.5 5.5 0 0 1 8 5.6zm0 3.1c.7 0 1.3.25 1.8.7L8 11.2 6.2 9.4c.5-.45 1.1-.7 1.8-.7z"/></svg>
+          <svg width="25" height="12" viewBox="0 0 25 12"><rect x=".5" y=".5" width="21" height="11" rx="3.5" fill="none" stroke="currentColor" opacity=".4"/><rect x="2" y="2" width="16" height="8" rx="2" fill="currentColor"/><path d="M23 4v4c1.1-.3 1.6-1 1.6-2S24.1 4.3 23 4z" fill="currentColor" opacity=".5"/></svg>
+        </span>
+      </div>
+
+      <!-- Top bar -->
+      <header class="topbar">
+        <a class="logo" href="#" aria-label="Accueil Facebook">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M24 12.073C24 5.405 18.627 0 12 0S0 5.405 0 12.073C0 18.1 4.388 23.094 10.125 24v-8.437H7.078v-3.49h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.49h-2.796V24C19.612 23.094 24 18.1 24 12.073z"/></svg>
+          <span class="wordmark">facebook</span>
+        </a>
+        <div class="top-actions">
+          <button class="icon-btn" type="button" aria-label="Rechercher">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.1-4.1"/></svg>
+          </button>
+          <button class="icon-btn" type="button" aria-label="Messenger, 2 messages non lus">
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C6.48 2 2 6.13 2 11.42c0 2.96 1.35 5.6 3.66 7.35V22l3.35-1.84c.94.26 1.95.4 2.99.4 5.52 0 10-4.13 10-9.14S17.52 2 12 2zm1.1 12.35-2.55-2.72-4.98 2.72 5.48-5.82 2.61 2.72 4.92-2.72-5.48 5.82z"/></svg>
+            <span class="badge">2</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Feed -->
+      <main class="feed" id="feed">
+
+        <!-- Composer -->
+        <section class="composer" aria-label="Créer une publication">
+          <div class="composer-row">
+            <span class="avatar av-ad" aria-hidden="true">AD</span>
+            <button class="composer-input" id="composerBtn" type="button">Quoi de neuf, Aïcha ?</button>
+          </div>
+          <div class="composer-divider"></div>
+          <div class="composer-actions">
+            <button class="composer-action" type="button">
+              <svg class="ic-live" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><rect x="2.8" y="6.4" width="12.4" height="11.2" rx="2.6"/><path d="M15.2 10.4 21 7v10l-5.8-3.4z"/></svg>
+              En direct
+            </button>
+            <button class="composer-action" type="button">
+              <svg class="ic-photo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><rect x="2.8" y="4.4" width="18.4" height="15.2" rx="2.6"/><circle cx="8.4" cy="9.4" r="1.6"/><path d="m4.4 17.4 4.8-4.8 3.4 3.4 3-2.6 4 3.9"/></svg>
+              Photo/vidéo
+            </button>
+            <button class="composer-action" type="button">
+              <svg class="ic-smile" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="8.7"/><path d="M8.6 14.1a4.1 4.1 0 0 0 6.8 0"/><circle cx="9.2" cy="9.8" r=".95" fill="currentColor" stroke="none"/><circle cx="14.8" cy="9.8" r=".95" fill="currentColor" stroke="none"/></svg>
+              Sourire
+            </button>
+          </div>
+        </section>
+
+        <!-- Stories -->
+        <section class="stories" aria-label="Stories">
+          <button class="story story--own" type="button" data-story="0" aria-label="Ouvrir votre story">
+            <span class="story-bg sg-own"><span class="avatar story-big-avatar av-ad">AD</span></span>
+            <span class="story-shade"></span>
+            <span class="story-avatar"><span class="avatar av-ad">AD</span></span>
+            <span class="story-name">Votre story</span>
+          </button>
+          <button class="story" type="button" data-story="1" aria-label="Ouvrir la story de Fatou">
+            <span class="story-bg sg-1"><span class="story-emoji">
+              <svg viewBox="0 0 100 100" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+                <rect width="100" height="100" fill="#D9446B"/>
+                <g opacity=".16"><path d="M0 16h100v9H0zM0 34h100v9H0zM0 52h100v9H0zM0 70h100v9H0z" fill="#FFF3E0"/></g>
+                <circle cx="52" cy="62" r="21" fill="#F6A93B"/>
+                <circle cx="45" cy="56" r="6" fill="#FFD48A" opacity=".55"/>
+                <path d="M52 41c4-8 10-12 18-13-1 8-6 13-14 15z" fill="#3E8E5A"/>
+                <path d="M10 86c14-4 28-2 42 2 14 4 30 3 48-1v13H0V88z" fill="#7A2A66" opacity=".55"/>
+              </svg>
+            </span></span>
+            <span class="story-shade"></span>
+            <span class="story-avatar"><span class="avatar av-fn">FN</span></span>
+            <span class="story-name">Fatou</span>
+          </button>
+          <button class="story" type="button" data-story="2" aria-label="Ouvrir la story de Karim">
+            <span class="story-bg sg-2"><span class="story-emoji">
+              <svg viewBox="0 0 100 100" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+                <rect width="100" height="100" fill="#8E3B62"/>
+                <circle cx="62" cy="54" r="30" fill="#F3A45C" opacity=".45"/>
+                <circle cx="62" cy="54" r="15" fill="#FFE3B0"/>
+                <path d="M0 68c18-8 35-4 52 2 16 6 33 4 48-2v32H0z" fill="#5E2418"/>
+                <path d="M0 82c20-5 38 3 56 7 15 3 30 1 44-3v14H0z" fill="#3A1224"/>
+                <path d="M0 68c18-8 35-4 52 2 16 6 33 4 48-2" fill="none" stroke="#F4B27C" stroke-opacity=".5" stroke-width="1.2"/>
+              </svg>
+            </span></span>
+            <span class="story-shade"></span>
+            <span class="story-avatar"><span class="avatar av-kb">KB</span></span>
+            <span class="story-name">Karim</span>
+          </button>
+          <button class="story" type="button" data-story="3" aria-label="Ouvrir la story de Youssef">
+            <span class="story-bg sg-3"><span class="story-emoji">
+              <svg viewBox="0 0 100 100" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+                <rect width="100" height="100" fill="#2A7E9B"/>
+                <circle cx="50" cy="52" r="31" fill="#12171F"/>
+                <circle cx="50" cy="52" r="31" fill="none" stroke="#FFFFFF" stroke-opacity=".18"/>
+                <circle cx="50" cy="52" r="20" fill="none" stroke="#242C36" stroke-width="1.4"/>
+                <circle cx="50" cy="52" r="10" fill="#F3D6A6"/>
+                <circle cx="50" cy="52" r="2.6" fill="#12171F"/>
+                <path d="M83 16c7 11 7 24 0 35" fill="none" stroke="#7FD8D0" stroke-opacity=".45" stroke-width="1.6"/>
+              </svg>
+            </span></span>
+            <span class="story-shade"></span>
+            <span class="story-avatar"><span class="avatar av-yd">YD</span></span>
+            <span class="story-name">Youssef</span>
+          </button>
+          <button class="story" type="button" data-story="4" aria-label="Ouvrir la story d’Awa">
+            <span class="story-bg sg-4"><span class="story-emoji">
+              <svg viewBox="0 0 100 100" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+                <rect width="100" height="100" fill="#4E9E5A"/>
+                <circle cx="72" cy="30" r="12" fill="#FFF1C9"/>
+                <path d="M0 58c14 0 14-10 28-10s14 10 28 10 14-10 28-10 14 10 16 10v42H0z" fill="#B4DE7A" opacity=".5"/>
+                <path d="M0 72c16 0 16-9 32-9s16 9 32 9 16-9 32-9 4 9 4 9v28H0z" fill="#1C5340" opacity=".6"/>
+                <path d="M0 86c18 0 18-8 36-8s18 8 36 8 18-8 28-8v22H0z" fill="#123B2C" opacity=".75"/>
+              </svg>
+            </span></span>
+            <span class="story-shade"></span>
+            <span class="story-avatar"><span class="avatar av-aw">AW</span></span>
+            <span class="story-name">Awa</span>
+          </button>
+        </section>
+
+        <div class="posts" id="posts">
+
+          <!-- Post 1 -->
+          <article class="post" data-comments="9" data-shares="2">
+            <header class="post-head">
+              <span class="avatar av-fn" aria-hidden="true">FN</span>
+              <div class="post-id">
+                <div class="post-name">Fatou Ndiaye</div>
+                <div class="post-meta">
+                  1 h ·
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.4 9.4h17.2M3.4 14.6h17.2M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg>
+                </div>
+              </div>
+              <button class="more-btn" type="button" aria-label="Plus d’options">
+                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
+              </button>
+            </header>
+            <p class="post-text">Samedi matin au marché de Sandaga. Les mangues sont arrivées, et avec elles toute l’odeur de l’enfance. 🥭</p>
+            <div class="post-stats">
+              <div class="reactions">
+                <div class="reaction-cluster">
+                  <span class="r-like" aria-hidden="true"><svg viewBox="0 0 16 16" fill="#fff"><path d="M2 8.6h2.4V14H2zM5.4 13.4V7.4L7.6 3a1.1 1.1 0 0 1 2 .8l-.6 3h3.5a1.4 1.4 0 0 1 1.36 1.8l-1 3.6a1.6 1.6 0 0 1-1.54 1.2z"/></svg></span>
+                  <span class="r-heart" aria-hidden="true"><svg viewBox="0 0 16 16" fill="#fff"><path d="M8 14 3.2 9.5A3 3 0 0 1 8 5.3a3 3 0 0 1 4.8 4.2L8 14z"/></svg></span>
+                  <span class="r-laugh" aria-hidden="true"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="#fff"/><circle cx="5.6" cy="6.3" r=".95" fill="#F7B125"/><circle cx="10.4" cy="6.3" r=".95" fill="#F7B125"/><path d="M4.7 9.1a3.5 3.5 0 0 0 6.6 0z" fill="#F7B125"/></svg></span>
+                </div>
+                <span class="reaction-text" data-reaction-text data-base="Awa Traoré et 47 autres personnes">Awa Traoré et 47 autres personnes</span>
+              </div>
+              <span class="stats-right" data-meta>9 commentaires · 2 partages</span>
+            </div>
+            <div class="post-actions">
+              <button class="action-btn" type="button" data-like aria-pressed="false">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M7.4 21.4H5.8A2.3 2.3 0 0 1 3.5 19V13a2.3 2.3 0 0 1 2.3-2.3h1.6v10.7zM9.4 20.6V10.1l2.6-5.7a1.5 1.5 0 0 1 2.75 1.12l-1.05 3.78h4a2.2 2.2 0 0 1 2.12 2.75l-1.37 6.3a2.4 2.4 0 0 1-2.35 1.9H9.4z"/></svg>
+                J’aime
+              </button>
+              <button class="action-btn" type="button" data-comment-toggle aria-expanded="false" aria-controls="comments-1">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.8a8.3 8.3 0 0 1-8.9 8.3 9.4 9.4 0 0 1-2.8-.4L4 21.4l1.2-4.7A8.3 8.3 0 1 1 21 11.8z"/></svg>
+                Commenter
+              </button>
+              <button class="action-btn" type="button" data-share>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M13.6 5.6 21 12l-7.4 6.4v-3.8c-5 0-8.1 1.6-10.4 5 .2-5.9 3.7-9.6 10.4-10.1V5.6z"/></svg>
+                Partager
+              </button>
+            </div>
+            <section class="post-comments" id="comments-1" aria-label="Commentaires">
+              <div class="comment-list">
+                <div class="comment">
+                  <span class="avatar sm av-aw" aria-hidden="true">AW</span>
+                  <div class="comment-wrap">
+                    <div class="comment-bubble"><span class="comment-name">Awa Traoré</span><span class="comment-text">Les meilleures mangues de Dakar, sans discussion.</span></div>
+                    <span class="comment-time">45 min</span>
+                  </div>
+                </div>
+                <div class="comment">
+                  <span class="avatar sm av-kb" aria-hidden="true">KB</span>
+                  <div class="comment-wrap">
+                    <div class="comment-bubble"><span class="comment-name">Karim Benali</span><span class="comment-text">Garde-m’en une caisse, j’arrive. 😄</span></div>
+                    <span class="comment-time">30 min</span>
+                  </div>
+                </div>
+              </div>
+              <form class="comment-form">
+                <span class="avatar sm av-ad" aria-hidden="true">AD</span>
+                <input class="comment-input" type="text" placeholder="Écrivez un commentaire…" aria-label="Écrire un commentaire">
+                <button class="comment-send" type="submit" aria-label="Envoyer le commentaire">
+                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3.4 20.4 21 12 3.4 3.6 3 10l12 2-12 2z"/></svg>
+                </button>
+              </form>
+            </section>
+          </article>
+
+          <!-- Post 2 -->
+          <article class="post" data-comments="24" data-shares="11">
+            <header class="post-head">
+              <span class="avatar av-kb" aria-hidden="true">KB</span>
+              <div class="post-id">
+                <div class="post-name">Karim Benali</div>
+                <div class="post-meta">
+                  2 h ·
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.4 9.4h17.2M3.4 14.6h17.2M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg>
+                </div>
+              </div>
+              <button class="more-btn" type="button" aria-label="Plus d’options">
+                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
+              </button>
+            </header>
+            <p class="post-text">Fin de journée sur les dunes d’Essaouira. Le vent a effacé toutes les traces, comme prévu.</p>
+            <div class="post-media">
+              <svg class="scene" viewBox="0 0 600 400" preserveAspectRatio="xMidYMid slice" role="img" aria-label="Coucher de soleil sur les dunes d’Essaouira">
+                <defs>
+                  <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0" stop-color="#2A1B4A"/>
+                    <stop offset=".45" stop-color="#8E3B62"/>
+                    <stop offset=".72" stop-color="#E0705A"/>
+                    <stop offset="1" stop-color="#F3A45C"/>
+                  </linearGradient>
+                  <linearGradient id="dune1" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0" stop-color="#B0513F"/><stop offset="1" stop-color="#6D2A33"/>
+                  </linearGradient>
+                  <linearGradient id="dune2" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0" stop-color="#7C3440"/><stop offset="1" stop-color="#42182C"/>
+                  </linearGradient>
+                  <linearGradient id="dune3" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0" stop-color="#4E2033"/><stop offset="1" stop-color="#220D1E"/>
+                  </linearGradient>
+                  <radialGradient id="glow" cx=".5" cy=".5" r=".5">
+                    <stop offset="0" stop-color="#FFD79A" stop-opacity=".85"/>
+                    <stop offset="1" stop-color="#FFD79A" stop-opacity="0"/>
+                  </radialGradient>
+                </defs>
+                <rect width="600" height="400" fill="url(#sky)"/>
+                <circle cx="438" cy="196" r="130" fill="url(#glow)"/>
+                <circle cx="438" cy="196" r="46" fill="#FFE3B0"/>
+                <path d="M0 258C120 224 210 246 300 262 400 280 500 246 600 258v142H0z" fill="url(#dune1)"/>
+                <path d="M0 300c130-30 250 0 360 12 110 12 180-12 240-6v94H0z" fill="url(#dune2)"/>
+                <path d="M0 348c140-24 260 4 380 12 100 6 170-8 220-4v44H0z" fill="url(#dune3)"/>
+                <path d="M0 258C120 224 210 246 300 262 400 280 500 246 600 258" stroke="#F4B27C" stroke-opacity=".35" stroke-width="2" fill="none"/>
+                <path d="M0 300c130-30 250 0 360 12 110 12 180-12 240-6" stroke="#E88E6A" stroke-opacity=".22" stroke-width="2" fill="none"/>
+                <path d="M92 168q10-8 20 0M116 158q9-7 18 0M104 178q8-6 16 0" stroke="#2A1B4A" stroke-width="3" fill="none" stroke-linecap="round" opacity=".55"/>
+              </svg>
+              <div class="heart-burst" aria-hidden="true">
+                <svg viewBox="0 0 24 24"><path d="M2 21h4V9H2v12zm20.5-11.2c0-.9-.7-1.6-1.6-1.6h-5.1l.8-3.8v-.3c0-.35-.15-.68-.38-.92L15.4 3 9.2 9.2c-.4.38-.6.88-.6 1.4v8.6c0 .9.7 1.6 1.6 1.6h7.2c.66 0 1.23-.4 1.47-1l2.4-5.5c.08-.2.13-.4.13-.6v-1z"/></svg>
+              </div>
+            </div>
+            <div class="post-stats">
+              <div class="reactions">
+                <div class="reaction-cluster">
+                  <span class="r-like" aria-hidden="true"><svg viewBox="0 0 16 16" fill="#fff"><path d="M2 8.6h2.4V14H2zM5.4 13.4V7.4L7.6 3a1.1 1.1 0 0 1 2 .8l-.6 3h3.5a1.4 1.4 0 0 1 1.36 1.8l-1 3.6a1.6 1.6 0 0 1-1.54 1.2z"/></svg></span>
+                  <span class="r-heart" aria-hidden="true"><svg viewBox="0 0 16 16" fill="#fff"><path d="M8 14 3.2 9.5A3 3 0 0 1 8 5.3a3 3 0 0 1 4.8 4.2L8 14z"/></svg></span>
+                  <span class="r-laugh" aria-hidden="true"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="#fff"/><circle cx="5.6" cy="6.3" r=".95" fill="#F7B125"/><circle cx="10.4" cy="6.3" r=".95" fill="#F7B125"/><path d="M4.7 9.1a3.5 3.5 0 0 0 6.6 0z" fill="#F7B125"/></svg></span>
+                </div>
+                <span class="reaction-text" data-reaction-text data-base="Fatou Ndiaye et 128 autres personnes">Fatou Ndiaye et 128 autres personnes</span>
+              </div>
+              <span class="stats-right" data-meta>24 commentaires · 11 partages</span>
+            </div>
+            <div class="post-actions">
+              <button class="action-btn" type="button" data-like aria-pressed="false">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M7.4 21.4H5.8A2.3 2.3 0 0 1 3.5 19V13a2.3 2.3 0 0 1 2.3-2.3h1.6v10.7zM9.4 20.6V10.1l2.6-5.7a1.5 1.5 0 0 1 2.75 1.12l-1.05 3.78h4a2.2 2.2 0 0 1 2.12 2.75l-1.37 6.3a2.4 2.4 0 0 1-2.35 1.9H9.4z"/></svg>
+                J’aime
+              </button>
+              <button class="action-btn" type="button" data-comment-toggle aria-expanded="false" aria-controls="comments-2">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.8a8.3 8.3 0 0 1-8.9 8.3 9.4 9.4 0 0 1-2.8-.4L4 21.4l1.2-4.7A8.3 8.3 0 1 1 21 11.8z"/></svg>
+                Commenter
+              </button>
+              <button class="action-btn" type="button" data-share>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M13.6 5.6 21 12l-7.4 6.4v-3.8c-5 0-8.1 1.6-10.4 5 .2-5.9 3.7-9.6 10.4-10.1V5.6z"/></svg>
+                Partager
+              </button>
+            </div>
+            <section class="post-comments" id="comments-2" aria-label="Commentaires">
+              <div class="comment-list">
+                <div class="comment">
+                  <span class="avatar sm av-aw" aria-hidden="true">AW</span>
+                  <div class="comment-wrap">
+                    <div class="comment-bubble"><span class="comment-name">Awa Traoré</span><span class="comment-text">Cette lumière… on dirait une peinture. 😍</span></div>
+                    <span class="comment-time">1 h</span>
+                  </div>
+                </div>
+              </div>
+              <form class="comment-form">
+                <span class="avatar sm av-ad" aria-hidden="true">AD</span>
+                <input class="comment-input" type="text" placeholder="Écrivez un commentaire…" aria-label="Écrire un commentaire">
+                <button class="comment-send" type="submit" aria-label="Envoyer le commentaire">
+                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3.4 20.4 21 12 3.4 3.6 3 10l12 2-12 2z"/></svg>
+                </button>
+              </form>
+            </section>
+          </article>
+
+          <!-- Post 3 -->
+          <article class="post" data-comments="6" data-shares="4">
+            <header class="post-head">
+              <span class="avatar av-yd" aria-hidden="true">YD</span>
+              <div class="post-id">
+                <div class="post-name">Youssef Diop</div>
+                <div class="post-meta">
+                  3 h ·
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.4 9.4h17.2M3.4 14.6h17.2M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg>
+                </div>
+              </div>
+              <button class="more-btn" type="button" aria-label="Plus d’options">
+                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
+              </button>
+            </header>
+            <p class="post-text">On remet ça dimanche ? Les vinyles sont déjà choisis.</p>
+            <div class="event">
+              <div class="event-cover">
+                <div class="event-date"><span class="dow">DIM</span><span class="day">2 NOV</span></div>
+              </div>
+              <div class="event-body">
+                <div class="event-title">Brunch &amp; vinyles — Café Lumière</div>
+                <div class="event-meta">Café Lumière · Dakar · <span data-interest-count>32</span> personnes intéressées</div>
+                <div class="event-actions">
+                  <button class="event-btn" type="button" data-interest>Intéressé(e)</button>
+                  <button class="event-btn" type="button" data-share>Partager</button>
+                </div>
+              </div>
+            </div>
+            <div class="post-stats">
+              <div class="reactions">
+                <div class="reaction-cluster">
+                  <span class="r-like" aria-hidden="true"><svg viewBox="0 0 16 16" fill="#fff"><path d="M2 8.6h2.4V14H2zM5.4 13.4V7.4L7.6 3a1.1 1.1 0 0 1 2 .8l-.6 3h3.5a1.4 1.4 0 0 1 1.36 1.8l-1 3.6a1.6 1.6 0 0 1-1.54 1.2z"/></svg></span>
+                  <span class="r-heart" aria-hidden="true"><svg viewBox="0 0 16 16" fill="#fff"><path d="M8 14 3.2 9.5A3 3 0 0 1 8 5.3a3 3 0 0 1 4.8 4.2L8 14z"/></svg></span>
+                  <span class="r-laugh" aria-hidden="true"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="#fff"/><circle cx="5.6" cy="6.3" r=".95" fill="#F7B125"/><circle cx="10.4" cy="6.3" r=".95" fill="#F7B125"/><path d="M4.7 9.1a3.5 3.5 0 0 0 6.6 0z" fill="#F7B125"/></svg></span>
+                </div>
+                <span class="reaction-text" data-reaction-text data-base="Awa Traoré et 19 autres personnes">Awa Traoré et 19 autres personnes</span>
+              </div>
+              <span class="stats-right" data-meta>6 commentaires · 4 partages</span>
+            </div>
+            <div class="post-actions">
+              <button class="action-btn" type="button" data-like aria-pressed="false">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M7.4 21.4H5.8A2.3 2.3 0 0 1 3.5 19V13a2.3 2.3 0 0 1 2.3-2.3h1.6v10.7zM9.4 20.6V10.1l2.6-5.7a1.5 1.5 0 0 1 2.75 1.12l-1.05 3.78h4a2.2 2.2 0 0 1 2.12 2.75l-1.37 6.3a2.4 2.4 0 0 1-2.35 1.9H9.4z"/></svg>
+                J’aime
+              </button>
+              <button class="action-btn" type="button" data-comment-toggle aria-expanded="false" aria-controls="comments-3">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.8a8.3 8.3 0 0 1-8.9 8.3 9.4 9.4 0 0 1-2.8-.4L4 21.4l1.2-4.7A8.3 8.3 0 1 1 21 11.8z"/></svg>
+                Commenter
+              </button>
+              <button class="action-btn" type="button" data-share>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M13.6 5.6 21 12l-7.4 6.4v-3.8c-5 0-8.1 1.6-10.4 5 .2-5.9 3.7-9.6 10.4-10.1V5.6z"/></svg>
+                Partager
+              </button>
+            </div>
+            <section class="post-comments" id="comments-3" aria-label="Commentaires">
+              <div class="comment-list"></div>
+              <form class="comment-form">
+                <span class="avatar sm av-ad" aria-hidden="true">AD</span>
+                <input class="comment-input" type="text" placeholder="Écrivez un commentaire…" aria-label="Écrire un commentaire">
+                <button class="comment-send" type="submit" aria-label="Envoyer le commentaire">
+                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3.4 20.4 21 12 3.4 3.6 3 10l12 2-12 2z"/></svg>
+                </button>
+              </form>
+            </section>
+          </article>
+
+        </div>
+
+        <p class="feed-end">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+          Vous êtes à jour.
+        </p>
+
+      </main>
+
+      <!-- Tab bar -->
+      <nav class="tabbar" aria-label="Navigation principale">
+        <button class="tab active" type="button" id="tabHome" data-label="Accueil" aria-current="page" aria-label="Accueil">
+          <svg class="icon-outline" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" aria-hidden="true"><path d="M3.6 10.3 12 3.2l8.4 7.1V20a1.4 1.4 0 0 1-1.4 1.4h-4.4v-6.1H9.4v6.1H5A1.4 1.4 0 0 1 3.6 20v-9.7z"/></svg>
+          <svg class="icon-fill" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M11.03 2.6a1.5 1.5 0 0 1 1.94 0l8.2 6.8c.37.31.58.77.58 1.26V20a2 2 0 0 1-2 2h-4.1v-5.6a1.4 1.4 0 0 0-1.4-1.4h-3.5a1.4 1.4 0 0 0-1.4 1.4V22H5.25a2 2 0 0 1-2-2v-9.34c0-.49.21-.95.58-1.26l8.2-6.8z"/></svg>
+        </button>
+        <button class="tab" type="button" data-label="Amis" aria-label="Amis">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8.2" r="3.4"/><path d="M2.8 19.4c.5-3.1 3-5.2 6.2-5.2s5.7 2.1 6.2 5.2"/><path d="M15.9 5.3a3.3 3.3 0 0 1 0 5.9"/><path d="M17.3 14.6c2.3.5 3.9 2.2 4.2 4.5"/></svg>
+        </button>
+        <button class="tab" type="button" data-label="Watch" aria-label="Watch">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" aria-hidden="true"><rect x="2.6" y="5.2" width="18.8" height="13.6" rx="4"/><path d="M10.3 9.2v5.6l4.7-2.8z" fill="currentColor" stroke="none"/></svg>
+        </button>
+        <button class="tab" type="button" data-label="Marketplace" aria-label="Marketplace">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.1 9.6 5.3 4.9a1.5 1.5 0 0 1 1.45-1.13h10.5A1.5 1.5 0 0 1 18.7 4.9l1.2 4.7"/><path d="M4.1 9.6h15.8v8.8a1.9 1.9 0 0 1-1.9 1.9H6a1.9 1.9 0 0 1-1.9-1.9V9.6z"/><path d="M9.4 20.3v-5.2h5.2v5.2"/></svg>
+        </button>
+        <button class="tab" type="button" data-label="Notifications" aria-label="Notifications, 3 nouvelles">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9.6a6 6 0 1 1 12 0c0 3.1.6 4.9 1.6 6.2.45.58.04 1.6-.7 1.6H5.1c-.74 0-1.15-1.02-.7-1.6C5.4 14.5 6 12.7 6 9.6z"/><path d="M10 19.9a2.1 2.1 0 0 0 4 0"/></svg>
+          <span class="badge">3</span>
+        </button>
+        <button class="tab" type="button" data-label="Menu" aria-label="Menu">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true"><path d="M4 7.2h16M4 12h16M4 16.8h16"/></svg>
+        </button>
+      </nav>
+
+      <!-- Story viewer -->
+      <div class="story-viewer" id="storyViewer" role="dialog" aria-modal="true" aria-label="Stories" aria-hidden="true">
+        <div class="sv-bg sg-1" id="svBg"></div>
+        <div class="sv-vignette"></div>
+
+        <div class="sv-progress" id="svProgress"></div>
+
+        <div class="sv-head">
+          <span class="avatar sv-avatar" id="svAvatar">FN</span>
+          <span class="sv-name" id="svName">Fatou</span>
+          <span class="sv-time" id="svTime">Il y a 2 h</span>
+          <button class="sv-close" type="button" id="svClose" aria-label="Fermer les stories">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+          </button>
+        </div>
+
+        <div class="sv-stage">
+          <div class="sv-emoji"><span class="sv-medallion" id="svEmoji">🌅</span></div>
+          <div class="sv-caption">
+            <p id="svCaption"></p>
+            <span id="svSub"></span>
+          </div>
+        </div>
+
+        <button class="sv-tap sv-tap--prev" type="button" id="svPrev" aria-label="Story précédente"></button>
+        <button class="sv-tap sv-tap--next" type="button" id="svNext" aria-label="Story suivante"></button>
+      </div>
+
+      <!-- Compose sheet -->
+      <div class="sheet-backdrop" id="sheetBackdrop"></div>
+      <div class="sheet" id="composeSheet" role="dialog" aria-modal="true" aria-label="Créer une publication" aria-hidden="true">
+        <div class="sheet-handle"></div>
+        <div class="sheet-head">
+          <h2>Créer une publication</h2>
+          <button class="sheet-close" type="button" id="sheetClose" aria-label="Fermer">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+          </button>
+        </div>
+        <div class="sheet-user">
+          <span class="avatar av-ad" aria-hidden="true">AD</span>
+          <div>
+            <strong>Aïcha Diallo</strong>
+            <span class="sheet-visibility">
+              <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.4 9.4h17.2M3.4 14.6h17.2M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg>
+              Public
+            </span>
+          </div>
+        </div>
+        <textarea id="composeInput" placeholder="Quoi de neuf, Aïcha ?" aria-label="Texte de la publication"></textarea>
+        <button class="primary-btn" type="button" id="publishBtn" disabled>Publier</button>
+      </div>
+
+      <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+    </div>
+  </div>
+
+  <p class="stage-note">
+    Maquette d’interface · exemple non affilié à Meta<br>
+    <span>Stories cliquables · double-tap sur la photo · commentaires et réactions actifs</span>
+  </p>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var $ = function (sel, root) { return (root || document).querySelector(sel); };
+  var $$ = function (sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); };
+  var reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  var feed = $('#feed');
+  var posts = $('#posts');
+  var toast = $('#toast');
+  var toastTimer = null;
+
+  function showToast(message) {
+    toast.textContent = message;
+    toast.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { toast.classList.remove('show'); }, 2300);
+  }
+
+  function copyLink() {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(window.location.href).then(function () {
+        showToast('Lien copié dans le presse-papiers');
+      }, function () {
+        showToast('Impossible de copier le lien');
+      });
+    } else {
+      showToast('Copie du lien indisponible dans ce navigateur');
+    }
+  }
+
+  /* ---------- Stories ---------- */
+
+  var stories = [
+    { name: 'Votre story', initials: 'AD', avatar: 'av-ad', grad: 'sg-own', time: 'Il y a 10 min', caption: 'Playlist du matin, volume à fond.' },
+    { name: 'Fatou Ndiaye', initials: 'FN', avatar: 'av-fn', grad: 'sg-1', time: 'Il y a 2 h', caption: 'Marché de Sandaga, 7 h du matin.' },
+    { name: 'Karim Benali', initials: 'KB', avatar: 'av-kb', grad: 'sg-2', time: 'Il y a 3 h', caption: 'Dunes d’Essaouira, juste avant la nuit.' },
+    { name: 'Youssef Diop', initials: 'YD', avatar: 'av-yd', grad: 'sg-3', time: 'Il y a 5 h', caption: 'Brunch & vinyles, dimanche 2 novembre.' },
+    { name: 'Awa Traoré', initials: 'AW', avatar: 'av-aw', grad: 'sg-4', time: 'Il y a 6 h', caption: 'Footing au bord de l’eau. 8 km et zéro excuse.' }
+  ];
+
+  var viewer = $('#storyViewer');
+  var svBg = $('#svBg');
+  var svProgress = $('#svProgress');
+  var svAvatar = $('#svAvatar');
+  var svName = $('#svName');
+  var svTime = $('#svTime');
+  var svEmoji = $('#svEmoji');
+  var svCaption = $('#svCaption');
+  var svSub = $('#svSub');
+  var STORY_MS = 5000;
+  var current = 0;
+  var timer = null;
+  var lastFocus = null;
+
+  function renderStory(index) {
+    var s = stories[index];
+    svBg.className = 'sv-bg ' + s.grad;
+    svAvatar.className = 'avatar sv-avatar ' + s.avatar;
+    svAvatar.textContent = s.initials;
+    svName.textContent = s.name;
+    svTime.textContent = s.time;
+    var art = document.querySelector('.story[data-story="' + index + '"] .story-emoji svg');
+    svEmoji.innerHTML = '';
+    svEmoji.classList.toggle('has-art', !!art);
+    svEmoji.classList.toggle('is-avatar', !art);
+    if (art) {
+      svEmoji.appendChild(art.cloneNode(true));
+    } else {
+      svEmoji.textContent = s.initials;
+    }
+    svCaption.textContent = s.caption;
+    svSub.textContent = s.time;
+
+    var html = '';
+    for (var i = 0; i < stories.length; i++) {
+      var done = i < index || (reduceMotion && i <= index);
+      html += '<div class="seg"><span class="fill' + (done ? ' done' : '') + '"></span></div>';
+    }
+    svProgress.innerHTML = html;
+
+    if (!reduceMotion) {
+      var fill = svProgress.children[index].firstElementChild;
+      fill.classList.add('run');
+      fill.style.animationDuration = STORY_MS + 'ms';
+    }
+
+    clearTimeout(timer);
+    if (!reduceMotion) {
+      timer = setTimeout(nextStory, STORY_MS);
+    }
+  }
+
+  function openStory(index, trigger) {
+    lastFocus = trigger || null;
+    current = index;
+    viewer.classList.add('open');
+    viewer.setAttribute('aria-hidden', 'false');
+    renderStory(current);
+  }
+
+  function closeStory() {
+    viewer.classList.remove('open');
+    viewer.setAttribute('aria-hidden', 'true');
+    clearTimeout(timer);
+    if (lastFocus && typeof lastFocus.focus === 'function') lastFocus.focus();
+  }
+
+  function nextStory() {
+    if (current + 1 < stories.length) {
+      current += 1;
+      renderStory(current);
+    } else {
+      closeStory();
+    }
+  }
+
+  function prevStory() {
+    if (current > 0) {
+      current -= 1;
+      renderStory(current);
+    } else {
+      renderStory(current);
+    }
+  }
+
+  $$('.story').forEach(function (tile) {
+    tile.addEventListener('click', function () {
+      openStory(parseInt(tile.getAttribute('data-story'), 10), tile);
+    });
+  });
+
+  $('#svClose').addEventListener('click', closeStory);
+  $('#svNext').addEventListener('click', nextStory);
+  $('#svPrev').addEventListener('click', prevStory);
+
+  document.addEventListener('keydown', function (e) {
+    if (viewer.classList.contains('open')) {
+      if (e.key === 'Escape') closeStory();
+      else if (e.key === 'ArrowRight') nextStory();
+      else if (e.key === 'ArrowLeft') prevStory();
+    } else if (sheet.classList.contains('open')) {
+      if (e.key === 'Escape') closeSheet();
+    }
+  });
+
+  /* ---------- Posts ---------- */
+
+  function plural(count, one, many) {
+    return count + ' ' + (count > 1 ? many : one);
+  }
+
+  function bindPost(post) {
+    var likeBtn = $('[data-like]', post);
+    var reactionText = $('[data-reaction-text]', post);
+    var base = reactionText.getAttribute('data-base') || '';
+    var initialText = reactionText.textContent;
+    var cluster = $('.reaction-cluster', post);
+    var meta = $('[data-meta]', post);
+    var commentCount = parseInt(post.getAttribute('data-comments'), 10) || 0;
+    var shareCount = parseInt(post.getAttribute('data-shares'), 10) || 0;
+    var liked = false;
+
+    if (!base) cluster.hidden = true;
+
+    function refreshMeta() {
+      if (!commentCount && !shareCount) {
+        meta.hidden = true;
+        return;
+      }
+      var parts = [];
+      if (commentCount) parts.push(plural(commentCount, 'commentaire', 'commentaires'));
+      if (shareCount) parts.push(plural(shareCount, 'partage', 'partages'));
+      meta.hidden = false;
+      meta.textContent = parts.join(' · ');
+    }
+    refreshMeta();
+
+    function setLiked(value) {
+      liked = value;
+      likeBtn.classList.toggle('liked', liked);
+      likeBtn.setAttribute('aria-pressed', String(liked));
+      if (base) {
+        reactionText.textContent = liked ? 'Vous, ' + base : initialText;
+      } else {
+        reactionText.textContent = liked ? 'Vous' : 'Soyez la première personne à réagir';
+        cluster.hidden = !liked;
+      }
+    }
+
+    likeBtn.addEventListener('click', function () { setLiked(!liked); });
+
+    var media = $('.post-media', post);
+    if (media) {
+      media.addEventListener('dblclick', function () {
+        if (!liked) setLiked(true);
+        var burst = $('.heart-burst', media);
+        burst.classList.remove('pop');
+        void burst.offsetWidth;
+        burst.classList.add('pop');
+      });
+    }
+
+    var commentBtn = $('[data-comment-toggle]', post);
+    var commentSection = $('.post-comments', post);
+    var commentList = $('.comment-list', commentSection);
+    var form = $('.comment-form', commentSection);
+    var input = $('.comment-input', commentSection);
+
+    commentBtn.addEventListener('click', function () {
+      var open = commentSection.classList.toggle('open');
+      commentBtn.setAttribute('aria-expanded', String(open));
+      if (open) input.focus();
+    });
+
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var text = input.value.trim();
+      if (!text) return;
+
+      var el = document.createElement('div');
+      el.className = 'comment';
+      el.innerHTML =
+        '<span class="avatar sm av-ad" aria-hidden="true">AD</span>' +
+        '<div class="comment-wrap">' +
+          '<div class="comment-bubble"><span class="comment-name">Vous</span><span class="comment-text"></span></div>' +
+          '<span class="comment-time">À l’instant</span>' +
+        '</div>';
+      $('.comment-text', el).textContent = text;
+      commentList.prepend(el);
+      input.value = '';
+      commentCount += 1;
+      refreshMeta();
+    });
+
+    $$('[data-share]', post).forEach(function (btn) {
+      btn.addEventListener('click', copyLink);
+    });
+  }
+
+  $$('.post').forEach(bindPost);
+
+  /* Event interest */
+
+  var interestBtn = $('[data-interest]');
+  var interestCount = $('[data-interest-count]');
+  if (interestBtn) {
+    var interested = false;
+    interestBtn.addEventListener('click', function () {
+      interested = !interested;
+      interestBtn.classList.toggle('on', interested);
+      interestBtn.textContent = interested ? 'Intéressé(e) ✓' : 'Intéressé(e)';
+      interestCount.textContent = interested ? '33' : '32';
+    });
+  }
+
+  /* ---------- Compose sheet ---------- */
+
+  var sheet = $('#composeSheet');
+  var backdrop = $('#sheetBackdrop');
+  var composeBtn = $('#composerBtn');
+  var sheetClose = $('#sheetClose');
+  var composeInput = $('#composeInput');
+  var publishBtn = $('#publishBtn');
+
+  function openSheet() {
+    sheet.classList.add('open');
+    backdrop.classList.add('open');
+    sheet.setAttribute('aria-hidden', 'false');
+    setTimeout(function () { composeInput.focus(); }, reduceMotion ? 0 : 120);
+  }
+
+  function closeSheet() {
+    sheet.classList.remove('open');
+    backdrop.classList.remove('open');
+    sheet.setAttribute('aria-hidden', 'true');
+    composeBtn.focus();
+  }
+
+  composeBtn.addEventListener('click', openSheet);
+  sheetClose.addEventListener('click', closeSheet);
+  backdrop.addEventListener('click', closeSheet);
+
+  composeInput.addEventListener('input', function () {
+    publishBtn.disabled = composeInput.value.trim().length === 0;
+  });
+
+  publishBtn.addEventListener('click', function () {
+    var text = composeInput.value.trim();
+    if (!text) return;
+
+    var post = document.createElement('article');
+    post.className = 'post';
+    post.setAttribute('data-comments', '0');
+    post.setAttribute('data-shares', '0');
+    post.innerHTML =
+      '<header class="post-head">' +
+        '<span class="avatar av-ad" aria-hidden="true">AD</span>' +
+        '<div class="post-id">' +
+          '<div class="post-name">Aïcha Diallo</div>' +
+          '<div class="post-meta">À l’instant ·' +
+            '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.4 9.4h17.2M3.4 14.6h17.2M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg>' +
+          '</div>' +
+        '</div>' +
+        '<button class="more-btn" type="button" aria-label="Plus d’options">' +
+          '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>' +
+        '</button>' +
+      '</header>' +
+      '<p class="post-text"></p>' +
+      '<div class="post-stats">' +
+        '<div class="reactions">' +
+          '<div class="reaction-cluster">' +
+            '<span class="r-like" aria-hidden="true"><svg viewBox="0 0 16 16" fill="#fff"><path d="M2 8.6h2.4V14H2zM5.4 13.4V7.4L7.6 3a1.1 1.1 0 0 1 2 .8l-.6 3h3.5a1.4 1.4 0 0 1 1.36 1.8l-1 3.6a1.6 1.6 0 0 1-1.54 1.2z"/></svg></span>' +
+            '<span class="r-heart" aria-hidden="true"><svg viewBox="0 0 16 16" fill="#fff"><path d="M8 14 3.2 9.5A3 3 0 0 1 8 5.3a3 3 0 0 1 4.8 4.2L8 14z"/></svg></span>' +
+          '</div>' +
+          '<span class="reaction-text" data-reaction-text data-base="">Soyez la première personne à réagir</span>' +
+        '</div>' +
+        '<span class="stats-right" data-meta>0 commentaire · 0 partage</span>' +
+      '</div>' +
+      '<div class="post-actions">' +
+        '<button class="action-btn" type="button" data-like aria-pressed="false">' +
+          '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M7.4 21.4H5.8A2.3 2.3 0 0 1 3.5 19V13a2.3 2.3 0 0 1 2.3-2.3h1.6v10.7zM9.4 20.6V10.1l2.6-5.7a1.5 1.5 0 0 1 2.75 1.12l-1.05 3.78h4a2.2 2.2 0 0 1 2.12 2.75l-1.37 6.3a2.4 2.4 0 0 1-2.35 1.9H9.4z"/></svg>' +
+          'J’aime' +
+        '</button>' +
+        '<button class="action-btn" type="button" data-comment-toggle aria-expanded="false">' +
+          '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.8a8.3 8.3 0 0 1-8.9 8.3 9.4 9.4 0 0 1-2.8-.4L4 21.4l1.2-4.7A8.3 8.3 0 1 1 21 11.8z"/></svg>' +
+          'Commenter' +
+        '</button>' +
+        '<button class="action-btn" type="button" data-share>' +
+          '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M13.6 5.6 21 12l-7.4 6.4v-3.8c-5 0-8.1 1.6-10.4 5 .2-5.9 3.7-9.6 10.4-10.1V5.6z"/></svg>' +
+          'Partager' +
+        '</button>' +
+      '</div>' +
+      '<section class="post-comments" aria-label="Commentaires">' +
+        '<div class="comment-list"></div>' +
+        '<form class="comment-form">' +
+          '<span class="avatar sm av-ad" aria-hidden="true">AD</span>' +
+          '<input class="comment-input" type="text" placeholder="Écrivez un commentaire…" aria-label="Écrire un commentaire">' +
+          '<button class="comment-send" type="submit" aria-label="Envoyer le commentaire">' +
+            '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3.4 20.4 21 12 3.4 3.6 3 10l12 2-12 2z"/></svg>' +
+          '</button>' +
+        '</form>' +
+      '</section>';
+
+    $('.post-text', post).textContent = text;
+    posts.prepend(post);
+    bindPost(post);
+
+    composeInput.value = '';
+    publishBtn.disabled = true;
+    closeSheet();
+    showToast('Publication partagée');
+    feed.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' });
+  });
+
+  /* ---------- Tabs ---------- */
+
+  var tabs = $$('.tab');
+  tabs.forEach(function (tab) {
+    tab.addEventListener('click', function () {
+      tabs.forEach(function (t) {
+        t.classList.remove('active');
+        t.removeAttribute('aria-current');
+      });
+      tab.classList.add('active');
+      tab.setAttribute('aria-current', 'page');
+
+      if (tab.id === 'tabHome') {
+        feed.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' });
+      } else {
+        showToast(tab.getAttribute('data-label') + ' — section non incluse dans cette maquette');
+      }
+    });
+  });
+
+})();
+</script>
+</body>
+</html>

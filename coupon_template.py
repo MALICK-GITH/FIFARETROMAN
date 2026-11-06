@@ -170,6 +170,38 @@ COUPON_TEMPLATE = r'''<!doctype html>
     }
     if(actions.childElementCount)result.append(actions);
   }
+  function renderBookmakerCode(result,data){
+    if(!data.coupon_code)return;
+    const box=makeNode('div','image-tools');box.style.marginTop='12px';
+    const select=document.createElement('select');
+    select.setAttribute('aria-label','Choisir le bookmaker du code');
+    select.style.cssText='min-height:38px;padding:8px 10px;border:1px solid #e5e7f1;border-radius:10px;background:#fff;color:#38435c;font:800 11px Arial;cursor:pointer';
+    [['888starz','Code 888starz'],['1xbet','Code 1xBet']].forEach(([value,label])=>{const option=document.createElement('option');option.value=value;option.textContent=label;select.append(option)});
+    const button=makeNode('button','','Créer le code bookmaker');button.type='button';
+    const copy=makeNode('button','','Copier le code');copy.type='button';copy.hidden=true;
+    const output=makeNode('div','pick-league','');output.style.cssText='display:none;width:100%;margin-top:2px;padding:12px;border-radius:12px;background:#f5f7ff;border:1px solid #e5e7f1;color:#38435c;font-size:11px;line-height:1.8';
+    let lastCode='';
+    button.addEventListener('click',async()=>{
+      button.disabled=true;button.textContent='Création du code…';copy.hidden=true;
+      output.style.display='block';output.textContent='Connexion au bookmaker…';
+      try{
+        const response=await fetchJson('/api/coupon/'+encodeURIComponent(data.coupon_code)+'/bookmaker-code',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({bookmaker:select.value})},45000);
+        const payload=response.data||{};
+        if(!response.ok||!payload.success)throw new Error(response.status===429?'Trop de demandes. Patientez une minute avant de recréer un code.':(payload.error||'Le bookmaker n’a pas renvoyé de code.'));
+        lastCode=payload.code;
+        output.replaceChildren();
+        output.append(makeNode('div','','Code '+payload.bookmaker+' · '+payload.matches_count+' sélection'+(payload.matches_count>1?'s':'')));
+        const code=makeNode('strong','',payload.code);code.style.cssText='display:block;margin:6px 0;font-size:24px;letter-spacing:.16em;color:#5364c9';
+        output.append(code);
+        output.append(makeNode('div','','Serveur : '+payload.host_used+' · partenaire '+payload.partner));
+        output.append(makeNode('div','','Collez ce code dans l’application '+payload.bookmaker+' avant la fin des matchs.'));
+        copy.hidden=false;
+      }catch(error){output.replaceChildren(makeNode('div','generated-error',error.message||'Création du code impossible.'))}
+      finally{button.disabled=false;button.textContent='Recréer le code'}
+    });
+    copy.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(lastCode);$('#copy-toast').textContent='Code bookmaker copié ✓'}catch(error){$('#copy-toast').textContent='Copie indisponible sur ce navigateur'}$('#copy-toast').classList.add('show')});
+    box.append(select,button,copy);result.append(box,output);
+  }
   function showCoupon(data){
     const result=$('#generated-result');result.replaceChildren();result.classList.add('show');
     result.append(makeNode('div','generated-title',data.confirmation_required?'Vérifiez avant de révéler le coupon':((data.picks||[]).length?'✦ Coupon généré avec les APIs de prédiction':'Aucun choix disponible')));
@@ -194,6 +226,7 @@ COUPON_TEMPLATE = r'''<!doctype html>
       const imageTools=makeNode('div','image-tools');const createImage=makeNode('button','','Créer l’image du coupon');createImage.type='button';const download=makeNode('a','','Télécharger le PNG');download.hidden=true;download.setAttribute('download','coupon-luna.png');imageTools.append(createImage,download);result.append(imageTools);
       const image=makeNode('img','coupon-image-preview');image.alt='Image du coupon généré';image.hidden=true;result.append(image);let imageUrl=null;
       createImage.addEventListener('click',async()=>{createImage.disabled=true;createImage.textContent='Création de l’image…';try{const blob=await drawCouponImage(data);if(!blob)throw new Error('Création PNG indisponible');if(imageUrl)URL.revokeObjectURL(imageUrl);imageUrl=URL.createObjectURL(blob);image.src=imageUrl;image.hidden=false;download.href=imageUrl;download.hidden=false;createImage.textContent='Image du coupon créée ✓';download.focus()}catch(error){createImage.textContent='Réessayer la création du PNG';$('#copy-toast').textContent=error.message;$('#copy-toast').classList.add('show')}finally{createImage.disabled=false}});
+      renderBookmakerCode(result,data);
     }else{result.append(makeNode('div','generated-error',data.message||'Aucun pari ne correspond aux critères choisis.'));appendCouponRetry(result)}
     appendCouponDiagnostics(result,data);
     const copy=makeNode('button','chip','Copier le coupon');copy.type='button';copy.style.marginTop='12px';copy.disabled=!picks.length;copy.addEventListener('click',async()=>{const recap=picks.map(p=>p.home+' - '+p.away+' : '+p.market+' / '+p.selection+' ('+p.probability+'%)').join('\n');try{await navigator.clipboard.writeText(recap);$('#copy-toast').textContent='Coupon copié dans le presse-papiers ✓'}catch(error){$('#copy-toast').textContent='Copie indisponible sur ce navigateur'}$('#copy-toast').classList.add('show')});result.append(copy);refreshCredits();result.scrollIntoView({behavior:'smooth',block:'nearest'});
