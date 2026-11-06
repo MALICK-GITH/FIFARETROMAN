@@ -273,6 +273,20 @@ class CouponManagerTests(unittest.TestCase):
 
 
 class HighLevelEntryPointTests(unittest.TestCase):
+    def test_one_match_pronostic_becomes_a_single_selection(self):
+        picks = [{
+            "match_id": "321", "home": "Real Madrid", "away": "Bayern",
+            "market": "1X2", "selection": "Real Madrid", "side": "HOME",
+            "line": None, "book_odds": 1.85,
+        }]
+        with patch.object(cb.CouponManager, "generate_coupon",
+                          return_value={"success": True, "code": "M1"}) as mocked:
+            result = cb.generate_coupon_from_picks(picks, bookmaker="1xbet")
+        self.assertTrue(result["success"])
+        self.assertEqual(mocked.call_args.args[0], [{
+            "game_id": 321, "type": 1, "param": 0.0, "coef": 1.85,
+        }])
+
     def test_picks_are_converted_before_calling_the_manager(self):
         picks = [{
             "match_id": "555", "home": "A", "away": "B", "market": "1X2",

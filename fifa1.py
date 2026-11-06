@@ -2639,6 +2639,47 @@ def api_coupon_bookmaker_code(code):
     return jsonify(result), status
 
 
+@app.route('/api/match/<string:match_id>/bookmaker-code', methods=['POST'])
+@limiter.limit("5 per minute")
+def api_match_bookmaker_code(match_id):
+    """Crée un code 888starz ou 1xBet pour le seul pronostic d'un match."""
+    user = get_current_user()
+    if not user or not user.is_active:
+        return jsonify(success=False,
+                       error="Connectez-vous pour générer un code bookmaker."), 401
+    payload = request.get_json(silent=True) or {}
+    try:
+        bookmaker = normalize_bookmaker(payload.get("bookmaker"))
+    except CouponBuildError as exc:
+        return jsonify(success=False, error=str(exc)), 400
+    market = str(payload.get("market") or "").strip()
+    selection = str(payload.get("selection") or "").strip()
+    if not market or not selection:
+        return jsonify(success=False,
+                       error="Ce match n’a pas de pronostic à convertir en code."), 422
+    pick = {
+        "match_id": match_id,
+        "home": payload.get("home") or "Domicile",
+        "away": payload.get("away") or "Extérieur",
+        "market": market,
+        "selection": selection,
+        "side": payload.get("side") or "",
+        "line": payload.get("line"),
+        "book_odds": payload.get("book_odds"),
+    }
+    try:
+        result = generate_bookmaker_coupon([pick], bookmaker=bookmaker)
+    except Exception:
+        app.logger.exception(
+            "Échec de la génération du code bookmaker (match=%s)", match_id)
+        return jsonify(success=False,
+                       error="La création du code bookmaker a échoué. Réessayez."), 502
+    if result.get("success"):
+        return jsonify(result), 200
+    status = 422 if result.get("unsupported") else 502
+    return jsonify(result), status
+
+
 @app.route('/')
 def home():
     try:

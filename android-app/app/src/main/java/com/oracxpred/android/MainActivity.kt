@@ -1999,6 +1999,23 @@ class MainActivity : Activity() {
             content.addView(consensusCard, fullWidth().also { it.bottomMargin = dp(10) })
             // Le pronostic principal clignote doucement pour être remarqué.
             startPronosticPulse(consensusCard, consensusBadge, consensusPick)
+            if (matchId.isNotBlank()) {
+                val side = bookmakerSide(selection, imageHome, imageAway)
+                addMatchCodeTicket(content, imageHome, imageAway, imageMarket, selection) { choice ->
+                    val body = JSONObject()
+                        .put("bookmaker", choice)
+                        .put("home", imageHome)
+                        .put("away", imageAway)
+                        .put("market", imageMarket)
+                        .put("selection", selection)
+                        .put("side", side)
+                    val line = imageLine?.replace(',', '.')?.toDoubleOrNull()
+                    if (line != null) body.put("line", line)
+                    val odds = imageQuote?.odds?.replace(',', '.')?.toDoubleOrNull()
+                    if (odds != null) body.put("book_odds", odds)
+                    api.post("/api/match/${android.net.Uri.encode(matchId)}/bookmaker-code", body)
+                }
+            }
         }
 
         val probs = zone.select(".pl-prob")
@@ -3038,11 +3055,158 @@ class MainActivity : Activity() {
         content.addView(actionButton("Nouveau coupon") { showCouponForm() }, fullWidth())
     }
 
+    private fun bookmakerSide(selection: String, home: String, away: String): String {
+        val key = selection.trim().lowercase()
+        return when {
+            key in setOf("nul", "match nul", "x", "draw") -> "DRAW"
+            key == "plus" || key.startsWith("plus ") || key == "over" -> "OVER"
+            key == "moins" || key.startsWith("moins ") || key == "under" -> "UNDER"
+            key in setOf("oui", "yes") -> "YES"
+            key in setOf("non", "no") -> "NO"
+            key in setOf("1x", "12", "x2") -> key.uppercase()
+            key in setOf("pair", "even") -> "PAIR"
+            key in setOf("impair", "odd") -> "IMPAIR"
+            selection.equals(home, ignoreCase = true) -> "HOME"
+            selection.equals(away, ignoreCase = true) -> "AWAY"
+            else -> ""
+        }
+    }
+
+    private fun addMatchCodeTicket(
+        parent: LinearLayout,
+        home: String,
+        away: String,
+        market: String,
+        selection: String,
+        create: (String) -> ApiResult
+    ) {
+        val bookmakers = listOf("888starz" to "888starz", "1xbet" to "1xBet")
+        var chosen = "888starz"
+        val ticket = cardColumn().apply {
+            background = GradientDrawable().apply {
+                setColor(PANEL)
+                cornerRadius = dp(22).toFloat()
+                setStroke(dp(1), SOFT_PURPLE)
+            }
+        }
+        ticket.addView(label("CODE DU MATCH", 11f, LIME, bold = true).apply { letterSpacing = 0.16f })
+        ticket.addView(label("$home  —  $away", 18f, WHITE, bold = true).withMargin(top = 8))
+        val caption = listOf(market, selection).filter { it.isNotBlank() }.joinToString(" · ")
+        if (caption.isNotBlank()) ticket.addView(label(caption, 13f, MUTED).withMargin(top = 3))
+        val chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val chipButtons = bookmakers.map { (value, name) ->
+            Button(this).apply {
+                text = name
+                tag = value
+                isAllCaps = false
+                textSize = 13f
+                minHeight = dp(42)
+                minimumHeight = dp(42)
+                stateListAnimator = null
+            }
+        }
+        fun paintChips() {
+            chipButtons.forEach { button ->
+                val on = button.tag == chosen
+                button.setTextColor(if (on) ACCENT_DARK else WHITE)
+                button.background = GradientDrawable().apply {
+                    setColor(if (on) SOFT_PURPLE else PANEL)
+                    cornerRadius = dp(14).toFloat()
+                    setStroke(dp(1), if (on) LIME else LINE)
+                }
+            }
+        }
+        chipButtons.forEach { button ->
+            button.setOnClickListener {
+                chosen = button.tag as String
+                paintChips()
+            }
+            chips.addView(button, LinearLayout.LayoutParams(0, -2, 1f).apply {
+                if (button !== chipButtons.first()) marginStart = dp(8)
+            })
+        }
+        paintChips()
+        ticket.addView(chips, fullWidth().also { it.topMargin = dp(14) })
+        val plate = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(16), dp(12), dp(16))
+            background = GradientDrawable().apply {
+                setColor(SOFT_PURPLE)
+                cornerRadius = dp(16).toFloat()
+            }
+        }
+        val codeView = label("—", 32f, LIME, bold = true).apply {
+            gravity = Gravity.CENTER
+            letterSpacing = 0.18f
+        }
+        val detail = label("Choisissez la marque, puis créez le code.", 12f, MUTED).apply { gravity = Gravity.CENTER }
+        plate.addView(codeView)
+        plate.addView(detail.withMargin(top = 6))
+        ticket.addView(plate, fullWidth().also { it.topMargin = dp(14) })
+        val button = actionButton("Créer le code") {}
+        val copy = secondaryButton("Copier le code") {}.apply { visibility = View.GONE }
+        var shareCode = ""
+        fun copyCode() {
+            if (shareCode.isBlank()) return
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Code bookmaker", shareCode))
+            Toast.makeText(this, "Code copié : $shareCode", Toast.LENGTH_LONG).show()
+        }
+        button.setOnClickListener {
+            val choice = chosen
+            button.isEnabled = false
+            copy.visibility = View.GONE
+            request("Création du code…", longRunning = true, task = { create(choice) }) { result ->
+                button.isEnabled = true
+                button.text = "Recréer le code"
+                val json = result.jsonOrNull()
+                if (!result.ok || json == null || !json.optBoolean("success")) {
+                    val fallback = if (result.status == 429) {
+                        "Trop de demandes. Patientez une minute avant de recréer un code."
+                    } else {
+                        "Le bookmaker n’a pas renvoyé de code."
+                    }
+                    shareCode = ""
+                    codeView.text = "—"
+                    detail.setTextColor(WARN)
+                    detail.text = result.errorMessage(fallback)
+                    return@request
+                }
+                shareCode = json.optString("code")
+                val brandName = json.optString("bookmaker").ifBlank { choice }
+                codeView.text = shareCode
+                detail.setTextColor(MUTED)
+                detail.text = "$brandName · une sélection · partenaire ${json.optInt("partner")}"
+                copy.visibility = View.VISIBLE
+                copyCode()
+            }
+        }
+        copy.setOnClickListener { copyCode() }
+        ticket.addView(button, fullWidth().also { it.topMargin = dp(14) })
+        ticket.addView(copy, fullWidth().also { it.topMargin = dp(8) })
+        parent.addView(ticket, fullWidth().also { it.bottomMargin = dp(10) })
+    }
+
     private fun addBookmakerCodePanel(parent: LinearLayout, couponCode: String) {
+        addBookmakerCodePanel(parent) { choice ->
+            api.post(
+                "/api/coupon/${android.net.Uri.encode(couponCode)}/bookmaker-code",
+                JSONObject().put("bookmaker", choice)
+            )
+        }
+    }
+
+    private fun addBookmakerCodePanel(
+        parent: LinearLayout,
+        title: String = "Code bookmaker",
+        intro: String = "Même code que sur le site : à coller dans l’application 888starz ou 1xBet avant la fin des matchs.",
+        create: (String) -> ApiResult
+    ) {
         val bookmakers = listOf("888starz" to "Code 888starz", "1xbet" to "Code 1xBet")
         val box = cardColumn()
-        box.addView(label("Code bookmaker", 14f, WHITE, bold = true))
-        box.addView(label("Même code que sur le site : à coller dans l’application 888starz ou 1xBet avant la fin des matchs.", 12f, MUTED).withMargin(top = 4))
+        box.addView(label(title, 14f, WHITE, bold = true))
+        box.addView(label(intro, 12f, MUTED).withMargin(top = 4))
         box.addView(fieldLabel("Bookmaker"))
         val select = spinner(bookmakers.map { it.second }, "Choisir le bookmaker")
         box.addView(select, fullWidth())
@@ -3065,16 +3229,7 @@ class MainActivity : Activity() {
             val brand = bookmakers.getOrNull(select.selectedItemPosition)?.second ?: "888starz"
             button.isEnabled = false
             copy.visibility = View.GONE
-            request(
-                "Création du code…",
-                longRunning = true,
-                task = {
-                    api.post(
-                        "/api/coupon/${android.net.Uri.encode(couponCode)}/bookmaker-code",
-                        JSONObject().put("bookmaker", choice)
-                    )
-                }
-            ) { result ->
+            request("Création du code…", longRunning = true, task = { create(choice) }) { result ->
                 button.isEnabled = true
                 button.text = "Recréer le code"
                 val json = result.jsonOrNull()

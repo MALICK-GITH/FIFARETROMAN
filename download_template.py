@@ -85,7 +85,7 @@ DOWNLOAD_TEMPLATE = r'''<!doctype html>
       <p>Matchs en direct, coupons Luna, suivi des prédictions et alertes push : retrouvez tout ORACXPRED dans une application Android légère et rapide.</p>
       <div class="meta">
         <span class="pill">Version {{ app_version }}</span>
-        <span class="pill new">Nouveau : code 888starz ou 1xBet</span>
+        <span class="pill new">Nouveau : un code par match</span>
         <span class="pill">Android 7.0+</span>
         {% if app_size_mb %}<span class="pill">{{ app_size_mb }} Mo</span>{% endif %}
         {% if app_updated %}<span class="pill">Mise à jour {{ app_updated }}</span>{% endif %}
