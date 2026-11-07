@@ -1914,6 +1914,9 @@ class MainActivity : Activity() {
         val confidenceText = consensus?.selectFirst("em")?.text().orEmpty()
 
         val provenanceText = zone.selectFirst(".pl-provenance small")?.text().orEmpty()
+        val provenanceSpan = zone.selectFirst(".pl-provenance span")?.text().orEmpty()
+        val activeEnginesLine = zone.selectFirst(".pl-count")?.text().orEmpty()
+        val feedSource = provenanceSpan.substringBefore(" · ").trim()
         val fallbackLeague = provenanceText.substringBefore(" · ").trim()
         val fallbackHome = provenanceText.substringBefore(" vs ").substringAfter(" · ").trim()
         val fallbackAway = provenanceText.substringAfter(" vs ").substringBefore(" · ").trim()
@@ -2004,12 +2007,12 @@ class MainActivity : Activity() {
             background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
                 intArrayOf(
-                    blendColor(PANEL, GRADIENT_START, 0.18f),
-                    blendColor(PANEL, GRADIENT_END, 0.10f)
+                    blendColor(PANEL, GRADIENT_START, 0.05f),
+                    blendColor(PANEL, GRADIENT_END, 0.03f)
                 )
             ).apply {
                 cornerRadius = dp(24).toFloat()
-                setStroke(dp(1), blendColor(LINE, LIME, 0.40f))
+                setStroke(dp(1), LINE)
             }
             elevation = dp(3).toFloat()
         }
@@ -2274,13 +2277,8 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(16))
             minimumHeight = dp(250)
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                intArrayOf(
-                    blendColor(PANEL, GRADIENT_START, 0.07f),
-                    blendColor(PANEL, GRADIENT_END, 0.04f)
-                )
-            ).apply {
+            background = GradientDrawable().apply {
+                setColor(PANEL)
                 cornerRadius = dp(22).toFloat()
                 setStroke(dp(1), LINE)
             }
@@ -2289,7 +2287,7 @@ class MainActivity : Activity() {
                 label(title.uppercase(java.util.Locale.FRENCH), 9f, MUTED, bold = true).apply { letterSpacing = 0.12f },
                 LinearLayout.LayoutParams(0, -2, 1f)
             )
-            head.addView(label(badge, 9f, ACCENT_DARK, bold = true))
+            head.addView(label(badge, 9f, MUTED, bold = true))
             addView(head, LinearLayout.LayoutParams(-1, -2))
         }
 
@@ -2331,15 +2329,23 @@ class MainActivity : Activity() {
             card.addView(
                 RadarChartView(
                     this, radarAxes, radarHome.toFloatArray(), radarAway.toFloatArray(),
-                    GRADIENT_START, LIME, blendColor(LINE, PANEL, 0.35f), MUTED
+                    DANGER, LIME, blendColor(LINE, PANEL, 0.35f), MUTED
                 ),
                 LinearLayout.LayoutParams(-1, dp(196)).apply { topMargin = dp(6) }
             )
             val legend = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
-            legend.addView(label("● ${imageHome.take(18)}", 9f, GRADIENT_START, bold = true))
+            fun legendItem(name: String, color: Int, dashed: Boolean): LinearLayout = LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(LegendLineView(this@MainActivity, color, dashed), LinearLayout.LayoutParams(dp(24), dp(10)))
+                addView(
+                    label(name.take(16), 9f, WHITE, bold = true),
+                    LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(5) }
+                )
+            }
+            legend.addView(legendItem(imageHome, DANGER, false))
             legend.addView(
-                label("● ${imageAway.take(18)}", 9f, LIME, bold = true),
-                LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(14) }
+                legendItem(imageAway, LIME, true),
+                LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(16) }
             )
             card.addView(legend, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2) })
             layers.add(card)
@@ -2360,9 +2366,9 @@ class MainActivity : Activity() {
                         LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(2) }
                     )
                 }
-                trio.addView(xgCell(homeXg, imageHome, GRADIENT_START), LinearLayout.LayoutParams(0, -2, 1f))
-                trio.addView(xgCell(totalXg, "Total", LIME), LinearLayout.LayoutParams(0, -2, 1f))
-                trio.addView(xgCell(awayXg, imageAway, ACCENT_DARK), LinearLayout.LayoutParams(0, -2, 1f))
+                trio.addView(xgCell(homeXg, imageHome, DANGER), LinearLayout.LayoutParams(0, -2, 1f))
+                trio.addView(xgCell(totalXg, "Total", WHITE), LinearLayout.LayoutParams(0, -2, 1f))
+                trio.addView(xgCell(awayXg, imageAway, LIME), LinearLayout.LayoutParams(0, -2, 1f))
                 card.addView(trio, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
             }
             if (probRows.isNotEmpty()) {
@@ -2374,11 +2380,19 @@ class MainActivity : Activity() {
                     val name = row.selectFirst("div span")?.text().orEmpty()
                     val value = row.selectFirst("div b")?.text().orEmpty()
                     val percent = value.removeSuffix("%").replace(',', '.').toFloatOrNull() ?: 0f
+                    // Même code couleur que le radar : domicile corail, nul ambre,
+                    // extérieur indigo. La couleur encode l'issue, pas la décoration.
+                    val outcomeColor = when {
+                        name.equals(imageHome, ignoreCase = true) -> DANGER
+                        name.contains("nul", ignoreCase = true) -> WARN
+                        name.equals(imageAway, ignoreCase = true) -> LIME
+                        else -> LIME
+                    }
                     val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
                     head.addView(label(name, 10f, WHITE), LinearLayout.LayoutParams(0, -2, 1f))
-                    head.addView(label(value, 11f, LIME, bold = true))
+                    head.addView(label(value, 11f, WHITE, bold = true))
                     card.addView(head, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(9) })
-                    card.addView(weightedBar(percent, LIME), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+                    card.addView(weightedBar(percent, outcomeColor), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
                 }
             }
             layers.add(card)
@@ -2499,7 +2513,7 @@ class MainActivity : Activity() {
                 head.addView(label(percent, 11f, if (highlight) LIME else WHITE, bold = true))
                 row.addView(head)
                 row.addView(
-                    weightedBar(value, if (highlight) LIME else GRADIENT_START, 5),
+                    weightedBar(value, if (highlight) LIME else blendColor(LINE, MUTED, 0.30f), 5),
                     LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) }
                 )
                 if (note.isNotBlank()) {
@@ -2557,7 +2571,7 @@ class MainActivity : Activity() {
             realOdds.add(Triple("Cote juste · sans marge", it, false))
         }
         if (realOdds.isNotEmpty()) {
-            val card = layerCard("Cotes réelles", "flux 888Starz")
+            val card = layerCard("Cotes réelles", feedSource.take(20).ifBlank { "bookmaker" })
             realOdds.forEach { (name, odds, highlight) ->
                 val row = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
@@ -2634,9 +2648,7 @@ class MainActivity : Activity() {
         }
 
         // ---- 6. Sources, limites, puis un seul geste principal ----
-        val feedLine = zone.selectFirst(".pl-provenance span")?.text().orEmpty()
-        val activeLine = zone.selectFirst(".pl-count")?.text().orEmpty()
-        val sourcesText = listOf(activeLine, feedLine).filter(String::isNotBlank).joinToString(" · ")
+        val sourcesText = listOf(activeEnginesLine, provenanceSpan).filter(String::isNotBlank).joinToString(" · ")
         if (sourcesText.isNotBlank()) {
             content.addView(
                 label("Sources · $sourcesText", 9f, MUTED).apply { setLineSpacing(dp(2).toFloat(), 1f) },

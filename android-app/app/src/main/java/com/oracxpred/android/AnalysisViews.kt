@@ -26,6 +26,39 @@ internal data class PitchEdge(
 )
 
 /**
+ * Échantillon de tracé pour la légende du radar : la couleur seule ne suffit
+ * pas, le style de ligne (plein ou pointillé) doit être visible.
+ */
+internal class LegendLineView(
+    context: Context,
+    private val lineColor: Int,
+    dashed: Boolean,
+) : View(context) {
+
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dp(2.5f)
+        strokeCap = Paint.Cap.ROUND
+        color = lineColor
+        if (dashed) pathEffect = android.graphics.DashPathEffect(floatArrayOf(dp(5f), dp(4f)), 0f)
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        setMeasuredDimension(
+            resolveSize(dp(22f).toInt(), widthMeasureSpec),
+            resolveSize(dp(10f).toInt(), heightMeasureSpec)
+        )
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val y = height / 2f
+        canvas.drawLine(dp(1f), y, width - dp(1f), y, paint)
+    }
+
+    private fun dp(value: Float): Float = value * resources.displayMetrics.density
+}
+
+/**
  * Anneau de confiance du verdict : la probabilité du conseil en un coup d'œil.
  * Dessiné à la main pour rester léger et suivre le thème clair/sombre.
  */
@@ -106,7 +139,14 @@ internal class RadarChartView(
 
     private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = dp(1f); color = gridColor }
     private val homePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = dp(2f); color = homeColor }
-    private val awayPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = dp(2f); color = awayColor }
+    private val awayPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dp(2f)
+        color = awayColor
+        // Le tracé pointillé distingue l'équipe extérieur même sans percevoir
+        // la couleur : deux séries ne doivent jamais dépendre d'une seule teinte.
+        pathEffect = android.graphics.DashPathEffect(floatArrayOf(dp(6f), dp(4f)), 0f)
+    }
     private val homeFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = withAlpha(homeColor, 56) }
     private val awayFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = withAlpha(awayColor, 42) }
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
