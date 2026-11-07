@@ -2648,12 +2648,6 @@ class MainActivity : Activity() {
             fullWidth().also { it.topMargin = dp(4); it.bottomMargin = dp(8) }
         )
 
-        content.addView(actionButton("✦  Générer un coupon") { showCouponForm() }, fullWidth().also { it.topMargin = dp(8) })
-        content.addView(
-            label("Aucun crédit n’est débité sans confirmation.", 10f, MUTED).apply { gravity = Gravity.CENTER },
-            fullWidth().also { it.topMargin = dp(6); it.bottomMargin = dp(10) }
-        )
-
         if (matchId.isNotBlank() && !consensusEmpty) {
             val side = bookmakerSide(selection, imageHome, imageAway)
             addMatchCodeTicket(content, imageHome, imageAway, imageMarket, selection) { choice ->

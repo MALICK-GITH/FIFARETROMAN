@@ -1,4 +1,8 @@
 {
+  "1.5.37": [
+    "L’écran de pronostic ne propose plus de générer un coupon : la touche ne tenait pas sa promesse",
+    "Le coupon se génère depuis son propre onglet, avec ses propres choix"
+  ],
   "1.5.36": [
     "L’écran de pronostic commence par une seule réponse, écrite en clair",
     "La confiance, la cote réelle, la cote juste et l’avantage sont réunis sous le verdict",
