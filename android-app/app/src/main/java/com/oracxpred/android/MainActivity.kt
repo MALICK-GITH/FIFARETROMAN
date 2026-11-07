@@ -1886,35 +1886,51 @@ class MainActivity : Activity() {
         noteScreen("pronostic:$matchId") { renderPronosticScreen() }
         updateNavActive("analysis")
         clearContent()
-        sectionTitle("Pronostic du match", "Le verdict des moteurs en un coup d’œil")
 
+        fun capitalize(value: String): String =
+            if (value.isBlank()) value
+            else value.substring(0, 1).uppercase(java.util.Locale.FRENCH) + value.substring(1)
+        fun fmt1(value: Double?): String =
+            value?.let { String.format(java.util.Locale.FRANCE, "%.1f", it) } ?: "—"
+        fun blendColor(base: Int, tint: Int, ratio: Float): Int {
+            val r = ratio.coerceIn(0f, 1f)
+            return Color.rgb(
+                (Color.red(base) * (1 - r) + Color.red(tint) * r).toInt(),
+                (Color.green(base) * (1 - r) + Color.green(tint) * r).toInt(),
+                (Color.blue(base) * (1 - r) + Color.blue(tint) * r).toInt()
+            )
+        }
+        fun clockOf(seconds: Long): String = if (seconds <= 0) "—" else
+            java.text.SimpleDateFormat("HH:mm", java.util.Locale.FRANCE).format(java.util.Date(seconds * 1000L))
+
+        val match = findCurrentMatch(matchId)
+        val status = match?.let(::matchStatus).orEmpty()
+
+        // ---- Ce que dit le consensus (même source que le site) ----
         val consensus = zone.selectFirst(".pl-consensus")
-        val consensusCard = cardColumn()
-        val consensusBadge = label("PRONOSTIC PRINCIPAL", 11f, LIME, bold = true)
-        consensusCard.addView(consensusBadge)
+        val consensusEmpty = consensus?.hasClass("empty") == true
         val selection = consensus?.selectFirst("b")?.text().orEmpty().ifBlank { "Analyse disponible" }
-        val market = consensus?.selectFirst("span")?.text().orEmpty()
-        val confidence = consensus?.selectFirst("em")?.text().orEmpty()
-        // Prépare exactement la même carte que l’image de coupon, avec les
-        // données réellement affichées dans l’analyse du match.
-        val imageMatch = findCurrentMatch(matchId)
+        val consensusLine = consensus?.selectFirst("span")?.text().orEmpty()
+        val confidenceText = consensus?.selectFirst("em")?.text().orEmpty()
+
         val provenanceText = zone.selectFirst(".pl-provenance small")?.text().orEmpty()
         val fallbackLeague = provenanceText.substringBefore(" · ").trim()
         val fallbackHome = provenanceText.substringBefore(" vs ").substringAfter(" · ").trim()
         val fallbackAway = provenanceText.substringAfter(" vs ").substringBefore(" · ").trim()
-        val imageHome = imageMatch?.optString("O1").orEmpty().ifBlank { fallbackHome.ifBlank { "Équipe domicile" } }
-        val imageAway = imageMatch?.optString("O2").orEmpty().ifBlank { fallbackAway.ifBlank { "Équipe extérieur" } }
-        val imageLeague = imageMatch?.let(::leagueOf) ?: fallbackLeague.ifBlank { "Football" }
-        val imageMarket = market.substringBefore(" · Accord").trim().ifBlank { "Pronostic" }
+        val imageHome = match?.optString("O1").orEmpty().ifBlank { fallbackHome.ifBlank { "Équipe domicile" } }
+        val imageAway = match?.optString("O2").orEmpty().ifBlank { fallbackAway.ifBlank { "Équipe extérieur" } }
+        val imageLeague = match?.let(::leagueOf) ?: fallbackLeague.ifBlank { "Football" }
+
+        val imageMarket = consensusLine.substringBefore(" · Accord").trim().ifBlank { "Pronostic" }
         val imageAgreement = Regex("Accord\\s+([0-9]+/[0-9]+)", RegexOption.IGNORE_CASE)
-            .find(market)?.groupValues?.getOrNull(1).orEmpty()
+            .find(consensusLine)?.groupValues?.getOrNull(1).orEmpty()
         val imageProbability = Regex("([0-9]+(?:[.,][0-9]+)?)\\s*%")
-            .find(confidence)?.groupValues?.getOrNull(1).orEmpty()
+            .find(confidenceText)?.groupValues?.getOrNull(1).orEmpty()
         val imageFairOdds = Regex("Cote juste\\s*([0-9]+(?:[.,][0-9]+)?)", RegexOption.IGNORE_CASE)
-            .find(confidence)?.groupValues?.getOrNull(1).orEmpty()
+            .find(confidenceText)?.groupValues?.getOrNull(1).orEmpty()
         val imageLine = imageMarket.substringAfter(" · ", "")
             .takeIf { it.replace(',', '.').toDoubleOrNull() != null }
-        val imageQuote = imageMatch?.let { resolveBookQuote(it, imageMarket, selection, imageLine) }
+        val imageQuote = match?.let { resolveBookQuote(it, imageMarket, selection, imageLine) }
 
         val imageProviders = LinkedHashSet<String>()
         val modelCards = zone.select(".pl-model")
@@ -1930,10 +1946,10 @@ class MainActivity : Activity() {
             .put("home", imageHome)
             .put("away", imageAway)
             .put("league", imageLeague)
-            .put("kickoff", imageMatch?.let { kickoff(it.optLong("S", 0)) }.orEmpty())
-            .put("home_logo", imageMatch?.let { feedLogoUrl(it, "O1IMG", "O1I", "logo_teams") }.orEmpty())
-            .put("away_logo", imageMatch?.let { feedLogoUrl(it, "O2IMG", "O2I", "logo_teams") }.orEmpty())
-            .put("league_logo", imageMatch?.let { feedLogoUrl(it, "CHIMG", "LI", "logo_leagues") }.orEmpty())
+            .put("kickoff", match?.let { kickoff(it.optLong("S", 0)) }.orEmpty())
+            .put("home_logo", match?.let { feedLogoUrl(it, "O1IMG", "O1I", "logo_teams") }.orEmpty())
+            .put("away_logo", match?.let { feedLogoUrl(it, "O2IMG", "O2I", "logo_teams") }.orEmpty())
+            .put("league_logo", match?.let { feedLogoUrl(it, "CHIMG", "LI", "logo_leagues") }.orEmpty())
             .put("market", imageMarket)
             .put("selection", selection)
             .put("line", imageLine.orEmpty())
@@ -1943,7 +1959,7 @@ class MainActivity : Activity() {
             .put("book_odds", imageQuote?.odds.orEmpty())
             .put("bookmaker_market_indicator", imageQuote?.indicator.orEmpty())
             .put("bookmaker_market_status", if (imageQuote != null) "matched" else "")
-            .put("odds_1x2", imageMatch?.let(::odds1x2Json) ?: JSONArray())
+            .put("odds_1x2", match?.let(::odds1x2Json) ?: JSONArray())
             .put("providers", imageProvidersJson)
         predictionImageData = JSONObject()
             .put("document_kind", "match")
@@ -1951,98 +1967,715 @@ class MainActivity : Activity() {
             .put("picks", JSONArray().put(imagePick))
         predictionImageMatchId = matchId
 
-        // Lecture en clair : même verdict que le site, sans vocabulaire de parieur.
-        val readingCard = cardColumn().apply {
+        // ---- Données chiffrées réutilisées par le verdict et les preuves ----
+        val probabilityValue = imageProbability.replace(',', '.').toDoubleOrNull()
+        val quoteValue = imageQuote?.odds?.replace(',', '.')?.toDoubleOrNull()
+        val edgePoints = if (probabilityValue != null && quoteValue != null && quoteValue > 1.0) {
+            probabilityValue - 100.0 / quoteValue
+        } else null
+        val agreementParts = imageAgreement.split("/")
+        val agreedCount = agreementParts.getOrNull(0)?.toIntOrNull()
+        val totalEngines = agreementParts.getOrNull(1)?.toIntOrNull()
+        val plainVerdict = plainBetPhrase(
+            imageMarket, selection, imageLine?.replace(',', '.')?.toDoubleOrNull(), imageHome, imageAway
+        )
+
+        val expectedBars = zone.selectFirst(".pl-team-scores")?.select("b")?.mapNotNull {
+            it.text().replace(',', '.').toDoubleOrNull()
+        } ?: emptyList()
+        val homeXg = expectedBars.getOrNull(0)
+        val awayXg = expectedBars.getOrNull(1)
+        val totalXg = if (homeXg != null && awayXg != null) homeXg + awayXg else null
+
+        val pitchBlock = zone.selectFirst(".pl-pitch-oracle")
+        val pitchProof = pitchBlock?.selectFirst(".po-proof")?.text()?.trim().orEmpty()
+        val backtestPrecision = Regex("précision\\s*([0-9]+(?:[.,][0-9]+)?)\\s*%", RegexOption.IGNORE_CASE)
+            .find(pitchProof)?.groupValues?.getOrNull(1)?.let { "$it %" }
+        val modelMatchLine = pitchBlock?.select(".po-head span")?.map { it.text().trim() }
+            ?.firstOrNull { it.contains("match", ignoreCase = true) && it.any(Char::isDigit) }
+        val modelMatchValue = modelMatchLine?.let {
+            Regex("([0-9][0-9\\s.,]*)").find(it)?.groupValues?.getOrNull(1)?.trim()
+        }
+
+        // ---- 1. Verdict : une seule réponse au centre ----
+        val hero = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(16), dp(18), dp(18))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(
+                    blendColor(PANEL, GRADIENT_START, 0.18f),
+                    blendColor(PANEL, GRADIENT_END, 0.10f)
+                )
+            ).apply {
+                cornerRadius = dp(24).toFloat()
+                setStroke(dp(1), blendColor(LINE, LIME, 0.40f))
+            }
+            elevation = dp(3).toFloat()
+        }
+
+        fun statusPill(text: String, color: Int): TextView = label(text.uppercase(java.util.Locale.FRENCH), 9f, color, bold = true).apply {
+            setPadding(dp(9), dp(4), dp(9), dp(4))
             background = GradientDrawable().apply {
-                setColor(PANEL)
-                cornerRadius = dp(18).toFloat()
-                setStroke(dp(1), LIME)
+                setColor(blendColor(PANEL, color, 0.14f))
+                cornerRadius = dp(30).toFloat()
+                setStroke(dp(1), blendColor(LINE, color, 0.45f))
             }
         }
-        readingCard.addView(label("LECTURE EN CLAIR", 11f, LIME, bold = true))
-        if (consensus?.hasClass("empty") == true) {
-            readingCard.addView(label("Les moteurs ne s’accordent pas sur ce match.", 18f, WHITE, bold = true).withMargin(top = 7))
-            readingCard.addView(label("Sans choix commun à au moins deux moteurs, il n’y a pas de pronostic fiable à lire. Les estimations restent consultables dans l’analyse détaillée.", 13f, MUTED).withMargin(top = 6))
+
+        val leagueRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        leagueRow.addView(
+            label(imageLeague.uppercase(java.util.Locale.FRENCH), 9f, MUTED, bold = true).apply {
+                letterSpacing = 0.12f
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            },
+            LinearLayout.LayoutParams(0, -2, 1f)
+        )
+        if (status.isNotBlank()) {
+            leagueRow.addView(
+                statusPill(status, if (status == "En direct") LIVE_TEXT else MUTED),
+                LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(8) }
+            )
+        }
+        hero.addView(leagueRow, fullWidth())
+
+        fun crest(logoUrl: String, name: String): View {
+            if (logoUrl.isNotBlank()) return logoView(logoUrl, name, 48)
+            return TextView(this).apply {
+                text = name.trim().take(1).uppercase(java.util.Locale.FRENCH)
+                textSize = 18f
+                setTextColor(WHITE)
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                gravity = Gravity.CENTER
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(SOFT_PURPLE)
+                    setStroke(dp(1), LINE)
+                }
+            }
+        }
+        fun teamBlock(name: String, logoUrl: String): LinearLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            addView(crest(logoUrl, name), LinearLayout.LayoutParams(dp(48), dp(48)))
+            addView(label(name, 11f, WHITE, bold = true).apply {
+                gravity = Gravity.CENTER
+                maxLines = 2
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(7) })
+        }
+
+        val teamsRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        teamsRow.addView(
+            teamBlock(imageHome, match?.let { feedLogoUrl(it, "O1IMG", "O1I", "logo_teams") }.orEmpty()),
+            LinearLayout.LayoutParams(0, -2, 1f)
+        )
+        val scoreColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+        }
+        scoreColumn.addView(label(
+            match?.let { feedScoreText(it, status) } ?: "VS", 22f, WHITE, bold = true
+        ).apply { gravity = Gravity.CENTER })
+        scoreColumn.addView(label(
+            status.ifBlank { "Analyse" }.uppercase(java.util.Locale.FRENCH),
+            9f,
+            if (status == "En direct") LIVE_TEXT else MUTED,
+            bold = true
+        ).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(2) })
+        teamsRow.addView(scoreColumn, LinearLayout.LayoutParams(dp(88), -2))
+        teamsRow.addView(
+            teamBlock(imageAway, match?.let { feedLogoUrl(it, "O2IMG", "O2I", "logo_teams") }.orEmpty()),
+            LinearLayout.LayoutParams(0, -2, 1f)
+        )
+        hero.addView(teamsRow, fullWidth().also { it.topMargin = dp(14) })
+
+        hero.addView(
+            label("CE QUE LES MODÈLES VOIENT", 9f, MUTED, bold = true).apply {
+                gravity = Gravity.CENTER
+                letterSpacing = 0.12f
+            },
+            fullWidth().also { it.topMargin = dp(18) }
+        )
+        if (consensusEmpty) {
+            hero.addView(label("Les moteurs ne s’accordent pas", 19f, WHITE, bold = true).apply {
+                gravity = Gravity.CENTER
+            }, fullWidth().also { it.topMargin = dp(7) })
+            hero.addView(
+                label("Aucun choix commun à deux moteurs : pas de conseil fiable à afficher. Les estimations restent consultables dans le détail.", 11f, MUTED).apply {
+                    gravity = Gravity.CENTER
+                },
+                fullWidth().also { it.topMargin = dp(5) }
+            )
         } else {
-            val confidencePercent = imageProbability.replace(',', '.').toDoubleOrNull()
-            val bet = plainBetPhrase(imageMarket, selection, imageLine?.replace(',', '.')?.toDoubleOrNull(), imageHome, imageAway)
-            readingCard.addView(label("Notre lecture : $bet.", 18f, WHITE, bold = true).withMargin(top = 7))
-            val agreedCount = imageAgreement.substringBefore('/').toIntOrNull() ?: 0
-            val availableCount = imageAgreement.substringAfter('/', "").toIntOrNull() ?: 0
-            val tiles = mutableListOf<Pair<String, String>>()
-            confidencePercent?.let {
-                val chances = Math.round(it / 10.0).toInt().coerceIn(1, 9)
-                tiles.add("$chances/10" to "chances estimées · ${confidenceWords(it)}")
-            }
-            if (availableCount > 0) tiles.add("$agreedCount/$availableCount" to "moteurs qui vont dans ce sens")
-            if (tiles.isNotEmpty()) {
-                val tileRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-                tiles.forEachIndexed { index, (value, caption) ->
-                    val params = LinearLayout.LayoutParams(0, -2, 1f)
-                    if (index > 0) params.leftMargin = dp(5)
-                    if (index < tiles.size - 1) params.rightMargin = dp(5)
-                    tileRow.addView(readingTile(value, caption), params)
-                }
-                readingCard.addView(tileRow, fullWidth().also { it.topMargin = dp(10) })
-            }
-            readingCard.addView(label("Le pari « $imageMarket · $selection » se lit : $bet.", 12f, MUTED).withMargin(top = 10))
-            readingCard.addView(label("Une probabilité n’est pas une certitude : même le scénario le plus probable peut ne pas se produire. Ne misez que ce que vous pouvez perdre.", 12f, MUTED).withMargin(top = 6))
-            readingCard.addView(label("Cote juste = cote sans marge du bookmaker · Un moteur = un modèle d’IA qui analyse le match.", 11f, MUTED).withMargin(top = 6))
-        }
-        content.addView(readingCard, fullWidth().also { it.bottomMargin = dp(10) })
-
-        if (consensus?.hasClass("empty") != true) {
-            val consensusPick = label(selection, 23f, WHITE, bold = true)
-            consensusCard.addView(consensusPick.withMargin(top = 7))
-            if (market.isNotBlank()) consensusCard.addView(label(market, 13f, WHITE).withMargin(top = 4))
-            if (confidence.isNotBlank()) consensusCard.addView(label(confidence, 13f, LIME, bold = true).withMargin(top = 5))
-            content.addView(consensusCard, fullWidth().also { it.bottomMargin = dp(10) })
-            // Le pronostic principal clignote doucement pour être remarqué.
-            startPronosticPulse(consensusCard, consensusBadge, consensusPick)
-            if (matchId.isNotBlank()) {
-                val side = bookmakerSide(selection, imageHome, imageAway)
-                addMatchCodeTicket(content, imageHome, imageAway, imageMarket, selection) { choice ->
-                    val body = JSONObject()
-                        .put("bookmaker", choice)
-                        .put("home", imageHome)
-                        .put("away", imageAway)
-                        .put("market", imageMarket)
-                        .put("selection", selection)
-                        .put("side", side)
-                    val line = imageLine?.replace(',', '.')?.toDoubleOrNull()
-                    if (line != null) body.put("line", line)
-                    val odds = imageQuote?.odds?.replace(',', '.')?.toDoubleOrNull()
-                    if (odds != null) body.put("book_odds", odds)
-                    api.post("/api/match/${android.net.Uri.encode(matchId)}/bookmaker-code", body)
-                }
-            }
+            hero.addView(label(capitalize(plainVerdict.ifBlank { selection }), 19f, WHITE, bold = true).apply {
+                gravity = Gravity.CENTER
+                setLineSpacing(dp(2).toFloat(), 1f)
+            }, fullWidth().also { it.topMargin = dp(7) })
+            hero.addView(label("$imageMarket · $selection", 11f, MUTED).apply {
+                gravity = Gravity.CENTER
+            }, fullWidth().also { it.topMargin = dp(5) })
         }
 
-        val probs = zone.select(".pl-prob")
-        if (probs.isNotEmpty()) {
-            val block = cardColumn()
-            block.addView(label("Qui va gagner ?", 16f, WHITE, bold = true))
-            block.addView(label("1 = domicile · N = match nul · 2 = extérieur", 11f, MUTED).withMargin(top = 2, bottom = 8))
-            probs.forEach { row ->
-                val name = row.selectFirst("div span")?.text().orEmpty()
-                val value = row.selectFirst("div b")?.text().orEmpty()
-                val line = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-                line.addView(label(name, 13f, WHITE), LinearLayout.LayoutParams(0, -2, 1f))
-                line.addView(label(value, 14f, LIME, bold = true))
-                block.addView(line)
-                val progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-                    max = 1000
-                    progress = ((value.removeSuffix("%").toFloatOrNull() ?: 0f) * 10).toInt().coerceIn(0, 1000)
-                    progressTintList = android.content.res.ColorStateList.valueOf(LIME)
-                    progressBackgroundTintList = android.content.res.ColorStateList.valueOf(LINE)
-                    contentDescription = "$name : $value"
-                }
-                block.addView(progress, fullWidth().also { it.topMargin = dp(3); it.bottomMargin = dp(9) })
+        if (!consensusEmpty) {
+            val ringRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
             }
-            content.addView(block, fullWidth().also { it.bottomMargin = dp(10) })
+            probabilityValue?.let { value ->
+                ringRow.addView(
+                    ConfidenceRingView(this, value.toFloat(), LIME, blendColor(LINE, PANEL, 0.45f), WHITE),
+                    LinearLayout.LayoutParams(dp(66), dp(66))
+                )
+            }
+            val metaColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            if (agreedCount != null && totalEngines != null) {
+                metaColumn.addView(label("$agreedCount moteurs sur $totalEngines d’accord", 11f, WHITE, bold = true))
+            }
+            val oddsBits = listOfNotNull(
+                imageQuote?.odds?.takeIf(String::isNotBlank)?.let { "cote réelle $it" },
+                imageFairOdds.takeIf(String::isNotBlank)?.let { "juste $it" }
+            )
+            if (oddsBits.isNotEmpty()) {
+                metaColumn.addView(
+                    label(oddsBits.joinToString(" · "), 10f, MUTED),
+                    LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2) }
+                )
+            }
+            if (edgePoints != null && edgePoints > 0) {
+                metaColumn.addView(
+                    label("valeur +${fmt1(edgePoints)} pts", 10f, SUCCESS, bold = true).apply {
+                        setPadding(dp(9), dp(3), dp(9), dp(3))
+                        background = roundedFill(blendColor(PANEL, SUCCESS, 0.14f), 20)
+                    },
+                    LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(5) }
+                )
+            }
+            ringRow.addView(metaColumn, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(14) })
+            hero.addView(ringRow, fullWidth().also { it.topMargin = dp(14) })
+        }
+        content.addView(hero, fullWidth().also { it.bottomMargin = dp(10) })
+
+        // ---- 2. Trois preuves chiffrées, pas de promesse en l’air ----
+        fun proofTile(value: String, caption: String): View = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(8), dp(12), dp(8), dp(12))
+            background = softBox(16)
+            addView(label(value, 17f, WHITE, bold = true))
+            addView(
+                label(caption.uppercase(java.util.Locale.FRENCH), 8f, MUTED, bold = true).apply {
+                    gravity = Gravity.CENTER
+                    maxLines = 2
+                },
+                LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(3) }
+            )
+        }
+        val proofTiles = mutableListOf<Pair<String, String>>()
+        totalXg?.let { proofTiles.add(fmt1(it) to "buts attendus") }
+        backtestPrecision?.let { proofTiles.add(it to "précision backtest") }
+        modelMatchValue?.takeIf(String::isNotBlank)?.let { proofTiles.add(it to "matchs du modèle") }
+        if (proofTiles.isEmpty() && agreedCount != null && totalEngines != null) {
+            proofTiles.add("$agreedCount/$totalEngines" to "moteurs d’accord")
+        }
+        if (proofTiles.isNotEmpty()) {
+            val tileRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            proofTiles.take(3).forEachIndexed { index, (value, caption) ->
+                val params = LinearLayout.LayoutParams(0, -2, 1f)
+                if (index > 0) params.leftMargin = dp(6)
+                tileRow.addView(proofTile(value, caption), params)
+            }
+            content.addView(tileRow, fullWidth().also { it.bottomMargin = dp(10) })
         }
 
-        content.addView(actionButton("Voir l’analyse détaillée") { renderAnalysisScreen() }, fullWidth().also { it.topMargin = dp(4); it.bottomMargin = dp(8) })
+        // ---- 3. Horaires réels du match virtuel ----
+        fun hourCell(value: String, caption: String): View = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(6), dp(10), dp(6), dp(10))
+            background = softBox(14)
+            addView(label(value, 13f, WHITE, bold = true).apply { gravity = Gravity.CENTER })
+            addView(
+                label(caption.uppercase(java.util.Locale.FRENCH), 8f, MUTED, bold = true).apply { gravity = Gravity.CENTER },
+                LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(2) }
+            )
+        }
+        val durationMinutes: Double? = match?.let { m ->
+            if (sportOf(m) != "Football") null else {
+                val league = imageLeague.lowercase(java.util.Locale.ROOT)
+                if (league.contains("penalty") || league.contains("shootout")) 1.5 else 7.0
+            }
+        }
+        val startSeconds = match?.optLong("S", 0) ?: 0L
+        val endSeconds = if (startSeconds > 0 && durationMinutes != null) {
+            startSeconds + (durationMinutes * 60).toLong()
+        } else 0L
+        val durationLabel = durationMinutes?.let {
+            if (it == it.toInt().toDouble()) "${it.toInt()} min" else "${fmt1(it)} min"
+        } ?: "—"
+        val hoursRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        hoursRow.addView(hourCell(clockOf(startSeconds), "Début"), LinearLayout.LayoutParams(0, -2, 1f))
+        hoursRow.addView(hourCell(durationLabel, "Durée FIFA"), LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(6) })
+        hoursRow.addView(hourCell(clockOf(endSeconds), "Fin prévue"), LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(6) })
+        content.addView(hoursRow, fullWidth().also { it.bottomMargin = dp(10) })
+
+        // ---- 4. Forme récente telle que Patterno la publie ----
+        val formTeams = zone.select(".pl-patterno-team").mapNotNull { team ->
+            val name = team.selectFirst("h5")?.text()?.trim().orEmpty()
+            val results = team.select("li b").mapNotNull { cell ->
+                cell.text().trim().substringAfter("·").trim().take(1).uppercase(java.util.Locale.FRENCH)
+                    .takeIf { it.isNotBlank() }
+            }
+            if (name.isBlank() || results.isEmpty()) null else name to results
+        }
+        if (formTeams.isNotEmpty()) {
+            val form = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                background = softBox(16)
+            }
+            form.addView(label("FORME RÉCENTE · CONTEXTE PATTERNO", 9f, MUTED, bold = true).apply { letterSpacing = 0.1f })
+            formTeams.take(2).forEach { (name, results) ->
+                val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+                row.addView(
+                    label(name, 11f, WHITE, bold = true).apply {
+                        maxLines = 1
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                    },
+                    LinearLayout.LayoutParams(0, -2, 1f)
+                )
+                val sequence = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                results.takeLast(5).forEach { code ->
+                    val color = when (code) {
+                        "V", "W" -> SUCCESS
+                        "N" -> WARN
+                        else -> DANGER
+                    }
+                    sequence.addView(
+                        label(code, 9f, color, bold = true).apply {
+                            gravity = Gravity.CENTER
+                            background = roundedFill(blendColor(PANEL, color, 0.18f), 6)
+                        },
+                        LinearLayout.LayoutParams(dp(19), dp(19)).apply { leftMargin = dp(4) }
+                    )
+                }
+                row.addView(sequence)
+                form.addView(row, fullWidth().also { it.topMargin = dp(8) })
+            }
+            content.addView(form, fullWidth().also { it.bottomMargin = dp(10) })
+        }
+
+        // ---- 5. Le détail, découpé en couches à faire glisser ----
+        val layers = mutableListOf<LinearLayout>()
+        val layerWidth = (resources.displayMetrics.widthPixels - contentSidePadding() * 2 - dp(26))
+            .coerceAtLeast(dp(240))
+
+        fun layerCard(title: String, badge: String): LinearLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(16))
+            minimumHeight = dp(250)
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(
+                    blendColor(PANEL, GRADIENT_START, 0.07f),
+                    blendColor(PANEL, GRADIENT_END, 0.04f)
+                )
+            ).apply {
+                cornerRadius = dp(22).toFloat()
+                setStroke(dp(1), LINE)
+            }
+            val head = LinearLayout(this@MainActivity).apply { gravity = Gravity.CENTER_VERTICAL }
+            head.addView(
+                label(title.uppercase(java.util.Locale.FRENCH), 9f, MUTED, bold = true).apply { letterSpacing = 0.12f },
+                LinearLayout.LayoutParams(0, -2, 1f)
+            )
+            head.addView(label(badge, 9f, ACCENT_DARK, bold = true))
+            addView(head, LinearLayout.LayoutParams(-1, -2))
+        }
+
+        fun weightedBar(percent: Float, color: Int, heightDp: Int = 7): View {
+            val bounded = percent.coerceIn(0f, 100f).coerceAtLeast(0.5f)
+            val track = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                background = roundedFill(blendColor(LINE, PANEL, 0.40f), heightDp / 2)
+                clipToOutline = true
+            }
+            track.addView(
+                View(this@MainActivity).apply { background = roundedFill(color, heightDp / 2) },
+                LinearLayout.LayoutParams(0, dp(heightDp), bounded)
+            )
+            track.addView(
+                View(this@MainActivity),
+                LinearLayout.LayoutParams(0, dp(heightDp), (100f - bounded).coerceAtLeast(0f))
+            )
+            return track
+        }
+
+        // Couche 1 · profil de force
+        val radarAxes = mutableListOf<String>()
+        val radarHome = mutableListOf<Float>()
+        val radarAway = mutableListOf<Float>()
+        zone.select(".pl-radar-values > div").forEach { row ->
+            if (row.hasClass("pl-radar-values-head")) return@forEach
+            val name = row.selectFirst("span")?.text()?.trim().orEmpty()
+            val home = row.selectFirst("b.home")?.text()?.removeSuffix("%")?.replace(',', '.')?.toFloatOrNull()
+            val away = row.selectFirst("b.away")?.text()?.removeSuffix("%")?.replace(',', '.')?.toFloatOrNull()
+            if (name.isNotBlank() && home != null && away != null) {
+                radarAxes.add(name)
+                radarHome.add(home)
+                radarAway.add(away)
+            }
+        }
+        if (radarAxes.size >= 3) {
+            val card = layerCard("Forces des équipes", "profil des modèles")
+            card.addView(
+                RadarChartView(
+                    this, radarAxes, radarHome.toFloatArray(), radarAway.toFloatArray(),
+                    GRADIENT_START, LIME, blendColor(LINE, PANEL, 0.35f), MUTED
+                ),
+                LinearLayout.LayoutParams(-1, dp(196)).apply { topMargin = dp(6) }
+            )
+            val legend = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+            legend.addView(label("● ${imageHome.take(18)}", 9f, GRADIENT_START, bold = true))
+            legend.addView(
+                label("● ${imageAway.take(18)}", 9f, LIME, bold = true),
+                LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(14) }
+            )
+            card.addView(legend, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2) })
+            layers.add(card)
+        }
+
+        // Couche 2 · projection de buts et issue 1X2
+        val probRows = zone.select(".pl-prob")
+        if (totalXg != null || probRows.isNotEmpty()) {
+            val card = layerCard("Projection de buts", totalXg?.let { "total ${fmt1(it)}" } ?: "1X2")
+            if (homeXg != null && awayXg != null && totalXg != null) {
+                val trio = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+                fun xgCell(value: Double, caption: String, color: Int): LinearLayout = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
+                    addView(label(fmt1(value), 24f, color, bold = true))
+                    addView(
+                        label(caption.take(12).uppercase(java.util.Locale.FRENCH), 8f, MUTED, bold = true).apply { gravity = Gravity.CENTER },
+                        LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(2) }
+                    )
+                }
+                trio.addView(xgCell(homeXg, imageHome, GRADIENT_START), LinearLayout.LayoutParams(0, -2, 1f))
+                trio.addView(xgCell(totalXg, "Total", LIME), LinearLayout.LayoutParams(0, -2, 1f))
+                trio.addView(xgCell(awayXg, imageAway, ACCENT_DARK), LinearLayout.LayoutParams(0, -2, 1f))
+                card.addView(trio, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+            }
+            if (probRows.isNotEmpty()) {
+                card.addView(
+                    label("QUI VA GAGNER ?", 9f, MUTED, bold = true).apply { letterSpacing = 0.1f },
+                    LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) }
+                )
+                probRows.forEach { row ->
+                    val name = row.selectFirst("div span")?.text().orEmpty()
+                    val value = row.selectFirst("div b")?.text().orEmpty()
+                    val percent = value.removeSuffix("%").replace(',', '.').toFloatOrNull() ?: 0f
+                    val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+                    head.addView(label(name, 10f, WHITE), LinearLayout.LayoutParams(0, -2, 1f))
+                    head.addView(label(value, 11f, LIME, bold = true))
+                    card.addView(head, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(9) })
+                    card.addView(weightedBar(percent, LIME), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+                }
+            }
+            layers.add(card)
+        }
+
+        // Couche 3 · la preuve Pitch Oracle, sans l’embellir
+        val proofRows = Regex(
+            "(1X2|total|pair\\s*/\\s*impair|score exact)\\s*·\\s*précision\\s*([0-9]+(?:[.,][0-9]+)?)\\s*%\\s*contre\\s*([0-9]+(?:[.,][0-9]+)?)\\s*%",
+            RegexOption.IGNORE_CASE
+        ).findAll(pitchProof).map { matchFound ->
+            Triple(
+                matchFound.groupValues[1].lowercase(java.util.Locale.FRENCH),
+                matchFound.groupValues[2].replace(',', '.').toFloatOrNull() ?: 0f,
+                matchFound.groupValues[3].replace(',', '.').toFloatOrNull() ?: 0f
+            )
+        }.toList()
+        val pitchEdges = pitchBlock?.select(".po-edge")?.mapNotNull { edge ->
+            val spans = edge.select("span")
+            val name = spans.getOrNull(0)?.text()?.trim().orEmpty()
+            val probability = spans.getOrNull(1)?.text()?.trim().orEmpty()
+            val odds = edge.selectFirst("b")?.text()?.trim().orEmpty()
+            val margin = edge.selectFirst("em")?.text()?.trim().orEmpty()
+            if (name.isBlank() || margin.isBlank()) null else PitchEdge(name, odds, probability, margin)
+        } ?: emptyList()
+        if (pitchProof.isNotBlank() || pitchEdges.isNotEmpty()) {
+            val card = layerCard("Preuve Pitch Oracle", modelMatchValue?.let { "backtest · $it" } ?: "backtest")
+            proofRows.take(2).forEach { (marketName, modelRate, baseRate) ->
+                val readableMarket = when (marketName) {
+                    "total" -> "Total de buts"
+                    "pair / impair" -> "Pair / impair"
+                    "score exact" -> "Score exact"
+                    else -> marketName
+                }
+                card.addView(
+                    label(readableMarket.uppercase(java.util.Locale.FRENCH), 9f, WHITE, bold = true).apply { letterSpacing = 0.08f },
+                    LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) }
+                )
+                val modelHead = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+                modelHead.addView(label("Précision du modèle", 10f, MUTED), LinearLayout.LayoutParams(0, -2, 1f))
+                modelHead.addView(label("${fmt1(modelRate.toDouble())} %", 10f, LIME, bold = true))
+                card.addView(modelHead, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+                card.addView(
+                    weightedBar(modelRate, LIME),
+                    LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(3) }
+                )
+                val baseHead = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+                baseHead.addView(label("Référence (cotes seules)", 10f, MUTED), LinearLayout.LayoutParams(0, -2, 1f))
+                baseHead.addView(label("${fmt1(baseRate.toDouble())} %", 10f, MUTED, bold = true))
+                card.addView(baseHead, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+                card.addView(
+                    weightedBar(baseRate, blendColor(LINE, MUTED, 0.55f)),
+                    LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(3) }
+                )
+            }
+            if (proofRows.isEmpty() && pitchProof.isNotBlank()) {
+                card.addView(
+                    label(pitchProof.removePrefix("Backtest publié par le service — "), 10f, MUTED).apply {
+                        setLineSpacing(dp(2).toFloat(), 1f)
+                    },
+                    LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) }
+                )
+            } else if (proofRows.size > 2) {
+                card.addView(
+                    label("+ ${proofRows.size - 2} autres marchés documentés", 9f, MUTED),
+                    LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) }
+                )
+            }
+            if (pitchEdges.isNotEmpty()) {
+                card.addView(
+                    label("COMPARAISON AUX COTES DU MARCHÉ", 9f, MUTED, bold = true).apply { letterSpacing = 0.1f },
+                    LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) }
+                )
+                pitchEdges.take(4).forEach { edge ->
+                    val row = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(dp(10), dp(8), dp(10), dp(8))
+                        background = softBox(10)
+                    }
+                    val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+                    head.addView(
+                        label(edge.name, 10f, WHITE, bold = true).apply {
+                            maxLines = 1
+                            ellipsize = android.text.TextUtils.TruncateAt.END
+                        },
+                        LinearLayout.LayoutParams(0, -2, 1f)
+                    )
+                    head.addView(
+                        label(edge.margin, 10f, if (edge.margin.startsWith("+")) SUCCESS else DANGER, bold = true)
+                    )
+                    row.addView(head)
+                    val detail = listOf(edge.probability, edge.odds).filter(String::isNotBlank).joinToString(" · ")
+                    if (detail.isNotBlank()) {
+                        row.addView(label(detail, 9f, MUTED), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2) })
+                    }
+                    card.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+                }
+            }
+            layers.add(card)
+        }
+
+        // Couche 4 · marchés parcourus par les modèles
+        val quickMarkets = zone.select(".pl-quick-market")
+        val graphRows = zone.select(".pl-graph-row")
+            .filter { it.attr("data-category") != "1x2" }
+        if (quickMarkets.isNotEmpty() || graphRows.isNotEmpty()) {
+            val card = layerCard("Marchés évalués", "estimations croisées")
+            fun marketRow(name: String, percent: String, note: String, highlight: Boolean) {
+                val value = percent.removeSuffix("%").replace(',', '.').toFloatOrNull() ?: 0f
+                val row = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+                head.addView(
+                    label(name, 10f, WHITE, bold = true).apply {
+                        maxLines = 1
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                    },
+                    LinearLayout.LayoutParams(0, -2, 1f)
+                )
+                head.addView(label(percent, 11f, if (highlight) LIME else WHITE, bold = true))
+                row.addView(head)
+                row.addView(
+                    weightedBar(value, if (highlight) LIME else GRADIENT_START, 5),
+                    LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) }
+                )
+                if (note.isNotBlank()) {
+                    row.addView(label(note, 8f, MUTED), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(3) })
+                }
+                card.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+            }
+            quickMarkets.take(2).forEach { marketCard ->
+                val title = marketCard.selectFirst("h4")?.text()?.trim().orEmpty()
+                if (title.isNotBlank()) {
+                    card.addView(
+                        label(title.uppercase(java.util.Locale.FRENCH), 9f, ACCENT_DARK, bold = true).apply { letterSpacing = 0.08f },
+                        LinearLayout.LayoutParams(-1, -2).apply { topMargin = if (card.childCount > 1) dp(14) else dp(12) }
+                    )
+                }
+                marketCard.select(".pl-quick-pick").take(3).forEachIndexed { index, pick ->
+                    marketRow(
+                        pick.selectFirst("span")?.text().orEmpty(),
+                        pick.selectFirst("b")?.text().orEmpty(),
+                        pick.selectFirst("small")?.text().orEmpty(),
+                        index == 0
+                    )
+                }
+            }
+            if (graphRows.isNotEmpty()) {
+                card.addView(
+                    label("AUTRES MARCHÉS", 9f, MUTED, bold = true).apply { letterSpacing = 0.1f },
+                    LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) }
+                )
+                graphRows.take(4).forEach { row ->
+                    val line = row.selectFirst(".pl-graph-label")
+                    marketRow(
+                        line?.selectFirst("span")?.text().orEmpty(),
+                        line?.selectFirst("b")?.text().orEmpty(),
+                        row.selectFirst("small")?.text().orEmpty(),
+                        false
+                    )
+                }
+            }
+            layers.add(card)
+        }
+
+        // Couche 5 · les cotes réellement proposées
+        val realOdds = mutableListOf<Triple<String, String, Boolean>>()
+        imageQuote?.odds?.takeIf(String::isNotBlank)?.let {
+            realOdds.add(Triple("$imageMarket · $selection", it, true))
+        }
+        match?.let { m ->
+            val found = oddsMap(m)
+            found[1]?.let { realOdds.add(Triple("Vainqueur · $imageHome", it, false)) }
+            found[2]?.let { realOdds.add(Triple("Match nul", it, false)) }
+            found[3]?.let { realOdds.add(Triple("Vainqueur · $imageAway", it, false)) }
+        }
+        imageFairOdds.takeIf(String::isNotBlank)?.let {
+            realOdds.add(Triple("Cote juste · sans marge", it, false))
+        }
+        if (realOdds.isNotEmpty()) {
+            val card = layerCard("Cotes réelles", "flux 888Starz")
+            realOdds.forEach { (name, odds, highlight) ->
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(10), dp(9), dp(10), dp(9))
+                    background = if (highlight) GradientDrawable().apply {
+                        setColor(blendColor(PANEL, LIME, 0.10f))
+                        cornerRadius = dp(11).toFloat()
+                        setStroke(dp(1), blendColor(LINE, LIME, 0.55f))
+                    } else softBox(11)
+                }
+                row.addView(
+                    label(name, 10f, if (highlight) WHITE else MUTED, bold = highlight).apply {
+                        maxLines = 1
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                    },
+                    LinearLayout.LayoutParams(0, -2, 1f)
+                )
+                row.addView(label(odds, 12f, if (highlight) LIME else WHITE, bold = true))
+                card.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+            }
+            if (imageQuote != null) {
+                card.addView(
+                    label("Prix issus du flux du bookmaker, pas d’une estimation.", 9f, MUTED),
+                    LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) }
+                )
+            }
+            layers.add(card)
+        }
+
+        if (layers.isNotEmpty()) {
+            val dotsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            val dots = mutableListOf<View>()
+            repeat(layers.size) { index ->
+                val dot = View(this).apply {
+                    background = roundedFill(if (index == 0) LIME else blendColor(LINE, PANEL, 0.50f), 3)
+                }
+                dots.add(dot)
+                dotsRow.addView(dot, LinearLayout.LayoutParams(dp(6), dp(6)).apply { if (index > 0) leftMargin = dp(5) })
+            }
+            val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+            head.addView(
+                label("EXPLORER LE DÉTAIL", 9f, MUTED, bold = true).apply { letterSpacing = 0.14f },
+                LinearLayout.LayoutParams(0, -2, 1f)
+            )
+            head.addView(dotsRow)
+            content.addView(head, fullWidth().also { it.topMargin = dp(6); it.bottomMargin = dp(8) })
+
+            val scroll = HorizontalScrollView(this).apply {
+                isHorizontalScrollBarEnabled = false
+                overScrollMode = View.OVER_SCROLL_NEVER
+                clipToPadding = false
+                setPadding(0, 0, dp(26), 0)
+            }
+            val layerRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            layers.forEach { layer ->
+                layerRow.addView(
+                    layer,
+                    LinearLayout.LayoutParams(layerWidth, -2).apply { rightMargin = dp(12) }
+                )
+            }
+            scroll.addView(layerRow)
+            scroll.setOnScrollChangeListener { _, scrollX, _, _, _ ->
+                val step = layerWidth + dp(12)
+                val index = ((scrollX + step / 2) / step).coerceIn(0, layers.size - 1)
+                dots.forEachIndexed { position, dot ->
+                    dot.background = roundedFill(
+                        if (position == index) LIME else blendColor(LINE, PANEL, 0.50f),
+                        3
+                    )
+                }
+            }
+            content.addView(scroll, fullWidth().also { it.bottomMargin = dp(8) })
+        }
+
+        // ---- 6. Sources, limites, puis un seul geste principal ----
+        val feedLine = zone.selectFirst(".pl-provenance span")?.text().orEmpty()
+        val activeLine = zone.selectFirst(".pl-count")?.text().orEmpty()
+        val sourcesText = listOf(activeLine, feedLine).filter(String::isNotBlank).joinToString(" · ")
+        if (sourcesText.isNotBlank()) {
+            content.addView(
+                label("Sources · $sourcesText", 9f, MUTED).apply { setLineSpacing(dp(2).toFloat(), 1f) },
+                fullWidth().also { it.topMargin = dp(4) }
+            )
+        }
+        content.addView(
+            label("Aucune probabilité ne garantit un résultat. Misez uniquement ce que vous pouvez perdre.", 9f, MUTED),
+            fullWidth().also { it.topMargin = dp(4); it.bottomMargin = dp(8) }
+        )
+
+        content.addView(actionButton("✦  Générer un coupon") { showCouponForm() }, fullWidth().also { it.topMargin = dp(8) })
+        content.addView(
+            label("Aucun crédit n’est débité sans confirmation.", 10f, MUTED).apply { gravity = Gravity.CENTER },
+            fullWidth().also { it.topMargin = dp(6); it.bottomMargin = dp(10) }
+        )
+
+        if (matchId.isNotBlank() && !consensusEmpty) {
+            val side = bookmakerSide(selection, imageHome, imageAway)
+            addMatchCodeTicket(content, imageHome, imageAway, imageMarket, selection) { choice ->
+                val body = JSONObject()
+                    .put("bookmaker", choice)
+                    .put("home", imageHome)
+                    .put("away", imageAway)
+                    .put("market", imageMarket)
+                    .put("selection", selection)
+                    .put("side", side)
+                val line = imageLine?.replace(',', '.')?.toDoubleOrNull()
+                if (line != null) body.put("line", line)
+                val odds = imageQuote?.odds?.replace(',', '.')?.toDoubleOrNull()
+                if (odds != null) body.put("book_odds", odds)
+                api.post("/api/match/${android.net.Uri.encode(matchId)}/bookmaker-code", body)
+            }
+        }
+
+        content.addView(
+            actionButton("Voir l’analyse détaillée") { renderAnalysisScreen() },
+            fullWidth().also { it.topMargin = dp(4); it.bottomMargin = dp(8) }
+        )
         val pronosticActions = mutableListOf<View>()
         pronosticActions.add(menuRow(R.drawable.ic_image, "Enregistrer l’image de la prédiction", "Même carte que l’image de coupon") {
             val imageData = predictionImageData

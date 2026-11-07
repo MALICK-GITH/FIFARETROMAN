@@ -1,4 +1,10 @@
 {
+  "1.5.36": [
+    "L’écran de pronostic commence par une seule réponse, écrite en clair",
+    "La confiance, la cote réelle, la cote juste et l’avantage sont réunis sous le verdict",
+    "Le détail se parcourt en cinq couches : radar, buts attendus, preuve Pitch Oracle, marchés et cotes réelles",
+    "Horaires, forme récente et sources tiennent désormais sur le même écran"
+  ],
   "1.5.35": [
     "Le pronostic d’un match peut créer son propre code 888starz ou 1xBet",
     "Ce code s’affiche sur un ticket, sous le verdict"
