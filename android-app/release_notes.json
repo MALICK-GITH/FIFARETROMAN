@@ -1,4 +1,8 @@
 {
+  "1.5.39": [
+    "La prédiction retenue est enrobée d’un bandeau qui clignote : il oscille entre l’indigo et le corail",
+    "Le rythme reste sous un clignotement par seconde, et le bandeau se fige si les animations du téléphone sont coupées"
+  ],
   "1.5.38": [
     "Le radar distingue enfin les deux équipes : domicile en corail plein, extérieur en bleu pointillé, avec les noms en légende",
     "Chaque couleur a un sens : vert pour l’avantage, corail pour l’équipe à domicile, ambre pour le nul, gris pour les repères",

@@ -34,6 +34,7 @@ import android.view.WindowManager
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.ViewOutlineProvider
+import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.widget.*
@@ -2111,10 +2112,12 @@ class MainActivity : Activity() {
                 fullWidth().also { it.topMargin = dp(5) }
             )
         } else {
-            hero.addView(label(capitalize(plainVerdict.ifBlank { selection }), 19f, WHITE, bold = true).apply {
+            val verdictView = label(capitalize(plainVerdict.ifBlank { selection }), 19f, WHITE, bold = true).apply {
                 gravity = Gravity.CENTER
                 setLineSpacing(dp(2).toFloat(), 1f)
-            }, fullWidth().also { it.topMargin = dp(7) })
+            }
+            hero.addView(verdictView, fullWidth().also { it.topMargin = dp(7) })
+            pulseSelection(verdictView)
             hero.addView(label("$imageMarket · $selection", 11f, MUTED).apply {
                 gravity = Gravity.CENTER
             }, fullWidth().also { it.topMargin = dp(5) })
@@ -4715,9 +4718,63 @@ class MainActivity : Activity() {
         else -> "peu probable"
     }
 
+    /**
+     * Enrobe la prédiction retenue d'un dégradé qui clignote : le fond oscille
+     * entre l'indigo/violet (couleurs de l'application) et le corail/ambre,
+     * pendant que le texte pulse doucement. Cycle complet de 1,6 s, donc sous
+     * le seuil de 3 clignotements par seconde. Si les animations système sont
+     * coupées, la prédiction garde le dégradé fixe.
+     */
+    private fun pulseSelection(view: TextView) {
+        val coldStart = blendColor(PANEL, GRADIENT_START, 0.34f)
+        val coldEnd = blendColor(PANEL, GRADIENT_END, 0.30f)
+        val warmStart = blendColor(PANEL, DANGER, 0.30f)
+        val warmEnd = blendColor(PANEL, WARN, 0.26f)
+        val coldStroke = blendColor(LINE, LIME, 0.60f)
+        val warmStroke = blendColor(LINE, DANGER, 0.60f)
+        val envelope = GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            intArrayOf(coldStart, coldEnd)
+        ).apply {
+            cornerRadius = dp(16).toFloat()
+            setStroke(dp(1), coldStroke)
+        }
+        view.setPadding(dp(12), dp(7), dp(12), dp(7))
+        view.background = envelope
+
+        val scale = Settings.Global.getFloat(
+            contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f
+        )
+        if (scale == 0f) return
+        val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 800L
+            repeatMode = ValueAnimator.REVERSE
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = AccelerateDecelerateInterpolator()
+            addUpdateListener {
+                val t = it.animatedValue as Float
+                envelope.colors = intArrayOf(
+                    blendColor(coldStart, warmStart, t),
+                    blendColor(coldEnd, warmEnd, t)
+                )
+                envelope.setStroke(dp(1), blendColor(coldStroke, warmStroke, t))
+                view.alpha = 1f - 0.28f * t
+            }
+        }
+        view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {
+                if (!animator.isRunning) animator.start()
+            }
+
+            override fun onViewDetachedFromWindow(v: View) {
+                animator.cancel()
+                v.alpha = 1f
+            }
+        })
+    }
+
     /** Traduit un choix technique (« Moins · 2,5 ») en phrase du quotidien. */
-    private fun plainBetPhrase(market: String, selection: String, line: Double?, home: String, away: String): String {
-        val family = market.substringBefore(" · ").trim()
+    private fun plainBetPhrase(market: String, selection: String, line: Double?, home: String, away: String): String {        val family = market.substringBefore(" · ").trim()
         val raw = selection.trim().lowercase(java.util.Locale.FRENCH).replace(" ", "")
         val homeName = home.ifBlank { "l’équipe domicile" }
         val awayName = away.ifBlank { "l’équipe extérieur" }
