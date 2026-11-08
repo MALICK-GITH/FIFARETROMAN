@@ -147,16 +147,19 @@ private const val THEME_MODE_KEY = "theme_mode"
 private const val THEME_MODE_SYSTEM = "system"
 private const val THEME_MODE_LIGHT = "light"
 private const val THEME_MODE_DARK = "dark"
+private const val THEME_MODE_MARS = "mars"
+private const val THEME_MODE_AURORA = "aurora"
 private const val TUTORIAL_DONE_KEY = "tutorial_done"
 private const val TUTORIAL_STEP_KEY = "tutorial_step"
 // Compte dont la progression est suivie : un même téléphone peut servir
 // plusieurs comptes, chacun garde donc son propre état de visite.
 private const val TUTORIAL_ACCOUNT_KEY = "tutorial_account"
 private const val EXTRA_REOPEN_SCREEN = "com.oracxpred.android.REOPEN_SCREEN"
-// Deux palettes ORACXPRED : la variante claire alignée sur le site, la variante
-// sombre pour l'usage nocturne et les écrans OLED. Les noms historiques sont
-// conservés (WHITE porte le texte principal, NAVY le fond) pour que les usages
-// existants suivent le thème sans être réécrits.
+// Quatre palettes ORACXPRED : la variante claire alignée sur le site, la
+// variante sombre pour l'usage nocturne, puis deux thèmes colorés — Mars et
+// Aurores boréales. Les noms historiques sont conservés (WHITE porte le texte
+// principal, NAVY le fond) pour que les usages existants suivent le thème
+// sans être réécrits.
 private data class Palette(
     val background: Int,
     val panel: Int,
@@ -183,6 +186,15 @@ private data class Palette(
     val ownBubble: Int,
     val ownBubbleBorder: Int,
     val disabled: Int,
+    // Couleurs propres aux deux camps, distinctes de l'accent d'action pour
+    // que le radar, les buts attendus et les barres 1X2 restent lisibles dans
+    // les thèmes colorés (Mars, Aurores boréales).
+    val homeSide: Int,
+    val awaySide: Int,
+    val drawSide: Int,
+    // Texte et icônes posés sur un dégradé d'action : blanc sur les thèmes
+    // sombres classiques, foncé sur les thèmes clairs en luminance (Aurora).
+    val onGradient: Int,
 )
 
 private val LIGHT_PALETTE = Palette(
@@ -211,6 +223,10 @@ private val LIGHT_PALETTE = Palette(
     ownBubble = Color.rgb(238, 240, 255),
     ownBubbleBorder = Color.rgb(220, 223, 247),
     disabled = Color.rgb(226, 229, 239),
+    homeSide = Color.rgb(184, 62, 73),
+    awaySide = Color.rgb(91, 100, 216),
+    drawSide = Color.rgb(138, 90, 18),
+    onGradient = Color.WHITE,
 )
 
 private val DARK_PALETTE = Palette(
@@ -239,6 +255,80 @@ private val DARK_PALETTE = Palette(
     ownBubble = Color.rgb(37, 36, 68),
     ownBubbleBorder = Color.rgb(60, 58, 104),
     disabled = Color.rgb(45, 52, 70),
+    homeSide = Color.rgb(255, 124, 136),
+    awaySide = Color.rgb(123, 133, 240),
+    drawSide = Color.rgb(226, 180, 92),
+    onGradient = Color.WHITE,
+)
+
+// « Mars » : nuit poussiéreuse, sable et rouille. Le fond reste sombre pour
+// la lecture nocturne ; l'action prend l'orange rouille, le domicile la
+// brique, l'extérieur le sable clair, le nul la craie.
+private val MARS_PALETTE = Palette(
+    background = Color.rgb(20, 10, 7),          // #140A07
+    panel = Color.rgb(31, 16, 11),              // #1F100B
+    accent = Color.rgb(224, 103, 63),           // #E0673F
+    muted = Color.rgb(185, 154, 141),           // #B99A8D
+    text = Color.rgb(248, 234, 226),            // #F8EAE2
+    border = Color.rgb(61, 36, 27),             // #3D241B
+    field = Color.rgb(24, 12, 8),               // #180C08
+    softAccent = Color.rgb(44, 22, 16),
+    accentDark = Color.rgb(217, 117, 76),
+    gradientStart = Color.rgb(224, 103, 63),
+    gradientEnd = Color.rgb(163, 58, 43),
+    hint = Color.rgb(158, 127, 115),
+    success = Color.rgb(79, 191, 143),
+    warn = Color.rgb(230, 180, 94),
+    danger = Color.rgb(229, 72, 77),
+    liveBg = Color.rgb(59, 21, 16),
+    liveText = Color.rgb(255, 155, 125),
+    neutralPillBg = Color.rgb(43, 24, 18),
+    neutralPillText = Color.rgb(195, 168, 156),
+    accentPillText = Color.rgb(245, 165, 123),
+    dangerSurface = Color.rgb(51, 17, 17),
+    dangerBorder = Color.rgb(92, 36, 36),
+    ownBubble = Color.rgb(43, 22, 17),
+    ownBubbleBorder = Color.rgb(71, 37, 29),
+    disabled = Color.rgb(52, 34, 28),
+    homeSide = Color.rgb(199, 70, 63),          // brique
+    awaySide = Color.rgb(240, 181, 106),        // sable
+    drawSide = Color.rgb(232, 214, 180),        // craie
+    onGradient = Color.WHITE,
+)
+
+// « Aurores boréales » : ciel polaire, cyan glacé et violet. Le vert de
+// l'avantage reste réservé au gain ; les deux camps prennent le rose et le
+// violet, comme les voiles d'aurore.
+private val AURORA_PALETTE = Palette(
+    background = Color.rgb(4, 16, 25),          // #041019
+    panel = Color.rgb(10, 31, 43),              // #0A1F2B
+    accent = Color.rgb(73, 214, 232),           // #49D6E8
+    muted = Color.rgb(143, 180, 193),           // #8FB4C1
+    text = Color.rgb(233, 248, 251),            // #E9F8FB
+    border = Color.rgb(18, 51, 63),             // #12333F
+    field = Color.rgb(6, 24, 33),               // #061821
+    softAccent = Color.rgb(10, 42, 52),
+    accentDark = Color.rgb(122, 230, 242),
+    gradientStart = Color.rgb(43, 217, 168),
+    gradientEnd = Color.rgb(140, 123, 245),
+    hint = Color.rgb(113, 150, 164),
+    success = Color.rgb(61, 214, 140),
+    warn = Color.rgb(240, 195, 106),
+    danger = Color.rgb(255, 122, 138),
+    liveBg = Color.rgb(42, 16, 32),
+    liveText = Color.rgb(255, 159, 180),
+    neutralPillBg = Color.rgb(16, 42, 53),
+    neutralPillText = Color.rgb(166, 198, 208),
+    accentPillText = Color.rgb(140, 234, 245),
+    dangerSurface = Color.rgb(37, 15, 23),
+    dangerBorder = Color.rgb(78, 36, 52),
+    ownBubble = Color.rgb(11, 40, 54),
+    ownBubbleBorder = Color.rgb(22, 65, 84),
+    disabled = Color.rgb(20, 49, 60),
+    homeSide = Color.rgb(255, 122, 154),       // rose d'aurore
+    awaySide = Color.rgb(155, 140, 255),       // violet polaire
+    drawSide = Color.rgb(240, 195, 106),       // ambre
+    onGradient = Color.rgb(4, 22, 28),         // encre polaire sur cyan
 )
 
 @Volatile private var palette = LIGHT_PALETTE
@@ -258,6 +348,9 @@ private val INPUT_HINT: Int get() = palette.hint
 private val SUCCESS: Int get() = palette.success
 private val WARN: Int get() = palette.warn
 private val DANGER: Int get() = palette.danger
+private val HOME_SIDE: Int get() = palette.homeSide
+private val AWAY_SIDE: Int get() = palette.awaySide
+private val DRAW_SIDE: Int get() = palette.drawSide
 private val LIVE_BG: Int get() = palette.liveBg
 private val LIVE_TEXT: Int get() = palette.liveText
 
@@ -430,12 +523,14 @@ class MainActivity : Activity() {
                 )
             }
         }
-        palette = if (isNightMode()) DARK_PALETTE else LIGHT_PALETTE
+        palette = paletteForMode(themeMode())
         // Le thème choisi dans Paramètres l’emporte sur celui du système ;
         // il couvre aussi la fenêtre et les dialogues, pas seulement les vues.
         when (themeMode()) {
             THEME_MODE_LIGHT -> setTheme(R.style.Theme_ORACXPRED_Light)
             THEME_MODE_DARK -> setTheme(R.style.Theme_ORACXPRED_Dark)
+            THEME_MODE_MARS -> setTheme(R.style.Theme_ORACXPRED_Mars)
+            THEME_MODE_AURORA -> setTheme(R.style.Theme_ORACXPRED_Aurora)
         }
         window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(NAVY))
         CookieHandler.setDefault(cookies)
@@ -1693,11 +1788,11 @@ class MainActivity : Activity() {
         clearContent()
         sectionTitle("Détail du match", leagueOf(match))
         val card = cardColumn()
-        val teams = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         val home = match.optString("O1", "Domicile")
         val away = match.optString("O2", "Extérieur")
         val homeBlock = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; addView(logoView(feedLogoUrl(match, "O1IMG", "O1I", "logo_teams"), home, 44), LinearLayout.LayoutParams(dp(44), dp(44))); addView(label(home, 15f, WHITE, bold = true).apply { gravity = Gravity.CENTER; maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }.withMargin(top = 5)) }
         val awayBlock = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; addView(logoView(feedLogoUrl(match, "O2IMG", "O2I", "logo_teams"), away, 44), LinearLayout.LayoutParams(dp(44), dp(44))); addView(label(away, 15f, WHITE, bold = true).apply { gravity = Gravity.CENTER; maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }.withMargin(top = 5)) }
+        val teams = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         teams.addView(homeBlock, LinearLayout.LayoutParams(0, -2, 1f))
         teams.addView(label("VS", 11f, MUTED, bold = true).apply { setPadding(dp(8), 0, dp(8), 0) })
         teams.addView(awayBlock, LinearLayout.LayoutParams(0, -2, 1f))
@@ -2332,7 +2427,7 @@ class MainActivity : Activity() {
             card.addView(
                 RadarChartView(
                     this, radarAxes, radarHome.toFloatArray(), radarAway.toFloatArray(),
-                    DANGER, LIME, blendColor(LINE, PANEL, 0.35f), MUTED
+                    HOME_SIDE, AWAY_SIDE, blendColor(LINE, PANEL, 0.35f), MUTED
                 ),
                 LinearLayout.LayoutParams(-1, dp(196)).apply { topMargin = dp(6) }
             )
@@ -2345,9 +2440,9 @@ class MainActivity : Activity() {
                     LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(5) }
                 )
             }
-            legend.addView(legendItem(imageHome, DANGER, false))
+            legend.addView(legendItem(imageHome, HOME_SIDE, false))
             legend.addView(
-                legendItem(imageAway, LIME, true),
+                legendItem(imageAway, AWAY_SIDE, true),
                 LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(16) }
             )
             card.addView(legend, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2) })
@@ -2369,9 +2464,9 @@ class MainActivity : Activity() {
                         LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(2) }
                     )
                 }
-                trio.addView(xgCell(homeXg, imageHome, DANGER), LinearLayout.LayoutParams(0, -2, 1f))
+                trio.addView(xgCell(homeXg, imageHome, HOME_SIDE), LinearLayout.LayoutParams(0, -2, 1f))
                 trio.addView(xgCell(totalXg, "Total", WHITE), LinearLayout.LayoutParams(0, -2, 1f))
-                trio.addView(xgCell(awayXg, imageAway, LIME), LinearLayout.LayoutParams(0, -2, 1f))
+                trio.addView(xgCell(awayXg, imageAway, AWAY_SIDE), LinearLayout.LayoutParams(0, -2, 1f))
                 card.addView(trio, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
             }
             if (probRows.isNotEmpty()) {
@@ -2386,9 +2481,9 @@ class MainActivity : Activity() {
                     // Même code couleur que le radar : domicile corail, nul ambre,
                     // extérieur indigo. La couleur encode l'issue, pas la décoration.
                     val outcomeColor = when {
-                        name.equals(imageHome, ignoreCase = true) -> DANGER
-                        name.contains("nul", ignoreCase = true) -> WARN
-                        name.equals(imageAway, ignoreCase = true) -> LIME
+                        name.equals(imageHome, ignoreCase = true) -> HOME_SIDE
+                        name.contains("nul", ignoreCase = true) -> DRAW_SIDE
+                        name.equals(imageAway, ignoreCase = true) -> AWAY_SIDE
                         else -> LIME
                     }
                     val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
@@ -2606,6 +2701,21 @@ class MainActivity : Activity() {
         }
 
         if (layers.isNotEmpty()) {
+            val scroll = HorizontalScrollView(this).apply {
+                isHorizontalScrollBarEnabled = false
+                overScrollMode = View.OVER_SCROLL_NEVER
+                clipToPadding = false
+                setPadding(0, 0, dp(26), 0)
+                isFocusable = true
+                contentDescription = "Détails de l’analyse. Faites glisser horizontalement ou utilisez les commandes de navigation."
+            }
+            val layerRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            layers.forEach { layer ->
+                layerRow.addView(layer, LinearLayout.LayoutParams(layerWidth, -2).apply { rightMargin = dp(12) })
+            }
+            scroll.addView(layerRow)
+            val step = layerWidth + dp(12)
+
             val dotsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             val dots = mutableListOf<View>()
             repeat(layers.size) { index ->
@@ -2615,31 +2725,46 @@ class MainActivity : Activity() {
                 dots.add(dot)
                 dotsRow.addView(dot, LinearLayout.LayoutParams(dp(6), dp(6)).apply { if (index > 0) leftMargin = dp(5) })
             }
+            val layerCount = label("1 / ${layers.size}", 9f, MUTED, bold = true).apply {
+                gravity = Gravity.CENTER
+                minWidth = dp(34)
+                contentDescription = "Volet 1 sur ${layers.size}"
+            }
+            fun sliderControl(glyph: String, description: String, direction: Int): TextView =
+                label(glyph, 19f, WHITE, bold = true).apply {
+                    gravity = Gravity.CENTER
+                    setPadding(dp(7), 0, dp(7), 0)
+                    background = softBox(20)
+                    isClickable = true
+                    isFocusable = true
+                    contentDescription = description
+                    setOnClickListener {
+                        val current = ((scroll.scrollX + step / 2) / step).coerceIn(0, layers.lastIndex)
+                        val target = (current + direction).coerceIn(0, layers.lastIndex)
+                        scroll.smoothScrollTo(step * target, 0)
+                    }
+                }
+            val controls = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(sliderControl("‹", "Volet précédent", -1), LinearLayout.LayoutParams(dp(34), dp(34)))
+                addView(layerCount, LinearLayout.LayoutParams(-2, dp(34)))
+                addView(sliderControl("›", "Volet suivant", 1), LinearLayout.LayoutParams(dp(34), dp(34)))
+            }
             val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
             head.addView(
                 label("EXPLORER LE DÉTAIL", 9f, MUTED, bold = true).apply { letterSpacing = 0.14f },
                 LinearLayout.LayoutParams(0, -2, 1f)
             )
-            head.addView(dotsRow)
+            head.addView(controls)
             content.addView(head, fullWidth().also { it.topMargin = dp(6); it.bottomMargin = dp(8) })
+            dotsRow.gravity = Gravity.CENTER
+            content.addView(dotsRow, fullWidth().also { it.bottomMargin = dp(7) })
 
-            val scroll = HorizontalScrollView(this).apply {
-                isHorizontalScrollBarEnabled = false
-                overScrollMode = View.OVER_SCROLL_NEVER
-                clipToPadding = false
-                setPadding(0, 0, dp(26), 0)
-            }
-            val layerRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            layers.forEach { layer ->
-                layerRow.addView(
-                    layer,
-                    LinearLayout.LayoutParams(layerWidth, -2).apply { rightMargin = dp(12) }
-                )
-            }
-            scroll.addView(layerRow)
             scroll.setOnScrollChangeListener { _, scrollX, _, _, _ ->
-                val step = layerWidth + dp(12)
                 val index = ((scrollX + step / 2) / step).coerceIn(0, layers.size - 1)
+                layerCount.text = "${index + 1} / ${layers.size}"
+                layerCount.contentDescription = "Volet ${index + 1} sur ${layers.size}"
                 dots.forEachIndexed { position, dot ->
                     dot.background = roundedFill(
                         if (position == index) LIME else blendColor(LINE, PANEL, 0.50f),
@@ -3273,7 +3398,7 @@ class MainActivity : Activity() {
                 text = if (chosen) "✓" else ""
                 textSize = 14f
                 gravity = Gravity.CENTER
-                setTextColor(Color.WHITE)
+                setTextColor(palette.background)
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
                     if (chosen) setColor(ACCENT_DARK) else setStroke(dp(2), LINE)
@@ -4619,7 +4744,7 @@ class MainActivity : Activity() {
         content.addView(label("Services", 15f, WHITE, bold = true).withMargin(top = 2, bottom = 8))
         val serviceRows = mutableListOf<View>()
         serviceRows.add(menuRow(R.drawable.ic_help, "Tutoriel de prise en main", "Revoir la visite guidée de l’application") { launchTutorial() })
-        serviceRows.add(menuRow(R.drawable.ic_theme, "Apparence", "Mode clair ou sombre · ${themeModeLabel()}") { showThemeDialog("profile") })
+        serviceRows.add(menuRow(R.drawable.ic_theme, "Apparence", "Thème · ${themeModeLabel()}") { showThemeDialog("profile") })
         serviceRows.add(menuRow(R.drawable.ic_trend, "Statistiques du collecteur", "Indicateurs du service") { showCollectorStats() })
         serviceRows.add(menuRow(R.drawable.ic_code, "Page développeur", "À propos de SOLITAIRE HACK") { showDeveloperPage() })
         if (loggedIn) serviceRows.add(menuRow(R.drawable.ic_logout, "Déconnexion", null) { logout() })
@@ -4828,15 +4953,15 @@ class MainActivity : Activity() {
             isClickable = true
             setOnClickListener { action() }
         }
-        box.addView(iconView(R.drawable.ic_bolt, 26, Color.WHITE), LinearLayout.LayoutParams(dp(26), dp(26)))
+        box.addView(iconView(R.drawable.ic_bolt, 26, palette.onGradient), LinearLayout.LayoutParams(dp(26), dp(26)))
         val texts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(13), 0, dp(8), 0)
         }
-        texts.addView(label(title, 17f, Color.WHITE, bold = true))
-        texts.addView(label(subtitle, 11f, Color.argb(220, 255, 255, 255)).withMargin(top = 3))
+        texts.addView(label(title, 17f, palette.onGradient, bold = true))
+        texts.addView(label(subtitle, 11f, withAlpha(palette.onGradient, 220)).withMargin(top = 3))
         box.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
-        box.addView(iconView(R.drawable.ic_chevron, 20, Color.argb(220, 255, 255, 255)), LinearLayout.LayoutParams(dp(20), dp(20)))
+        box.addView(iconView(R.drawable.ic_chevron, 20, withAlpha(palette.onGradient, 220)), LinearLayout.LayoutParams(dp(20), dp(20)))
         return box
     }
 
@@ -5101,7 +5226,7 @@ class MainActivity : Activity() {
                 cornerRadius = dp(15).toFloat()
             }
         }
-        badge.addView(iconView(R.drawable.ic_update, 22, Color.WHITE), LinearLayout.LayoutParams(dp(22), dp(22)))
+        badge.addView(iconView(R.drawable.ic_update, 22, palette.onGradient), LinearLayout.LayoutParams(dp(22), dp(22)))
         header.addView(badge, LinearLayout.LayoutParams(dp(46), dp(46)))
         val texts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -5612,7 +5737,7 @@ class MainActivity : Activity() {
         content.addView(actionGroup(listOf(
             menuRow(R.drawable.ic_trophy, "Résultats", "Scores récents et vérification des coupons") { showResults() },
             menuRow(R.drawable.ic_help, "Tutoriel de prise en main", "Revoir la visite guidée") { launchTutorial() },
-            menuRow(R.drawable.ic_theme, "Apparence", "Mode clair ou sombre · ${themeModeLabel()}") { showThemeDialog("settings") },
+            menuRow(R.drawable.ic_theme, "Apparence", "Thème · ${themeModeLabel()}") { showThemeDialog("settings") },
             menuRow(R.drawable.ic_update, "Vérifier la mise à jour", "Version installée · ${installedVersionName()}") { checkAppUpdateManually() },
             menuRow(R.drawable.ic_bell, "Alertes ORACXPRED", "Choisir les notifications dans Android") {
                 NotificationHelper.openNotificationSettings(this)
@@ -8053,25 +8178,47 @@ class MainActivity : Activity() {
 
     private fun themeMode(): String = getSharedPreferences(THEME_PREFS, MODE_PRIVATE)
         .getString(THEME_MODE_KEY, THEME_MODE_SYSTEM)
-        ?.takeIf { it in setOf(THEME_MODE_SYSTEM, THEME_MODE_LIGHT, THEME_MODE_DARK) }
+        ?.takeIf { it in setOf(THEME_MODE_SYSTEM, THEME_MODE_LIGHT, THEME_MODE_DARK, THEME_MODE_MARS, THEME_MODE_AURORA) }
         ?: THEME_MODE_SYSTEM
+
+    private fun systemNightMode(): Boolean =
+        (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+
+    private fun paletteForMode(mode: String): Palette = when (mode) {
+        THEME_MODE_LIGHT -> LIGHT_PALETTE
+        THEME_MODE_DARK -> DARK_PALETTE
+        THEME_MODE_MARS -> MARS_PALETTE
+        THEME_MODE_AURORA -> AURORA_PALETTE
+        else -> if (systemNightMode()) DARK_PALETTE else LIGHT_PALETTE
+    }
 
     private fun themeModeLabel(): String = when (themeMode()) {
         THEME_MODE_LIGHT -> "Clair"
         THEME_MODE_DARK -> "Sombre"
+        THEME_MODE_MARS -> "Mars"
+        THEME_MODE_AURORA -> "Aurores boréales"
         else -> "Automatique"
     }
 
     private fun isNightMode(): Boolean = when (themeMode()) {
-        THEME_MODE_DARK -> true
+        THEME_MODE_DARK, THEME_MODE_MARS, THEME_MODE_AURORA -> true
         THEME_MODE_LIGHT -> false
-        else -> (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
+        else -> systemNightMode()
     }
 
     private fun showThemeDialog(reopen: String) {
-        val modes = arrayOf(THEME_MODE_SYSTEM, THEME_MODE_LIGHT, THEME_MODE_DARK)
-        val labels = arrayOf("Automatique · suivre le système", "Clair", "Sombre")
+        val modes = arrayOf(
+            THEME_MODE_SYSTEM, THEME_MODE_LIGHT, THEME_MODE_DARK,
+            THEME_MODE_MARS, THEME_MODE_AURORA
+        )
+        val labels = arrayOf(
+            "Automatique · suivre le système",
+            "Clair",
+            "Sombre",
+            "Mars · sable, rouille et ciel poussiéreux",
+            "Aurores boréales · cyan, vert et violet"
+        )
         AlertDialog.Builder(this)
             .setTitle("Apparence")
             .setSingleChoiceItems(labels, modes.indexOf(themeMode()).coerceAtLeast(0)) { dialog, which ->
@@ -8083,15 +8230,11 @@ class MainActivity : Activity() {
     }
 
     private fun applyThemeMode(mode: String, reopen: String) {
+        val target = paletteForMode(mode)
         getSharedPreferences(THEME_PREFS, MODE_PRIVATE).edit().putString(THEME_MODE_KEY, mode).apply()
-        val night = when (mode) {
-            THEME_MODE_DARK -> true
-            THEME_MODE_LIGHT -> false
-            else -> (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-                Configuration.UI_MODE_NIGHT_YES
-        }
-        if (night == (palette == DARK_PALETTE)) {
-            // Même apparence effective : inutile de redémarrer l’activité.
+        if (palette === target) {
+            // Même apparence effective : inutile de recréer l’activité, on
+            // rafraîchit seulement le libellé affiché dans les menus.
             if (reopen == "profile") showMore() else showSettings()
             return
         }
@@ -8341,7 +8484,7 @@ class MainActivity : Activity() {
         typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
         setTextColor(android.content.res.ColorStateList(
             arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
-            intArrayOf(MUTED, Color.WHITE)
+            intArrayOf(MUTED, palette.onGradient)
         ))
         minHeight = dp(48)
         minimumHeight = dp(48)
@@ -8712,7 +8855,7 @@ class MainActivity : Activity() {
         ),
         TutorialStep(
             "Profil, crédits et alertes",
-            "Votre Profil réunit les statistiques du compte, « Crédits et forfaits » pour recharger des prédictions, « Messages » pour les résultats et informations du compte, et « Paramètres et sécurité ». La rubrique Services contient l’apparence (clair ou sombre) et ce tutoriel.",
+            "Votre Profil réunit les statistiques du compte, « Crédits et forfaits » pour recharger des prédictions, « Messages » pour les résultats et informations du compte, et « Paramètres et sécurité ». La rubrique Services contient l’apparence (clair, sombre, Mars ou Aurores boréales) et ce tutoriel.",
             { tutorialAnchors["profile.account"] ?: tutorialAnchors["profile.services"] },
             { if (tutorialAnchors["profile.account"] == null) showMore() }
         ),

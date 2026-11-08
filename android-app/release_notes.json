@@ -1,4 +1,8 @@
 {
+  "1.5.40": [
+    "Le carrousel d’analyse affiche le volet courant et propose des commandes précédent/suivant",
+    "Deux nouveaux thèmes sont disponibles : Mars et Aurores boréales"
+  ],
   "1.5.39": [
     "La prédiction retenue est enrobée d’un bandeau qui clignote : il oscille entre l’indigo et le corail",
     "Le rythme reste sous un clignotement par seconde, et le bandeau se fige si les animations du téléphone sont coupées"
