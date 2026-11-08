@@ -11,6 +11,7 @@ import android.graphics.Typeface
 import android.view.View
 import android.view.animation.DecelerateInterpolator
 import kotlin.math.cos
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 
@@ -228,6 +229,82 @@ internal class RadarChartView(
     private fun angleOf(index: Int): Float = (-Math.PI / 2 + 2 * Math.PI * index / axes.size).toFloat()
 
     private fun withAlpha(color: Int, alpha: Int): Int = Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color))
+
+    private fun dp(value: Float): Float = value * resources.displayMetrics.density
+}
+
+/** Courbe historique des buts marqués et encaissés par match. */
+internal class HistoryLineChartView(
+    context: Context,
+    private val scored: List<Float>,
+    private val conceded: List<Float>,
+    private val scoredColor: Int,
+    private val concededColor: Int,
+    private val gridColor: Int,
+) : View(context) {
+
+    private val grid = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = gridColor
+        strokeWidth = dp(1f)
+    }
+    private val scoredPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = scoredColor
+        style = Paint.Style.STROKE
+        strokeWidth = dp(2.5f)
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val concededPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = concededColor
+        style = Paint.Style.STROKE
+        strokeWidth = dp(2.5f)
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        pathEffect = android.graphics.DashPathEffect(floatArrayOf(dp(5f), dp(4f)), 0f)
+    }
+    private val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+
+    init {
+        contentDescription = "Courbe historique : buts marqués et encaissés sur ${min(scored.size, conceded.size)} matchs"
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        setMeasuredDimension(
+            resolveSize(dp(116f).toInt(), widthMeasureSpec),
+            resolveSize(dp(112f).toInt(), heightMeasureSpec)
+        )
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val count = min(scored.size, conceded.size)
+        if (count < 2) return
+        val left = dp(8f)
+        val right = width - dp(8f)
+        val top = dp(8f)
+        val bottom = height - dp(9f)
+        canvas.drawLine(left, top, right, top, grid)
+        canvas.drawLine(left, (top + bottom) / 2f, right, (top + bottom) / 2f, grid)
+        canvas.drawLine(left, bottom, right, bottom, grid)
+        val maxGoals = max(1f, (scored.take(count) + conceded.take(count)).maxOrNull() ?: 1f)
+
+        fun drawSeries(values: List<Float>, paint: Paint) {
+            val path = Path()
+            val points = (0 until count).map { index ->
+                val x = left + (right - left) * index / (count - 1).toFloat()
+                val y = bottom - (bottom - top) * values[index].coerceAtLeast(0f) / maxGoals
+                x to y
+            }
+            points.forEachIndexed { index, (x, y) ->
+                if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            canvas.drawPath(path, paint)
+            dot.color = paint.color
+            points.forEach { (x, y) -> canvas.drawCircle(x, y, dp(2.5f), dot) }
+        }
+        drawSeries(scored, scoredPaint)
+        drawSeries(conceded, concededPaint)
+    }
 
     private fun dp(value: Float): Float = value * resources.displayMetrics.density
 }

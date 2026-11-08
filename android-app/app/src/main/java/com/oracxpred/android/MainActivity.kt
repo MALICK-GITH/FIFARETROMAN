@@ -2986,6 +2986,82 @@ class MainActivity : Activity() {
             content.addView(block, fullWidth().also { it.bottomMargin = dp(7) })
         }
 
+        zone.selectFirst(".pl-history")?.let { history ->
+            val leagueLabel = history.selectFirst(".pl-history-caption")?.text().orEmpty()
+            val block = cardColumn()
+            block.addView(label("FORME HISTORIQUE · FC MATCHDAY", 10f, LIME, bold = true))
+            if (leagueLabel.isNotBlank()) block.addView(label(leagueLabel, 10f, MUTED).withMargin(top = 4))
+
+            history.select(".pl-history-team").forEach { team ->
+                val name = team.selectFirst("h5")?.text()?.trim().orEmpty()
+                if (name.isBlank()) return@forEach
+                block.addView(label(name, 13f, WHITE, bold = true).withMargin(top = 10))
+                team.selectFirst(".pl-history-team-stats")?.text()?.trim()?.takeIf(String::isNotBlank)?.let {
+                    block.addView(label(it, 10f, MUTED).withMargin(top = 3))
+                }
+                val scored = mutableListOf<Float>()
+                val conceded = mutableListOf<Float>()
+                team.select(".pl-history-point").forEach { point ->
+                    point.attr("data-for").replace(',', '.').toFloatOrNull()?.let(scored::add)
+                    point.attr("data-against").replace(',', '.').toFloatOrNull()?.let(conceded::add)
+                }
+                if (scored.size >= 2 && scored.size == conceded.size) {
+                    block.addView(
+                        HistoryLineChartView(this, scored, conceded, HOME_SIDE, AWAY_SIDE,
+                            blendColor(LINE, PANEL, 0.35f)),
+                        LinearLayout.LayoutParams(-1, dp(116)).apply { topMargin = dp(3) }
+                    )
+                    val legend = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER
+                    }
+                    legend.addView(LegendLineView(this, HOME_SIDE, false), LinearLayout.LayoutParams(dp(20), dp(10)))
+                    legend.addView(label("Marqués", 9f, MUTED))
+                    legend.addView(LegendLineView(this, AWAY_SIDE, true), LinearLayout.LayoutParams(dp(20), dp(10)).apply { leftMargin = dp(12) })
+                    legend.addView(label("Encaissés", 9f, MUTED))
+                    block.addView(legend, fullWidth().also { it.topMargin = dp(2) })
+                } else {
+                    block.addView(label("Courbe indisponible : historique récent insuffisant dans cette ligue.", 10f, MUTED).withMargin(top = 4))
+                }
+                val form = team.select(".pl-history-result").joinToString("  ") { it.text().trim() }
+                if (form.isNotBlank()) block.addView(label("Résultats · $form", 10f, MUTED).withMargin(top = 3))
+            }
+
+            history.select(".pl-history-comparison .pl-history-metric").forEach { metric ->
+                val title = metric.selectFirst("span")?.text()?.trim().orEmpty()
+                val values = metric.selectFirst("b")?.text()?.trim().orEmpty()
+                if (title.isBlank()) return@forEach
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(label(title, 10f, MUTED), LinearLayout.LayoutParams(0, -2, 1f))
+                    addView(label(values, 10f, WHITE, bold = true), LinearLayout.LayoutParams(-2, -2))
+                }
+                block.addView(row, fullWidth().also { it.topMargin = dp(9) })
+                val barRow = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                metric.select(".pl-history-dual span").forEach { item ->
+                    val percent = Regex("--bar:([0-9]+(?:\\.[0-9]+)?)%")
+                        .find(item.attr("style"))?.groupValues?.getOrNull(1)?.toFloatOrNull()?.coerceIn(0f, 100f) ?: 0f
+                    val color = if (item.hasClass("home")) HOME_SIDE else AWAY_SIDE
+                    val rail = LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        background = roundedFill(blendColor(LINE, PANEL, 0.35f), 4)
+                        clipToOutline = true
+                        addView(View(this@MainActivity).apply { background = roundedFill(color, 4) },
+                            LinearLayout.LayoutParams(0, dp(5), percent.coerceAtLeast(0.5f)))
+                        addView(View(this@MainActivity), LinearLayout.LayoutParams(0, dp(5), (100f - percent).coerceAtLeast(0.5f)))
+                    }
+                    barRow.addView(rail, fullWidth().also { it.topMargin = dp(3) })
+                }
+                block.addView(barRow, fullWidth())
+            }
+
+            history.selectFirst(".pl-history-duels")?.text()?.trim()?.takeIf(String::isNotBlank)?.let {
+                block.addView(label(it, 10f, MUTED).withMargin(top = 11))
+            }
+            content.addView(block, fullWidth().also { it.bottomMargin = dp(9) })
+        }
+
         val note = zone.selectFirst(".pl-foot")?.text().orEmpty()
         if (note.isNotBlank()) content.addView(label(note, 11f, MUTED).withMargin(top = 4, bottom = 8))
         if (graphRows.isEmpty() && providers.isEmpty() && zone.select(".pl-prob").isEmpty()) content.addView(messageCard(zone.text().ifBlank { fallback }), fullWidth())

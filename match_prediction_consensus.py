@@ -686,14 +686,26 @@ def analyze_match(match, include_patterno_context=False):
         else:
             cached = None
     if cached:
-        if include_patterno_context and not result.get("patterno_context"):
-            try:
-                result["patterno_context"] = patterno_match_context(
-                    match.get("O1", ""), match.get("O2", ""), match.get("L") or match.get("LE") or "")
-                with _CACHE_LOCK:
-                    _CACHE[cache_key] = (cached[0], copy.deepcopy(result))
-            except Exception:
-                result["patterno_context"] = None
+        if include_patterno_context:
+            context_jobs = {}
+            if not result.get("patterno_context"):
+                context_jobs["patterno_context"] = lambda: patterno_match_context(
+                    match.get("O1", ""), match.get("O2", ""),
+                    match.get("L") or match.get("LE") or "")
+            if not result.get("historical_context"):
+                from historical_match_api import match_history_context
+                context_jobs["historical_context"] = lambda: match_history_context(
+                    match.get("O1", ""), match.get("O2", ""),
+                    match.get("L") or match.get("LE") or "")
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                context_futures = {name: executor.submit(call) for name, call in context_jobs.items()}
+                for name, future in context_futures.items():
+                    try:
+                        result[name] = future.result()
+                    except Exception:
+                        result[name] = None
+            with _CACHE_LOCK:
+                _CACHE[cache_key] = (cached[0], copy.deepcopy(result))
         result["cache_hit"] = True
         return result
     teams = {"home": match.get("O1", ""), "away": match.get("O2", ""),
@@ -756,10 +768,16 @@ def analyze_match(match, include_patterno_context=False):
 
         jobs["Pitch Oracle"] = pitch_call
 
-    with ThreadPoolExecutor(max_workers=6) as executor:
+    historical_context = None
+    with ThreadPoolExecutor(max_workers=8) as executor:
         futures = {executor.submit(call): name for name, call in jobs.items()}
         context_future = (executor.submit(patterno_match_context, teams["home"], teams["away"], teams["league"])
                           if include_patterno_context else None)
+        history_future = None
+        if include_patterno_context:
+            from historical_match_api import match_history_context
+            history_future = executor.submit(
+                match_history_context, teams["home"], teams["away"], teams["league"])
         for future, name in ((future, name) for future, name in futures.items()):
             try:
                 provider_results[name] = {"ok": True, "data": future.result()}
@@ -771,7 +789,12 @@ def analyze_match(match, include_patterno_context=False):
                 patterno_context = context_future.result()
             except Exception:
                 patterno_context = None
-
+        historical_context = None
+        if history_future:
+            try:
+                historical_context = history_future.result()
+            except Exception:
+                historical_context = None
     markets = {}
     consumers = {"Patterno": _consume_patterno, "Score League IA": _consume_score_league,
                  "FIFA Guru": _consume_guru, "ParityAI": _consume_parity,
@@ -921,6 +944,7 @@ def analyze_match(match, include_patterno_context=False):
               "providers_total": len(provider_views), "minimum_odds": MIN_FAIR_ODDS,
               "has_consensus": any(item["provider_count"] >= 2 for item in recommendations),
               "patterno_context": patterno_context if include_patterno_context else None,
+              "historical_context": historical_context,
               "pitch_oracle": pitch_block,
               "cache_hit": False,
               "provenance": {"calculated_at": datetime.now(timezone.utc).isoformat(),

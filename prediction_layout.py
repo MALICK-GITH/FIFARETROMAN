@@ -259,6 +259,184 @@ def _patterno_research(context, home, away):
     )
 
 
+def _historical_graphs(context, home, away):
+    """Render league-matched form curves and comparisons from FC Matchday Atlas."""
+    if not isinstance(context, dict) or not context.get("data_available"):
+        return ""
+    safe = html.escape
+    teams = context.get("teams") if isinstance(context.get("teams"), dict) else {}
+    home_data, away_data = teams.get("home") or {}, teams.get("away") or {}
+    h2h = context.get("head_to_head") if isinstance(context.get("head_to_head"), list) else []
+    league = str(context.get("league") or "Compétition")
+    latest = str(context.get("latest_match_at") or "")
+    if "T" in latest:
+        latest = latest[:16].replace("T", " · ") + " UTC"
+    source_note = (f" · {int(context.get('snapshot_count') or 0)} score(s) issus d’une dernière capture"
+                   if context.get("snapshot_count") else "")
+
+    def metric_value(stats, key):
+        try:
+            value = float((stats or {}).get(key))
+            return value if math.isfinite(value) and value >= 0 else None
+        except (TypeError, ValueError):
+            return None
+
+    def display(value, suffix=""):
+        return "—" if value is None else f"{value:.1f}{suffix}"
+
+    def trend_chart(samples, name):
+        if len(samples) < 2:
+            return ("<div class='pl-history-empty'>Historique récent insuffisant pour tracer la courbe "
+                    "dans cette compétition.</div>")
+        scored = [float(row["scored"]) for row in samples]
+        conceded = [float(row["conceded"]) for row in samples]
+        maximum = max(scored + conceded + [1.0])
+        left, right, top, bottom = 18.0, 282.0, 12.0, 83.0
+
+        def point(index, value):
+            x = left + (right - left) * index / max(1, len(samples) - 1)
+            y = bottom - (bottom - top) * value / maximum
+            return x, y
+
+        def series(values, css_class):
+            coords = [point(i, value) for i, value in enumerate(values)]
+            path = " ".join(("M" if index == 0 else "L") + f"{x:.1f},{y:.1f}"
+                            for index, (x, y) in enumerate(coords))
+            circles = "".join(f"<circle cx='{x:.1f}' cy='{y:.1f}' r='2.4'/>" for x, y in coords)
+            return f"<path class='{css_class}' d='{path}'/><g class='{css_class}-dots'>{circles}</g>"
+
+        points = "".join(
+            f"<i hidden class='pl-history-point' data-for='{row['scored']:.2f}' "
+            f"data-against='{row['conceded']:.2f}' data-result='{safe(row.get('result') or '')}'></i>"
+            for row in samples
+        )
+        return (
+            f"<div class='pl-history-trend' aria-label='Courbe de forme de {safe(name)}'>"
+            f"<svg viewBox='0 0 300 98' role='img' aria-label='Buts marqués et encaissés sur {len(samples)} matchs'>"
+            f"<line class='pl-history-guideline' x1='{left}' y1='12' x2='{right}' y2='12'/>"
+            f"<line class='pl-history-guideline' x1='{left}' y1='47' x2='{right}' y2='47'/>"
+            f"<line class='pl-history-guideline' x1='{left}' y1='{bottom}' x2='{right}' y2='{bottom}'/>"
+            f"{series(scored, 'pl-history-for')}{series(conceded, 'pl-history-against')}"
+            "</svg>"
+            f"<div class='pl-history-legend'><span><i class='for'></i>Buts marqués</span>"
+            f"<span><i class='against'></i>Buts encaissés</span><small>{len(samples)} matchs · ancien → récent</small></div>"
+            f"{points}</div>"
+        )
+
+    team_cards = []
+    for side, data, fallback_name in (("home", home_data, home), ("away", away_data, away)):
+        stats = data.get("stats") if isinstance(data.get("stats"), dict) else None
+        samples = data.get("matches") if isinstance(data.get("matches"), list) else []
+        name = str(data.get("name") or fallback_name)
+        form = " ".join(
+            f"<span class='pl-history-result {safe(row.get('result') or '')}' "
+            f"aria-label='{safe(row.get('result') or 'résultat')}'>{safe(row.get('result') or '·')}</span>"
+            for row in samples
+        )
+        stats_line = (
+            f"<div class='pl-history-team-stats'><span>{int(metric_value(stats, 'played') or 0)} matchs dans la ligue</span>"
+            f"<b>{display(metric_value(stats, 'win_pct'), '%')} de victoires</b></div>"
+            if stats else "<div class='pl-history-empty'>Pas de bilan de ligue disponible pour cette équipe.</div>"
+        )
+        team_cards.append(
+            f"<article class='pl-history-team'><h5>{safe(name)}</h5>{stats_line}"
+            f"{trend_chart(samples, name)}"
+            f"<div class='pl-history-form' aria-label='Résultats récents, ancien vers récent'>{form}</div></article>"
+        )
+
+    comparisons = []
+    metrics = (("Victoires", "win_pct", "%"), ("Buts marqués / match", "avg_goals_for", ""),
+               ("Buts encaissés / match", "avg_goals_against", ""))
+    home_stats, away_stats = home_data.get("stats") or {}, away_data.get("stats") or {}
+    for label, key, suffix in metrics:
+        left_value, right_value = metric_value(home_stats, key), metric_value(away_stats, key)
+        if left_value is None and right_value is None:
+            continue
+        scale = max(left_value or 0, right_value or 0, 1)
+        left_width = 100 * (left_value or 0) / scale
+        right_width = 100 * (right_value or 0) / scale
+        comparisons.append(
+            f"<div class='pl-history-metric'><div><span>{safe(label)}</span>"
+            f"<b>{display(left_value, suffix)} <i>·</i> {display(right_value, suffix)}</b></div>"
+            f"<div class='pl-history-dual'><span class='home' style='--bar:{left_width:.1f}%'></span>"
+            f"<span class='away' style='--bar:{right_width:.1f}%'></span></div></div>"
+        )
+    comparison_body = "".join(comparisons) if comparisons else (
+        "<div class='pl-history-empty'>Statistiques comparables indisponibles.</div>")
+    comparison_html = (
+        f"<article class='pl-history-comparison'><h5>Comparaison dans cette ligue</h5>"
+        f"<div class='pl-history-legend'><span><i class='for'></i>{safe(home)}</span>"
+        f"<span><i class='against'></i>{safe(away)}</span></div>"
+        f"{comparison_body}"
+        "</article>"
+    )
+
+    duel_html = ""
+    if h2h:
+        counts = {"V": 0, "N": 0, "D": 0}
+        for row in h2h:
+            if row.get("result") in counts:
+                counts[row["result"]] += 1
+        total = len(h2h)
+        segments = "".join(
+            f"<i class='{kind}' style='--share:{100 * count / total:.1f}%' title='{label} : {count}'></i>"
+            for kind, label, count in (("home", home, counts["V"]), ("draw", "Nuls", counts["N"]),
+                                       ("away", away, counts["D"])) if count
+        )
+        duel_rows = "".join(
+            f"<span>{safe(str(row['home_goals']))}–{safe(str(row['away_goals']))}</span>" for row in h2h[-5:]
+        )
+        duel_html = (
+            f"<article class='pl-history-duels'><h5>Confrontations directes récentes</h5>"
+            f"<p>{total} duel(s) retrouvé(s) dans cette compétition · {counts['V']} V · {counts['N']} N · {counts['D']} D</p>"
+            f"<div class='pl-history-stack' aria-label='Résultats des confrontations'>{segments}</div>"
+            f"<div class='pl-history-scores'>{duel_rows}</div></article>"
+        )
+    else:
+        duel_html = ("<article class='pl-history-duels'><h5>Confrontations directes</h5>"
+                     "<div class='pl-history-empty'>Aucun duel récent commun trouvé dans cette compétition.</div></article>")
+
+    has_team_history = any(data.get("matches") or data.get("stats") for data in (home_data, away_data))
+    if not has_team_history:
+        return ""
+    styles = (
+        "<style>.pl-history{margin:12px 0;padding:0 12px 12px;border:1px solid #ffffff20;border-radius:14px;"
+        "background:linear-gradient(145deg,#0c1725,#111f30)}.pl-history>summary{padding:14px 0;color:#edf7ff;"
+        "font-size:13px;font-weight:850;cursor:pointer}.pl-history-caption{display:block;color:#98a9bd;font-size:10px;"
+        "margin:0 0 7px}.pl-history-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}"
+        ".pl-history-team,.pl-history-comparison,.pl-history-duels{min-width:0;padding:11px;border-radius:11px;"
+        "background:#ffffff08;border:1px solid #ffffff12}.pl-history h5{margin:0 0 7px;color:#f5f8ff;font-size:12px}"
+        ".pl-history-team-stats{display:flex;justify-content:space-between;gap:5px;color:#a8b9ca;font-size:9px}"
+        ".pl-history-team-stats b{color:#e8f5ff}.pl-history-trend{margin-top:7px}.pl-history-trend svg{display:block;"
+        "width:100%;height:auto;overflow:visible}.pl-history-guideline{stroke:#ffffff18;stroke-width:1}.pl-history-for,.pl-history-against{"
+        "fill:none;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}.pl-history-for{stroke:#ff7285}.pl-history-against{"
+        "stroke:#69c8ff;stroke-dasharray:4 3}.pl-history-for-dots circle{fill:#ff7285}.pl-history-against-dots circle{"
+        "fill:#69c8ff}.pl-history-legend{display:flex;align-items:center;flex-wrap:wrap;gap:10px;color:#aab9c9;font-size:9px}"
+        ".pl-history-legend>span{display:inline-flex;align-items:center;gap:4px}.pl-history-legend i{display:inline-block;"
+        "width:13px;height:2px;border-radius:2px}.pl-history-legend i.for{background:#ff7285}.pl-history-legend i.against{"
+        "background:#69c8ff}.pl-history-legend small{margin-left:auto;color:#8293a7}.pl-history-form{display:flex;gap:4px;"
+        "margin-top:8px}.pl-history-result{display:grid;place-items:center;width:18px;height:18px;border-radius:5px;"
+        "background:#ffffff12;color:#aab9c9;font-size:9px;font-weight:800}.pl-history-result.V{color:#81efc2;background:#124b42}"
+        ".pl-history-result.N{color:#f2d38a;background:#4b3b16}.pl-history-metric{margin-top:10px}.pl-history-metric>div:first-child{"
+        "display:flex;justify-content:space-between;gap:8px;color:#a9bacb;font-size:10px}.pl-history-metric b{color:#fff;white-space:nowrap}"
+        ".pl-history-metric b i{color:#8495aa;font-style:normal}.pl-history-dual{display:flex;gap:3px;margin-top:5px;height:6px}"
+        ".pl-history-dual span{width:var(--bar);border-radius:5px}.pl-history-dual .home{background:#ff7285}.pl-history-dual .away{"
+        "background:#69c8ff}.pl-history-stack{display:flex;height:9px;overflow:hidden;gap:2px;border-radius:8px;background:#ffffff10}"
+        ".pl-history-stack i{width:var(--share);background:#ff7285}.pl-history-stack i.draw{background:#f2d38a}.pl-history-stack i.away{"
+        "background:#69c8ff}.pl-history-duels p{margin:0 0 8px;color:#aab9c9;font-size:10px}.pl-history-scores{display:flex;"
+        "flex-wrap:wrap;gap:5px;margin-top:9px}.pl-history-scores span{padding:4px 7px;border-radius:6px;background:#ffffff10;"
+        "color:#ecf4ff;font-size:10px;font-weight:800}.pl-history-empty{padding:9px 0;color:#9aabba;font-size:10px}"
+        "@media(max-width:640px){.pl-history-grid{grid-template-columns:1fr}.pl-history-legend small{margin-left:0}}</style>"
+    )
+    return (
+        styles + "<details class='pl-history' open><summary>Courbes de forme · historique FC</summary>"
+        f"<small class='pl-history-caption'>{safe(league)} · statistiques séparées par compétition"
+        f"{(' · données observées jusqu’au ' + safe(latest)) if latest else ''}{safe(source_note)}"
+        " · données historiques, pas une garantie de résultat</small>"
+        f"<div class='pl-history-grid'>{''.join(team_cards)}</div>{comparison_html}{duel_html}</details>"
+    )
+
+
 def _pitch_oracle_detail(block, home, away):
     """Render the whole Pitch Oracle answer: distributions, prices, and its proof.
 
@@ -843,6 +1021,7 @@ def render_match_section(analysis, home, away, match_id=None):
         for p in providers if p.get("ok") and p.get("explanation")
     )
     patterno_research_html = _patterno_research(analysis.get("patterno_context"), home, away)
+    historical_graphs_html = _historical_graphs(analysis.get("historical_context"), home, away)
     pitch_oracle_html = _pitch_oracle_detail(analysis.get("pitch_oracle"), home, away)
     explain_widget = ""
     if match_id is not None:
@@ -891,6 +1070,7 @@ def render_match_section(analysis, home, away, match_id=None):
       <details class="pl-deep-dive"><summary>Analyses détaillées · modèles, radar et marchés</summary>
         {section('Prédictions par modèle', '<div class="pl-model-grid">' + ''.join(provider_html(p) for p in providers) + '</div>', collapsible=True)}
         {section('Parlons des équipes', teams_html, collapsible=True)}
+        {historical_graphs_html}
         {patterno_research_html}
         {pitch_oracle_html}
         {section('Force des équipes · style PES', radar_html, 'Échelle commune 0–100 · rouge domicile · bleu extérieur', collapsible=True)}

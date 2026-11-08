@@ -1,4 +1,8 @@
 {
+  "1.5.41": [
+    "La page d’analyse compare la forme récente des équipes avec des courbes de buts marqués et encaissés",
+    "Les statistiques et confrontations sont filtrées sur la compétition du match"
+  ],
   "1.5.40": [
     "Le carrousel d’analyse affiche le volet courant et propose des commandes précédent/suivant",
     "Deux nouveaux thèmes sont disponibles : Mars et Aurores boréales"
