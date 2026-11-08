@@ -7618,6 +7618,52 @@ TEMPLATE = """<!DOCTYPE html>
     <a href="/suivi" style="display:inline-flex;align-items:center;margin:8px 0 0 6px;padding:9px 14px;border-radius:10px;background:#eef0ff;color:#515db3;font-size:12px;font-weight:800;text-decoration:none;">Suivi des prédictions</a>
     <a href="/telecharger" style="display:inline-flex;align-items:center;gap:6px;margin:8px 0 0 6px;padding:9px 14px;border-radius:10px;background:#ffffff;color:#4a55c4;font-size:12px;font-weight:800;text-decoration:none;box-shadow:0 4px 14px #29366f33;">⬇ Application Android</a>
     </div>
+
+    <style>
+        .telegram-promo-shell{width:min(100%,1100px);margin:0 auto 18px;padding:0 2px}
+        .telegram-promo-shell[hidden]{display:none!important}
+        .telegram-promo{position:relative;display:flex;align-items:center;gap:14px;overflow:hidden;padding:15px 17px;border:1px solid #6688b955;border-radius:17px;background:radial-gradient(ellipse at 90% 0,#39aefc22,transparent 42%),linear-gradient(115deg,#14253b,#17233a 58%,#102d3d);color:#f4f7ff;box-shadow:0 8px 24px #14294b18}
+        .telegram-promo:after{position:absolute;right:-32px;bottom:-76px;width:150px;height:150px;border-radius:50%;background:#38a9e824;content:"";pointer-events:none}
+        .telegram-promo-icon{display:grid;place-items:center;flex:none;width:46px;height:46px;border:1px solid #ffffff25;border-radius:15px;background:linear-gradient(145deg,#42b5f1,#168bd0);box-shadow:0 6px 18px #168bd033}
+        .telegram-promo-icon svg{width:25px;height:25px;fill:#fff}
+        .telegram-promo-copy{position:relative;z-index:1;flex:1;min-width:0}
+        .telegram-promo-eyebrow{color:#91d8fb;font-size:9px;font-weight:850;letter-spacing:.13em;text-transform:uppercase}
+        .telegram-promo-title{margin:2px 0 3px;color:#fff;font-size:15px;font-weight:850;line-height:1.2}
+        .telegram-promo-description{margin:0;color:#c2d0e1;font-size:11px;line-height:1.45}
+        .telegram-promo-handle{display:inline-block;margin-top:5px;color:#a9e1ff;font-size:10px;font-weight:750}
+        .telegram-promo-actions{position:relative;z-index:1;display:flex;flex:none;align-items:center;gap:10px}
+        .telegram-promo-join{display:inline-flex;min-height:42px;align-items:center;justify-content:center;gap:7px;padding:10px 14px;border:0;border-radius:11px;background:linear-gradient(100deg,#39a9e8,#55c6ea);color:#082035;font-size:11px;font-weight:850;text-decoration:none;white-space:nowrap;box-shadow:0 5px 15px #208ac333}
+        .telegram-promo-join:hover{filter:brightness(1.08);text-decoration:none}
+        .telegram-promo-dismiss{padding:8px 2px;border:0;background:transparent;color:#afbed0;font-size:10px;text-decoration:underline;text-underline-offset:3px;white-space:nowrap}
+        @media(max-width:620px){.telegram-promo-shell{margin-bottom:12px;padding:0 10px}.telegram-promo{align-items:flex-start;gap:10px;padding:12px;border-radius:15px}.telegram-promo-icon{width:39px;height:39px;border-radius:12px}.telegram-promo-title{font-size:13px}.telegram-promo-description{font-size:10px}.telegram-promo-actions{position:absolute;right:10px;bottom:10px;gap:8px}.telegram-promo-join{min-height:36px;padding:8px 10px;font-size:10px}.telegram-promo-dismiss{font-size:9px}.telegram-promo-copy{padding-bottom:39px}}
+    </style>
+    <aside class="telegram-promo-shell" id="telegram-promo" aria-label="Promotion du canal Telegram">
+        <div class="telegram-promo">
+            <div class="telegram-promo-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M21.7 4.3 18.5 20c-.2 1.1-.8 1.4-1.7.9l-4.7-3.5-2.3 2.2c-.3.3-.5.5-1 .5l.3-4.8 8.8-8c.4-.3-.1-.5-.6-.2L6.4 14.3l-4.6-1.4c-1-.3-1-1 .2-1.5L20 4.1c.9-.3 1.8.2 1.7.2Z"/></svg></div>
+            <div class="telegram-promo-copy">
+                <div class="telegram-promo-eyebrow">À retrouver sur Telegram</div>
+                <h2 class="telegram-promo-title">Rejoins le canal SOLITAIREHACKGENIUS</h2>
+                <p class="telegram-promo-description">Ouvre le canal Telegram et retrouve ses publications directement depuis le site.</p>
+                <span class="telegram-promo-handle">@SOLITAIREHACKGENIUS</span>
+            </div>
+            <div class="telegram-promo-actions">
+                <a class="telegram-promo-join" href="https://t.me/SOLITAIREHACKGENIUS" target="_blank" rel="noopener noreferrer">Rejoindre sur Telegram <span aria-hidden="true">↗</span></a>
+                <button class="telegram-promo-dismiss" id="telegram-promo-dismiss" type="button" aria-label="Masquer la promotion Telegram">Masquer</button>
+            </div>
+        </div>
+    </aside>
+    <script>
+        (function(){
+            var card=document.getElementById('telegram-promo');
+            var dismiss=document.getElementById('telegram-promo-dismiss');
+            if(!card||!dismiss)return;
+            try{if(window.localStorage.getItem('oracxpred-telegram-promo-hidden')==='1')card.hidden=true}catch(_){}
+            dismiss.addEventListener('click',function(){
+                card.hidden=true;
+                try{window.localStorage.setItem('oracxpred-telegram-promo-hidden','1')}catch(_){}
+            });
+        })();
+    </script>
     {% if feed_unavailable %}
     <div role="status" style="max-width:1100px;margin:0 auto 18px;padding:12px 15px;border-radius:10px;background:#fff4dd;color:#76510d;font-size:13px;">
         Le site reste disponible, mais le flux de matchs 888Starz ne répond pas actuellement. Aucun match n’est affiché pour le moment.
