@@ -437,6 +437,97 @@ def _historical_graphs(context, home, away):
     )
 
 
+def _recent_form_check(context, model_total, family=None, selection=None, line=None):
+    """Oppose la forme récente au conseil affiché, pas seulement au modèle.
+
+    C'est un garde-fou, pas un décor : la ligne dit si les derniers matchs des
+    deux équipes vont dans le sens du pari (vert), restent proches (gris), ou
+    le contredisent (ambre), avant que le parieur mise.
+    """
+    if not isinstance(context, dict) or not context.get("data_available"):
+        return ""
+    teams = context.get("teams") if isinstance(context.get("teams"), dict) else {}
+    samples = {}
+    for side in ("home", "away"):
+        rows = (teams.get(side) or {}).get("matches")
+        samples[side] = [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+    window = min(len(samples["home"]), len(samples["away"]))
+    if window < 3:
+        return ""
+    totals = []
+    for side in ("home", "away"):
+        rows = samples[side][-window:]
+        try:
+            totals.append(sum(float(row.get("scored", 0)) + float(row.get("conceded", 0))
+                              for row in rows) / window)
+        except (TypeError, ValueError):
+            return ""
+    average = sum(totals) / len(totals)
+    average_text = f"{average:.1f}".replace(".", ",")
+
+    model_value = None
+    try:
+        if model_total is not None:
+            model_value = float(model_total)
+    except (TypeError, ValueError):
+        model_value = None
+
+    direction = None
+    line_value = None
+    try:
+        if line not in (None, ""):
+            line_value = float(line)
+    except (TypeError, ValueError):
+        line_value = None
+    raw_family = str(family or "").lower()
+    raw_selection = str(selection or "").strip().lower()
+    goals_market = "total de buts" in raw_family or "marquent" in raw_family
+    # Un conseil 1X2, score exact ou total d'une seule équipe ne se vérifie pas
+    # avec une moyenne de buts du match : la ligne reste sur les marchés
+    # qu'elle peut réellement juger.
+    if not goals_market:
+        return ""
+    if line_value is not None and "total de buts" in raw_family:
+        if raw_selection in ("under", "moins"):
+            direction = "under"
+        elif raw_selection in ("over", "plus"):
+            direction = "over"
+
+    tone = "neutral"
+    parts = [f"Forme récente : <b>{average_text} buts par match</b> "
+             f"sur les {window} derniers de chaque équipe"]
+    if direction is not None:
+        line_text = f"{line_value:g}".replace(".", ",")
+        gap = average - line_value
+        if direction == "under":
+            if gap > 1.0:
+                tone, verdict = "warn", f"au-dessus du « moins de {line_text} » conseillé"
+            elif gap < -1.0:
+                tone, verdict = "good", f"nettement sous le « moins de {line_text} » conseillé"
+            else:
+                verdict = f"proche de la ligne du « moins de {line_text} »"
+        else:
+            if gap < -1.0:
+                tone, verdict = "warn", f"sous le « plus de {line_text} » conseillé"
+            elif gap > 1.0:
+                tone, verdict = "good", f"nettement au-dessus du « plus de {line_text} » conseillé"
+            else:
+                verdict = f"proche de la ligne du « plus de {line_text} »"
+        parts.append(verdict)
+    if model_value is not None:
+        model_text = f"{model_value:.1f}".replace(".", ",")
+        parts.append(f"le modèle attend <b>{model_text}</b>")
+        if direction is None and abs(average - model_value) >= 1.5:
+            tone = "warn"
+            parts.append("écart à vérifier avant de miser")
+    model_attr = f" data-model='{model_value:.1f}'" if model_value is not None else ""
+    return (
+        f"<div class='pl-form-check {tone}' data-tone='{tone}' "
+        f"data-average='{average_text}'{model_attr}>"
+        + " · ".join(parts) + "</div>"
+    )
+
+
 def _pitch_oracle_detail(block, home, away):
     """Render the whole Pitch Oracle answer: distributions, prices, and its proof.
 
@@ -813,6 +904,20 @@ def render_match_section(analysis, home, away, match_id=None):
             return "match serré, issue incertaine"
         return "peu probable"
 
+    # Le total attendu sert de repère à la ligne de forme récente ; il est
+    # recalculé plus bas pour les tuiles, sans effet sur celui-ci.
+    model_total = None
+    expected_rows = analysis.get("expected_goals") or []
+    if expected_rows:
+        try:
+            model_total = sum(float(row[0]) + float(row[1]) for row in expected_rows) / len(expected_rows)
+        except (TypeError, ValueError, IndexError):
+            model_total = None
+    form_check_html = _recent_form_check(
+        analysis.get("historical_context"), model_total,
+        (top or {}).get("family"), (top or {}).get("selection"), (top or {}).get("line")
+    )
+
     if top:
         confidence = pct(top)
         bet = plain_bet(top)
@@ -827,6 +932,7 @@ def render_match_section(analysis, home, away, match_id=None):
             f"<span><b>{chances} chances sur 10</b> · {safe(confidence_words(confidence))} ({confidence:.0f}%)</span>"
             f"<span><b>{agreed} moteur{'s' if agreed > 1 else ''} sur {available}</b> vont dans ce sens</span>"
             f"<span>Le pari « {safe(family_title(top))} · {safe(selection(top.get('selection')))} » se lit : <b>{safe(bet)}</b></span>"
+            f"{form_check_html}"
             "</div>"
             "<p class='pl-reading-note'>Une probabilité n’est pas une certitude : même le scénario le plus probable "
             "peut ne pas se produire. Ne misez que ce que vous pouvez perdre.</p>"
@@ -1047,7 +1153,7 @@ def render_match_section(analysis, home, away, match_id=None):
         .pl-provenance{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:12px 0;padding:11px;border:1px solid #ffffff18;border-radius:12px;background:#ffffff08}}.pl-provenance>div{{display:grid;gap:4px;min-width:0}}.pl-provenance b{{color:#82e8c2;font-size:9px;letter-spacing:.08em}}.pl-provenance span{{color:#e5edf4;font-size:10px;overflow-wrap:anywhere}}.pl-provenance small{{color:#9eb1c1;font-size:9px;line-height:1.4;overflow-wrap:anywhere}}
         .pl-model-grid{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}}.pl-model{{min-width:0;padding:10px;border:1px solid #d2e6f411;border-radius:11px;background:#ffffff09}}.pl-model>header{{display:flex;align-items:center;gap:6px}}.pl-model>header i{{width:7px;height:7px;flex:none;border-radius:50%;background:#42dfa9;box-shadow:0 0 8px #42dfa9}}.pl-model.bad>header i{{background:#f5a65c;box-shadow:none}}.pl-model>header b{{min-width:0;color:#f4f7fb;font-size:11px;overflow-wrap:anywhere}}.pl-model>header span{{margin-left:auto;color:#6ee7c0;font-size:8px;font-weight:850}}.pl-model.bad>header span{{color:#ffbe83}}.pl-meta{{display:block;margin:5px 0 7px;color:#91a9bc;font-size:9px;overflow-wrap:anywhere}}.pl-model-picks{{display:grid;gap:4px}}.pl-model-pick{{display:flex;justify-content:space-between;gap:6px;padding:5px 6px;border-radius:7px;background:#0003}}.pl-model-pick span,.pl-model-pick b{{font-size:9px;overflow-wrap:anywhere}}.pl-model-pick span{{color:#b8c9d8}}.pl-model-pick b{{color:#fff;text-align:right}}.pl-model-picks>small{{color:#9eb1c1;font-size:9px}}
         .pl-consensus{{display:grid;gap:4px;margin-top:11px;padding:13px;border:1px solid #6ee7c055;border-radius:12px;background:linear-gradient(110deg,#1c806933,#0d1a29bb)}}.pl-consensus small{{color:#79edc6;font-size:9px;font-weight:900;letter-spacing:.11em}}.pl-consensus>b{{color:#fff;font-size:19px}}.pl-consensus>span{{color:#afc3d2;font-size:10px}}.pl-consensus>em{{color:#f1cf80;font-size:10px;font-style:normal}}.pl-consensus.empty>b{{font-size:13px}}
-        .pl-reading{{display:grid;gap:7px;margin-top:11px;padding:14px;border:1px solid #6ee7c077;border-radius:13px;background:linear-gradient(115deg,#15324a,#122236 58%,#123528)}}.pl-reading>small{{color:#79edc6;font-size:9px;font-weight:900;letter-spacing:.12em}}.pl-reading-verdict{{margin:0;color:#fff;font-size:15px;line-height:1.45}}.pl-reading-verdict b{{color:#8cf0ce}}.pl-reading-facts{{display:grid;gap:5px}}.pl-reading-facts span{{color:#b9cad8;font-size:10px;line-height:1.45}}.pl-reading-facts b{{color:#eaf7f1}}.pl-reading-note{{margin:2px 0 0;color:#9eb1c1;font-size:9px;line-height:1.5}}.pl-reading.empty{{background:#ffffff08;border-color:#ffffff18}}
+        .pl-reading{{display:grid;gap:7px;margin-top:11px;padding:14px;border:1px solid #6ee7c077;border-radius:13px;background:linear-gradient(115deg,#15324a,#122236 58%,#123528)}}.pl-reading>small{{color:#79edc6;font-size:9px;font-weight:900;letter-spacing:.12em}}.pl-reading-verdict{{margin:0;color:#fff;font-size:15px;line-height:1.45}}.pl-reading-verdict b{{color:#8cf0ce}}.pl-reading-facts{{display:grid;gap:5px}}.pl-reading-facts span{{color:#b9cad8;font-size:10px;line-height:1.45}}.pl-reading-facts b{{color:#eaf7f1}}.pl-reading-note{{margin:2px 0 0;color:#9eb1c1;font-size:9px;line-height:1.5}}.pl-reading.empty{{background:#ffffff08;border-color:#ffffff18}}.pl-form-check{{padding:7px 9px;border:1px solid #ffffff14;border-radius:8px;background:#ffffff08;color:#b9cad8;font-size:10px;line-height:1.45}}.pl-form-check b{{color:#eaf7f1}}.pl-form-check.warn{{border-color:#f2b45066;background:#f2b45014;color:#f4d9a0}}.pl-form-check.warn b{{color:#ffe0a6}}.pl-form-check.good{{border-color:#6ee7c055;background:#6ee7c011;color:#a9e8cd}}.pl-form-check.good b{{color:#8cf0ce}}
         .pl-glossary{{margin-top:10px;border:1px solid #ffffff18;border-radius:12px;background:#ffffff06}}.pl-glossary>summary{{padding:11px 12px;color:#c7d5e0;font-size:10px;font-weight:750;cursor:pointer;list-style:none}}.pl-glossary>summary::-webkit-details-marker{{display:none}}.pl-glossary>summary::after{{content:'＋';float:right;color:#79edc6}}.pl-glossary[open]>summary::after{{content:'−'}}.pl-glossary dl{{margin:0;padding:0 12px 12px;display:grid;gap:7px}}.pl-glossary dt{{color:#8cf0ce;font-size:10px;font-weight:800}}.pl-glossary dd{{margin:2px 0 0;color:#b9c9d6;font-size:10px;line-height:1.45}}
         .pl-team-scores{{padding:11px;border-radius:10px;background:#ffffff09}}.pl-team-scores>small{{color:#9db6c9;font-size:9px;font-weight:800;letter-spacing:.08em}}.pl-team-scores>div{{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:8px;margin-top:9px}}.pl-team-scores span{{display:flex;align-items:center;gap:7px;color:#e5edf4;font-size:10px;overflow-wrap:anywhere}}.pl-team-scores span:last-child{{justify-content:flex-end}}.pl-team-scores b{{color:#70e9c4;font-size:21px}}.pl-team-scores i{{color:#8198aa;font-style:normal}}
         .pl-radar-wrap{{width:min(100%,440px);margin:0 auto}}.pl-radar{{display:block;width:100%;height:auto;overflow:visible}}.pl-radar-grid{{fill:none;stroke:#ffffff20;stroke-width:1}}.pl-radar-spoke{{stroke:#ffffff1c;stroke-width:1}}.pl-radar-label{{fill:#c4d1dc;font:9px Arial,sans-serif}}.pl-radar-home{{fill:#ef535033;stroke:#ef5350;stroke-width:2.5}}.pl-radar-away{{fill:#4c9aff33;stroke:#4c9aff;stroke-width:2.5}}.pl-radar-legend{{display:flex;justify-content:center;gap:16px;flex-wrap:wrap;color:#e2eaf1;font-size:10px}}.pl-radar-legend span{{display:inline-flex;align-items:center;gap:6px;max-width:45%;overflow-wrap:anywhere}}.pl-radar-legend i{{width:9px;height:9px;flex:none;border-radius:50%}}.pl-radar-legend i.home{{background:#ef5350}}.pl-radar-legend i.away{{background:#4c9aff}}.pl-radar-scale{{display:block;margin:8px 0;color:#9eb1c1;text-align:center;font-size:9px}}.pl-radar-values{{display:grid;gap:3px;margin:10px auto 0;max-width:380px}}.pl-radar-values>div{{display:grid;grid-template-columns:minmax(0,1fr) 72px 72px;gap:8px;align-items:center;padding:6px 8px;border-radius:7px;background:#ffffff08;font-size:9px}}.pl-radar-values>div>span{{color:#c4d1dc}}.pl-radar-values b{{text-align:right}}.pl-radar-values .home{{color:#ff7777}}.pl-radar-values .away{{color:#78b5ff}}.pl-radar-values-head{{background:#ffffff12!important;font-weight:800}}

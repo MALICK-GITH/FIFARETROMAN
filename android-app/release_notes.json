@@ -1,4 +1,9 @@
 {
+  "1.5.42": [
+    "Le verdict compare la forme récente des deux équipes au conseil : vert s’il va dans le même sens, ambre s’il le contredit",
+    "Les confrontations directes utilisent tout l’historique des deux équipes, au lieu des dix derniers matchs seulement",
+    "L’analyse reste rapide même quand l’historique est momentanément indisponible"
+  ],
   "1.5.41": [
     "La page d’analyse compare la forme récente des équipes avec des courbes de buts marqués et encaissés",
     "Les statistiques et confrontations sont filtrées sur la compétition du match"

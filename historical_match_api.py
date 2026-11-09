@@ -13,7 +13,11 @@ import requests
 API_BASE = "https://fc-matchday-atlas.lovable.app/api/public"
 REQUEST_TIMEOUT = 8
 CACHE_TTL = 180
+# Une panne ne doit pas se payer à chaque ouverture de page : le même échec
+# est renvoyé tel quel pendant une minute au lieu de relancer un appel de 8 s.
+FAILURE_TTL = 60
 _CACHE = {}
+_FAILURES = {}
 _CACHE_LOCK = threading.Lock()
 
 
@@ -31,14 +35,25 @@ def _get_json(path, params=None):
         cached = _CACHE.get(cache_key)
         if cached and now - cached[0] < CACHE_TTL:
             return cached[1]
-    response = requests.get(f"{API_BASE}/{path.lstrip('/')}", params=params,
-                            headers={"Accept": "application/json"}, timeout=REQUEST_TIMEOUT)
-    response.raise_for_status()
-    payload = response.json()
-    if not isinstance(payload, dict):
-        raise RuntimeError("Réponse historique invalide")
+        failed = _FAILURES.get(cache_key)
+        if failed and now - failed[0] < FAILURE_TTL:
+            # Le 404 du repli de slug doit rester un HTTPError : on relance
+            # l'exception d'origine, pas une erreur générique.
+            raise failed[1]
+    try:
+        response = requests.get(f"{API_BASE}/{path.lstrip('/')}", params=params,
+                                headers={"Accept": "application/json"}, timeout=REQUEST_TIMEOUT)
+        response.raise_for_status()
+        payload = response.json()
+        if not isinstance(payload, dict):
+            raise RuntimeError("Réponse historique invalide")
+    except Exception as exc:
+        with _CACHE_LOCK:
+            _FAILURES[cache_key] = (time.monotonic(), exc)
+        raise
     with _CACHE_LOCK:
         _CACHE[cache_key] = (now, payload)
+        _FAILURES.pop(cache_key, None)
     return payload
 
 
@@ -103,8 +118,10 @@ def _valid_matches(data, team_name, team_slug, league):
             "is_home": is_home,
         })
     # The endpoint returns most recent first; charts read left to right.
+    # La liste complète est conservée : les confrontations directes doivent
+    # chercher au-delà des dix derniers matchs, seules les courbes tronquent.
     result.sort(key=lambda row: row["date"])
-    return result[-10:]
+    return result
 
 
 def _league_stats(data, league):
@@ -155,18 +172,30 @@ def match_history_context(home, away, league):
             "matches": match_rows[-10:],
         }
 
-    duels = []
-    for row in home_rows:
-        if (_key(row.get("opponent_slug")) != _key(away_slug)
-                and _key(row.get("opponent")) != _key(away)):
-            continue
-        # Display each duel in the requested teamA–teamB order, regardless of
-        # which side was actually listed as home in the archived fixture.
-        duels.append({"match_id": row["match_id"], "home_goals": int(row["scored"]),
-                      "away_goals": int(row["conceded"]), "result": row["result"],
-                      "date": row["date"], "source": row["source"]})
-    duels.sort(key=lambda row: row["date"])
-    observations = [row for team in teams.values() for row in team.get("matches") or []] + duels[-10:]
+    # Les duels sont cherchés dans l'historique complet des deux équipes, pas
+    # seulement dans les dix derniers matchs. Chaque rencontre est remise dans
+    # l'ordre demandé (équipe A–équipe B) et dédoublonnée par identifiant.
+    duels = {}
+    for rows, from_home in ((home_rows, True), (away_rows, False)):
+        opponent_name = away if from_home else home
+        opponent_slug = away_slug if from_home else home_slug
+        for row in rows:
+            if (_key(row.get("opponent_slug")) != _key(opponent_slug)
+                    and _key(row.get("opponent")) != _key(opponent_name)):
+                continue
+            home_goals = int(row["scored"]) if from_home else int(row["conceded"])
+            away_goals = int(row["conceded"]) if from_home else int(row["scored"])
+            duel_key = row["match_id"] or (row["date"], home_goals, away_goals)
+            duels.setdefault(duel_key, {
+                "match_id": row["match_id"],
+                "home_goals": home_goals,
+                "away_goals": away_goals,
+                "result": "V" if home_goals > away_goals else "D" if home_goals < away_goals else "N",
+                "date": row["date"],
+                "source": row["source"],
+            })
+    duels = sorted(duels.values(), key=lambda row: row["date"])
+    observations = [row for team in teams.values() for row in team.get("matches") or []] + duels
     observations = list({row.get("match_id") or (row.get("date"), row.get("scored"), row.get("conceded")): row
                          for row in observations}.values())
     latest = max((row.get("date") or "" for row in observations), default="")
@@ -175,7 +204,7 @@ def match_history_context(home, away, league):
     return {
         "league": league,
         "teams": teams,
-        "head_to_head": duels[-10:],
+        "head_to_head": duels,
         "latest_match_at": latest,
         "snapshot_count": snapshot_count,
         "data_available": any(team.get("matches") or team.get("stats") for team in teams.values()),

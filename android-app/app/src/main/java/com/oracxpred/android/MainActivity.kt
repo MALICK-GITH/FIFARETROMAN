@@ -2254,6 +2254,27 @@ class MainActivity : Activity() {
             }
             ringRow.addView(metaColumn, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(14) })
             hero.addView(ringRow, fullWidth().also { it.topMargin = dp(14) })
+            // Contrôle de forme : la même ligne que le site, sur l'écran où
+            // l'on décide. Vert quand la forme soutient le conseil, ambre
+            // quand elle le contredit, gris quand elle reste proche.
+            zone.selectFirst(".pl-form-check")?.let { check ->
+                val checkText = check.text().trim()
+                if (checkText.isNotBlank()) {
+                    val tone = when (check.attr("data-tone")) {
+                        "warn" -> WARN
+                        "good" -> SUCCESS
+                        else -> MUTED
+                    }
+                    hero.addView(
+                        label(checkText, 10f, tone).apply {
+                            setLineSpacing(dp(2).toFloat(), 1f)
+                            setPadding(dp(9), dp(5), dp(9), dp(5))
+                            background = roundedFill(blendColor(PANEL, tone, 0.10f), 9)
+                        },
+                        fullWidth().also { it.topMargin = dp(8) }
+                    )
+                }
+            }
         }
         content.addView(hero, fullWidth().also { it.bottomMargin = dp(10) })
 
