@@ -1,4 +1,8 @@
 {
+  "1.5.43": [
+    "La cloche flottante ouvre un aperçu des trois derniers messages sans quitter l’écran",
+    "Touchez un message pour le lire, ouvrez la boîte complète ou fermez l’aperçu en touchant à l’extérieur"
+  ],
   "1.5.42": [
     "Le verdict compare la forme récente des deux équipes au conseil : vert s’il va dans le même sens, ambre s’il le contredit",
     "Les confrontations directes utilisent tout l’historique des deux équipes, au lieu des dix derniers matchs seulement",

@@ -464,6 +464,14 @@ class MainActivity : Activity() {
     // retarder le chargement du flux de matchs.
     private val updateExecutor = Executors.newSingleThreadExecutor()
     private var navBar: LinearLayout? = null
+    private var messagesFab: View? = null
+    private var messagesFabBadge: TextView? = null
+    private var messagesPreviewOverlay: FrameLayout? = null
+    private var messagesPreviewSheet: LinearLayout? = null
+    private var messagesPreviewList: LinearLayout? = null
+    private var recentMessagePreviews = JSONArray()
+    private var unreadMessagesCount = 0
+    private var lastMessagesBadgeRefreshAt = 0L
     private var feedScroll: PullRefreshScrollView? = null
     private var pullHint: TextView? = null
     private var feedStatusLabel: TextView? = null
@@ -720,6 +728,46 @@ class MainActivity : Activity() {
         }
         pullHint = hint
         scrollHost.addView(hint, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(8) })
+        val messagesButton = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                setColor(PANEL)
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(1), LINE)
+            }
+            elevation = dp(8).toFloat()
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Messages"
+            setOnClickListener { showMessagesPreview() }
+            tactile(0.94f)
+        }
+        messagesButton.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_bell)
+            setColorFilter(LIME)
+            contentDescription = null
+        }, FrameLayout.LayoutParams(dp(23), dp(23), Gravity.CENTER))
+        val badge = label("", 9f, Color.WHITE, bold = true).apply {
+            gravity = Gravity.CENTER
+            minWidth = dp(18)
+            minHeight = dp(18)
+            setPadding(dp(4), 0, dp(4), 0)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(DANGER)
+                setStroke(dp(2), NAVY)
+            }
+            visibility = View.GONE
+        }
+        messagesFabBadge = badge
+        messagesButton.addView(badge, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
+            topMargin = -dp(4)
+            marginEnd = -dp(4)
+        })
+        messagesFab = messagesButton
+        scrollHost.addView(messagesButton, FrameLayout.LayoutParams(dp(52), dp(52), Gravity.BOTTOM or Gravity.END).apply {
+            rightMargin = dp(15)
+            bottomMargin = dp(14)
+        })
         root.addView(scrollHost, LinearLayout.LayoutParams(-1, 0, 1f))
 
         val nav = LinearLayout(this).apply {
@@ -761,6 +809,7 @@ class MainActivity : Activity() {
         }
         root.addView(navWrap, LinearLayout.LayoutParams(-1, navHeightPx))
         setContentView(root)
+        installMessagesPreviewOverlay()
         updateNavActive("home")
         applyAuthNavigation()
     }
@@ -768,8 +817,40 @@ class MainActivity : Activity() {
     /** Les onglets de compte restent visibles uniquement lorsqu'une session existe. */
     private fun applyAuthNavigation() {
         navItems["tracking"]?.visibility = if (hasSession()) View.VISIBLE else View.GONE
+        messagesFab?.visibility = if (hasSession()) View.VISIBLE else View.GONE
+        if (hasSession()) refreshMessagesBadge()
         // La session peut arriver après onResume (restauration du cookie).
         startPresencePulse()
+    }
+
+    private fun refreshMessagesBadge(force: Boolean = false) {
+        if (!hasSession()) {
+            messagesFabBadge?.visibility = View.GONE
+            return
+        }
+        val now = System.currentTimeMillis()
+        if (!force && now - lastMessagesBadgeRefreshAt < 60_000L) return
+        lastMessagesBadgeRefreshAt = now
+        executor.execute {
+            val result = runCatching { api.get("/api/notifications/inbox?limit=4") }.getOrNull()
+            val json = result?.takeIf { it.ok }?.jsonOrNull()
+            if (json?.optBoolean("success") != true) return@execute
+            val unread = json.optInt("unread_count", 0).coerceAtLeast(0)
+            val rows = json.optJSONArray("notifications") ?: json.optJSONArray("events") ?: JSONArray()
+            val previews = JSONArray()
+            for (index in 0 until minOf(3, rows.length())) {
+                rows.optJSONObject(index)?.let(previews::put)
+            }
+            if (json.has("events")) {
+                val reversed = JSONArray()
+                for (index in previews.length() - 1 downTo 0) previews.optJSONObject(index)?.let(reversed::put)
+                recentMessagePreviews = reversed
+            } else recentMessagePreviews = previews
+            mainHandler.post {
+                updateMessagesBadgeCount(unread)
+                renderMessagesPreview()
+            }
+        }
     }
 
     private fun updateNavActive(route: String) {
@@ -837,6 +918,10 @@ class MainActivity : Activity() {
         val now = android.os.SystemClock.uptimeMillis()
         if (now - lastBackAt < 300) return
         lastBackAt = now
+        if (messagesPreviewOverlay?.visibility == View.VISIBLE) {
+            hideMessagesPreview()
+            return
+        }
         tutorialOverlay?.let { tour ->
             if (tour.hasPrevious()) tour.previous() else tour.dismiss(skipped = true)
             return
@@ -6337,6 +6422,7 @@ class MainActivity : Activity() {
             if (unread < 0) unread = allMessages.count { !it.optBoolean("is_read", true) }
             unreadView.text = unread.toString()
             unreadCaption.text = if (unread == 1) "non lu" else "non lus"
+            updateMessagesBadgeCount(unread)
             renderList()
         }
     }
@@ -6524,7 +6610,173 @@ class MainActivity : Activity() {
     private fun markMessageRead(notificationId: Int) {
         executor.execute {
             runCatching { api.post("/api/notifications/$notificationId/read", JSONObject()) }
+            lastMessagesBadgeRefreshAt = 0L
+            refreshMessagesBadge(force = true)
         }
+    }
+
+    private fun updateMessagesBadgeCount(unread: Int) {
+        val safeCount = unread.coerceAtLeast(0)
+        unreadMessagesCount = safeCount
+        messagesFabBadge?.let { badge ->
+            badge.text = if (safeCount > 99) "99+" else safeCount.toString()
+            badge.visibility = if (safeCount > 0 && hasSession()) View.VISIBLE else View.GONE
+        }
+        messagesFab?.contentDescription = if (safeCount > 0) "Messages, $safeCount non lus" else "Messages"
+        messagesPreviewOverlay?.let { renderMessagesPreview() }
+    }
+
+    /** Installe la couche d'aperçu au-dessus de toute l'application, comme dans la maquette HTML. */
+    private fun installMessagesPreviewOverlay() {
+        val overlay = FrameLayout(this).apply {
+            visibility = View.GONE
+            isClickable = true
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+        }
+        val scrim = View(this).apply {
+            background = ColorDrawable(Color.argb(176, 2, 5, 14))
+            isClickable = true
+            setOnClickListener { hideMessagesPreview() }
+        }
+        overlay.addView(scrim, FrameLayout.LayoutParams(-1, -1))
+
+        val sheet = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(10), dp(18), dp(18))
+            background = GradientDrawable().apply {
+                setColor(PANEL)
+                cornerRadii = floatArrayOf(dp(26).toFloat(), dp(26).toFloat(), dp(26).toFloat(), dp(26).toFloat(), 0f, 0f, 0f, 0f)
+                setStroke(dp(1), LINE)
+            }
+            elevation = dp(18).toFloat()
+            isClickable = true
+        }
+        val handle = View(this).apply {
+            background = GradientDrawable().apply { setColor(MUTED); cornerRadius = dp(4).toFloat() }
+            alpha = 0.62f
+        }
+        sheet.addView(handle, LinearLayout.LayoutParams(dp(38), dp(4)).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = dp(14) })
+        val heading = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        heading.addView(label("Messages", 19f, WHITE, bold = true), LinearLayout.LayoutParams(0, -2, 1f))
+        val count = label("", 10f, LIME, bold = true).apply {
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            background = pillBackground(SOFT_PURPLE)
+        }
+        heading.addView(count)
+        sheet.addView(heading, fullWidth().also { it.bottomMargin = dp(10) })
+        val previewList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        messagesPreviewList = previewList
+        sheet.addView(previewList, fullWidth())
+        val openAll = TextView(this).apply {
+            text = "Ouvrir tous les messages"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(ACCENT_DARK)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            background = GradientDrawable().apply { setColor(LIME); cornerRadius = dp(13).toFloat() }
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                hideMessagesPreview()
+                showNotifications()
+            }
+            tactile(0.97f)
+        }
+        sheet.addView(openAll, fullWidth().also { it.topMargin = dp(11) })
+        sheet.addView(label("Touchez à l’extérieur pour fermer", 10f, MUTED).apply { gravity = Gravity.CENTER },
+            fullWidth().also { it.topMargin = dp(8) })
+        messagesPreviewSheet = sheet
+        overlay.addView(sheet, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        messagesPreviewOverlay = overlay
+        (window.decorView as? ViewGroup)?.addView(overlay, ViewGroup.LayoutParams(-1, -1))
+        renderMessagesPreview()
+    }
+
+    private fun renderMessagesPreview() {
+        val host = messagesPreviewList ?: return
+        host.removeAllViews()
+        val sheet = messagesPreviewSheet ?: return
+        val heading = (sheet.getChildAt(1) as? LinearLayout) ?: return
+        (heading.getChildAt(1) as? TextView)?.text = when (unreadMessagesCount) {
+            1 -> "1 non lu"
+            else -> "$unreadMessagesCount non lus"
+        }
+        if (recentMessagePreviews.length() == 0) {
+            host.addView(label("Aucun message récent à afficher.", 12f, MUTED).apply {
+                gravity = Gravity.CENTER
+                setPadding(dp(12), dp(17), dp(12), dp(17))
+            }, fullWidth())
+            return
+        }
+        for (index in 0 until minOf(3, recentMessagePreviews.length())) {
+            val item = recentMessagePreviews.optJSONObject(index) ?: continue
+            val category = messageCategory(item)
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(11), dp(10), dp(10), dp(10))
+                background = GradientDrawable().apply {
+                    setColor(blendColor(PANEL, WHITE, 0.035f))
+                    cornerRadius = dp(14).toFloat()
+                    setStroke(dp(1), LINE)
+                }
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    hideMessagesPreview()
+                    val id = item.optInt("id", 0)
+                    if (id > 0) showMessageDetail(id, item) else showNotifications()
+                }
+                tactile(0.98f)
+            }
+            val iconBadge = FrameLayout(this).apply {
+                background = GradientDrawable().apply { setColor(SOFT_PURPLE); cornerRadius = dp(11).toFloat() }
+            }
+            iconBadge.addView(ImageView(this).apply {
+                setImageResource(messageIcon(category))
+                setColorFilter(LIME)
+                contentDescription = null
+            }, FrameLayout.LayoutParams(dp(19), dp(19), Gravity.CENTER))
+            row.addView(iconBadge, LinearLayout.LayoutParams(dp(38), dp(38)).apply { rightMargin = dp(10) })
+            val copy = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            copy.addView(label(item.optString("title").ifBlank { "Message ORACXPRED" }, 12f, WHITE, bold = true).apply {
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            })
+            copy.addView(label(item.optString("message").replace("\n", " · "), 10f, MUTED).apply {
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }.withMargin(top = 2))
+            row.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(label(relativeMessageTime(item.optString("created_at")), 9f, MUTED),
+                LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(7) })
+            host.addView(row, fullWidth().also { it.bottomMargin = dp(7) })
+        }
+    }
+
+    private fun showMessagesPreview() {
+        val overlay = messagesPreviewOverlay ?: return showNotifications()
+        if (!hasSession()) return showNotifications()
+        renderMessagesPreview()
+        overlay.visibility = View.VISIBLE
+        overlay.alpha = 0f
+        messagesPreviewSheet?.let { it.translationY = dp(360).toFloat() }
+        overlay.animate().alpha(1f).setDuration(180L).start()
+        messagesPreviewSheet?.animate()?.translationY(0f)?.setDuration(240L)
+            ?.setInterpolator(DecelerateInterpolator(1.5f))?.start()
+        if (recentMessagePreviews.length() == 0 || System.currentTimeMillis() - lastMessagesBadgeRefreshAt > 15_000L) {
+            lastMessagesBadgeRefreshAt = 0L
+            refreshMessagesBadge(force = true)
+        }
+    }
+
+    private fun hideMessagesPreview() {
+        val overlay = messagesPreviewOverlay ?: return
+        messagesPreviewSheet?.animate()?.translationY(dp(360).toFloat())?.setDuration(180L)?.start()
+        overlay.animate().alpha(0f).setDuration(180L).withEndAction {
+            overlay.visibility = View.GONE
+        }.start()
     }
 
     private fun notificationSettingsCard(): View {
@@ -8724,6 +8976,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        refreshMessagesBadge()
         // Le flux reprend son rafraîchissement automatique au retour au premier plan.
         if (currentRoute == "home") scheduleFeedAutoRefresh()
         // La surveillance ne mesure que le temps réellement passé à l'écran.
