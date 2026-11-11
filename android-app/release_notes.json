@@ -1,4 +1,9 @@
 {
+  "1.5.44": [
+    "Le compteur de la cloche compte maintenant tous les messages non lus, plus seulement les quatre plus récents",
+    "Après une déconnexion, l’aperçu ne peut plus afficher les messages du compte précédent",
+    "La boîte de réception de secours montre bien les messages les plus récents"
+  ],
   "1.5.43": [
     "La cloche flottante ouvre un aperçu des trois derniers messages sans quitter l’écran",
     "Touchez un message pour le lire, ouvrez la boîte complète ou fermez l’aperçu en touchant à l’extérieur"

@@ -660,11 +660,20 @@ def api_notification_events():
             query = query.filter(Notification.created_at > datetime.fromisoformat(since.replace('Z', '+00:00')).replace(tzinfo=None))
         except ValueError:
             return jsonify(success=False, error='Paramètre since invalide.'), 400
-    rows = query.order_by(Notification.created_at.asc()).limit(100).all()
+    # Le flux sert de curseur « depuis » (ordre chronologique) mais aussi de
+    # repli pour la boîte de réception : dans ce cas l'application demande le
+    # plus récent d'abord, sinon elle affichait les 100 plus vieux messages.
+    order = 'desc' if request.args.get('order') == 'desc' else 'asc'
+    if order == 'desc':
+        query = query.order_by(Notification.created_at.desc(), Notification.id.desc())
+    else:
+        query = query.order_by(Notification.created_at.asc())
+    rows = query.limit(100).all()
     global_ids = [row.id for row in rows if row.is_global]
     read_global_ids = {row[0] for row in db.session.query(NotificationRead.notification_id).filter(
         NotificationRead.user_id == user.id, NotificationRead.notification_id.in_(global_ids or [-1])).all()}
-    return jsonify(success=True, events=[_notification_payload(row, user, read_global_ids) for row in rows],
+    return jsonify(success=True, order=order,
+                   events=[_notification_payload(row, user, read_global_ids) for row in rows],
                    server_time=datetime.utcnow().isoformat() + 'Z')
 
 
@@ -684,8 +693,20 @@ def api_notifications_inbox():
     read_global_ids = {row[0] for row in db.session.query(NotificationRead.notification_id).filter(
         NotificationRead.user_id == user.id, NotificationRead.notification_id.in_(global_ids or [-1])).all()}
     payload = [_notification_payload(row, user, read_global_ids) for row in rows]
+    # Le badge de l'application demande les 4 derniers messages : compter les
+    # non-lus de cette page annonçait « 2 » alors que la boîte en contenait 6.
+    global_read = db.session.query(NotificationRead.id).filter(
+        NotificationRead.notification_id == Notification.id,
+        NotificationRead.user_id == user.id).exists()
+    # Même règle que _notification_payload : un message direct suit is_read,
+    # une annonce globale (même l'ancienne copie par compte) suit les accusés
+    # de lecture, sans quoi une annonce déjà lue restait comptée à vie.
+    unread_clause = or_(
+        (Notification.is_global == False) & (Notification.user_id == user.id)
+        & (Notification.is_read == False),
+        (Notification.is_global == True) & (~global_read))
     return jsonify(success=True, notifications=payload,
-                   unread_count=sum(1 for item in payload if not item['is_read']))
+                   unread_count=visible.filter(unread_clause).count())
 
 
 @api_bp.route('/api/notifications/<int:notification_id>')

@@ -80,6 +80,47 @@ class NotificationMessagesCase(unittest.TestCase):
                          [newer.id, older.id])
         self.assertEqual(payload["notifications"][0]["category"], "match")
 
+    def test_badge_counts_beyond_the_returned_page(self):
+        for index in range(6):
+            self.message(title=f"Non lu {index}")
+        self.message(title="Déjà lu", is_read=True)
+
+        payload = self.client_for(self.user).get(
+            "/api/notifications/inbox?limit=4").get_json()
+        self.assertEqual(len(payload["notifications"]), 4)
+        self.assertEqual(payload["unread_count"], 6)
+
+        global_row = self.message(user_id=None, is_global=True, title="Annonce globale")
+        self.assertEqual(self.client_for(self.user).get(
+            "/api/notifications/inbox?limit=1").get_json()["unread_count"], 7)
+
+        read = self.client_for(self.user).post(f"/api/notifications/{global_row.id}/read")
+        self.assertEqual(read.status_code, 200)
+        self.assertEqual(self.client_for(self.user).get(
+            "/api/notifications/inbox?limit=1").get_json()["unread_count"], 6)
+
+        # Ancienne copie d'annonce par compte : la lecture passe aussi par
+        # NotificationRead, elle ne doit pas rester comptée.
+        legacy = self.message(is_global=True, title="Ancienne annonce")
+        self.assertEqual(self.client_for(self.user).get(
+            "/api/notifications/inbox?limit=1").get_json()["unread_count"], 7)
+        self.client_for(self.user).post(f"/api/notifications/{legacy.id}/read")
+        self.assertEqual(self.client_for(self.user).get(
+            "/api/notifications/inbox?limit=1").get_json()["unread_count"], 6)
+
+    def test_events_can_return_the_newest_messages_first(self):
+        older = self.message(title="Ancien", created_at=dt.datetime(2026, 10, 30, 10, 0))
+        newer = self.message(title="Récent", created_at=dt.datetime(2026, 10, 31, 10, 0))
+
+        descending = self.client_for(self.user).get(
+            "/api/notifications/events?limit=100&order=desc").get_json()
+        self.assertEqual(descending["order"], "desc")
+        self.assertEqual([row["id"] for row in descending["events"]], [newer.id, older.id])
+
+        default = self.client_for(self.user).get("/api/notifications/events").get_json()
+        self.assertEqual(default["order"], "asc")
+        self.assertEqual([row["id"] for row in default["events"]], [older.id, newer.id])
+
     def test_detail_returns_the_full_message(self):
         row = self.message(message="Ligne 1\nLigne 2")
 

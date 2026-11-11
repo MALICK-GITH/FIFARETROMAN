@@ -472,6 +472,9 @@ class MainActivity : Activity() {
     private var recentMessagePreviews = JSONArray()
     private var unreadMessagesCount = 0
     private var lastMessagesBadgeRefreshAt = 0L
+    // Incrémenté à chaque déconnexion : une réponse réseau partie sous le
+    // compte précédent ne doit jamais repeupler l'aperçu du suivant.
+    private var messagesSessionGeneration = 0
     private var feedScroll: PullRefreshScrollView? = null
     private var pullHint: TextView? = null
     private var feedStatusLabel: TextView? = null
@@ -831,22 +834,30 @@ class MainActivity : Activity() {
         val now = System.currentTimeMillis()
         if (!force && now - lastMessagesBadgeRefreshAt < 60_000L) return
         lastMessagesBadgeRefreshAt = now
+        val generation = messagesSessionGeneration
         executor.execute {
             val result = runCatching { api.get("/api/notifications/inbox?limit=4") }.getOrNull()
             val json = result?.takeIf { it.ok }?.jsonOrNull()
             if (json?.optBoolean("success") != true) return@execute
             val unread = json.optInt("unread_count", 0).coerceAtLeast(0)
             val rows = json.optJSONArray("notifications") ?: json.optJSONArray("events") ?: JSONArray()
-            val previews = JSONArray()
+            var previews = JSONArray()
             for (index in 0 until minOf(3, rows.length())) {
                 rows.optJSONObject(index)?.let(previews::put)
             }
-            if (json.has("events")) {
+            // L'ancien flux d'événements est chronologique, sauf s'il a été
+            // demandé en ordre descendant (repli de la boîte de réception).
+            if (json.has("events") && json.optString("order", "asc") != "desc") {
                 val reversed = JSONArray()
                 for (index in previews.length() - 1 downTo 0) previews.optJSONObject(index)?.let(reversed::put)
-                recentMessagePreviews = reversed
-            } else recentMessagePreviews = previews
+                previews = reversed
+            }
+            val resolved = previews
             mainHandler.post {
+                // Déconnexion ou changement de compte entre-temps : la réponse
+                // appartient au compte précédent et ne doit pas s'afficher.
+                if (generation != messagesSessionGeneration) return@post
+                recentMessagePreviews = resolved
                 updateMessagesBadgeCount(unread)
                 renderMessagesPreview()
             }
@@ -6390,6 +6401,7 @@ class MainActivity : Activity() {
             }
         )), fullWidth().also { it.topMargin = dp(6) })
 
+        val generation = messagesSessionGeneration
         request("Chargement des messages…", {
             syncPushPreferences(NotificationStore(this))
             // Boîte de réception dédiée ; repli sur les anciennes routes.
@@ -6398,13 +6410,14 @@ class MainActivity : Activity() {
             if (inbox.ok && inboxJson?.optBoolean("success") == true) {
                 ApiResult(true, inbox.status, inboxJson.toString())
             } else {
-                val events = api.get("/api/notifications/events?limit=100")
+                val events = api.get("/api/notifications/events?limit=100&order=desc")
                 val eventsJson = events.jsonOrNull()
                 if (events.ok && eventsJson?.optBoolean("success") == true) {
                     ApiResult(true, events.status, eventsJson.toString())
                 } else api.get("/notifications/feed?page=1&per_page=50")
             }
         }) { result ->
+            if (generation != messagesSessionGeneration) return@request
             val json = result.jsonOrNull()
             if (!result.ok || json == null || !json.optBoolean("success")) {
                 listHost.removeAllViews()
@@ -6417,7 +6430,7 @@ class MainActivity : Activity() {
                 rows.optJSONObject(i)?.let { allMessages.add(it) }
             }
             // L'ancien flux d'événements est chronologique : la boîte affiche le récent en haut.
-            if (json.has("events")) allMessages.reverse()
+            if (json.has("events") && json.optString("order", "asc") != "desc") allMessages.reverse()
             var unread = json.optInt("unread_count", -1)
             if (unread < 0) unread = allMessages.count { !it.optBoolean("is_read", true) }
             unreadView.text = unread.toString()
@@ -7872,6 +7885,16 @@ class MainActivity : Activity() {
         analysisMatch = null
         predictionImageData = null
         predictionImageMatchId = null
+        // L’aperçu et le compteur de messages aussi : sans cela, une connexion
+        // rapprochée affichait les messages du compte précédent.
+        messagesSessionGeneration++
+        recentMessagePreviews = JSONArray()
+        unreadMessagesCount = 0
+        lastMessagesBadgeRefreshAt = 0L
+        messagesFabBadge?.apply { text = ""; visibility = View.GONE }
+        messagesFab?.contentDescription = "Messages"
+        hideMessagesPreview()
+        renderMessagesPreview()
         applyAuthNavigation()
     }
 
