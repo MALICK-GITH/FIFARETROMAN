@@ -115,4 +115,76 @@
         <item name="android:windowBackground">#0A1F2B</item>
         <item name="android:windowAnimationStyle">@style/Animation.ORACXPRED.Card</item>
     </style>
+
+    <!-- Ivoire : papier chaud, encre verte et brique. -->
+    <style name="Theme.ORACXPRED.Ivoire" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorPrimary">#1F5C55</item>
+        <item name="android:colorPrimaryDark">#F4ECDC</item>
+        <item name="android:colorAccent">#1F5C55</item>
+        <item name="android:windowBackground">#F4ECDC</item>
+        <item name="android:statusBarColor">#F4ECDC</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:alertDialogTheme">@style/Theme.ORACXPRED.Dialog.Ivoire</item>
+    </style>
+
+    <style name="Theme.ORACXPRED.Dialog.Ivoire" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#1F5C55</item>
+        <item name="android:colorPrimary">#1F5C55</item>
+        <item name="android:windowBackground">#FBF6EA</item>
+        <item name="android:windowAnimationStyle">@style/Animation.ORACXPRED.Card</item>
+    </style>
+
+    <!-- Ardoise : gris bleuté sobre, action gris profond. -->
+    <style name="Theme.ORACXPRED.Ardoise" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorPrimary">#3E4C5E</item>
+        <item name="android:colorPrimaryDark">#F2F3F6</item>
+        <item name="android:colorAccent">#3E4C5E</item>
+        <item name="android:windowBackground">#F2F3F6</item>
+        <item name="android:statusBarColor">#F2F3F6</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:alertDialogTheme">@style/Theme.ORACXPRED.Dialog.Ardoise</item>
+    </style>
+
+    <style name="Theme.ORACXPRED.Dialog.Ardoise" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#3E4C5E</item>
+        <item name="android:colorPrimary">#3E4C5E</item>
+        <item name="android:windowBackground">#FFFFFF</item>
+        <item name="android:windowAnimationStyle">@style/Animation.ORACXPRED.Card</item>
+    </style>
+
+    <!-- Forêt : sous-bois vert, action cuivre clair. -->
+    <style name="Theme.ORACXPRED.Foret" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:colorPrimary">#D9A15E</item>
+        <item name="android:colorPrimaryDark">#0B120D</item>
+        <item name="android:colorAccent">#D9A15E</item>
+        <item name="android:windowBackground">#0B120D</item>
+        <item name="android:statusBarColor">#0B120D</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:alertDialogTheme">@style/Theme.ORACXPRED.Dialog.Foret</item>
+    </style>
+
+    <style name="Theme.ORACXPRED.Dialog.Foret" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#D9A15E</item>
+        <item name="android:colorPrimary">#D9A15E</item>
+        <item name="android:windowBackground">#131D16</item>
+        <item name="android:windowAnimationStyle">@style/Animation.ORACXPRED.Card</item>
+    </style>
+
+    <!-- Graphite : monochrome, accent quasi blanc. -->
+    <style name="Theme.ORACXPRED.Graphite" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:colorPrimary">#E9EDF2</item>
+        <item name="android:colorPrimaryDark">#0D0E10</item>
+        <item name="android:colorAccent">#E9EDF2</item>
+        <item name="android:windowBackground">#0D0E10</item>
+        <item name="android:statusBarColor">#0D0E10</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:alertDialogTheme">@style/Theme.ORACXPRED.Dialog.Graphite</item>
+    </style>
+
+    <style name="Theme.ORACXPRED.Dialog.Graphite" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#E9EDF2</item>
+        <item name="android:colorPrimary">#E9EDF2</item>
+        <item name="android:windowBackground">#16181B</item>
+        <item name="android:windowAnimationStyle">@style/Animation.ORACXPRED.Card</item>
+    </style>
 </resources>

@@ -149,17 +149,22 @@ private const val THEME_MODE_LIGHT = "light"
 private const val THEME_MODE_DARK = "dark"
 private const val THEME_MODE_MARS = "mars"
 private const val THEME_MODE_AURORA = "aurora"
+private const val THEME_MODE_IVORY = "ivory"
+private const val THEME_MODE_SLATE = "slate"
+private const val THEME_MODE_FOREST = "forest"
+private const val THEME_MODE_GRAPHITE = "graphite"
 private const val TUTORIAL_DONE_KEY = "tutorial_done"
 private const val TUTORIAL_STEP_KEY = "tutorial_step"
 // Compte dont la progression est suivie : un même téléphone peut servir
 // plusieurs comptes, chacun garde donc son propre état de visite.
 private const val TUTORIAL_ACCOUNT_KEY = "tutorial_account"
 private const val EXTRA_REOPEN_SCREEN = "com.oracxpred.android.REOPEN_SCREEN"
-// Quatre palettes ORACXPRED : la variante claire alignée sur le site, la
-// variante sombre pour l'usage nocturne, puis deux thèmes colorés — Mars et
-// Aurores boréales. Les noms historiques sont conservés (WHITE porte le texte
-// principal, NAVY le fond) pour que les usages existants suivent le thème
-// sans être réécrits.
+// Huit palettes ORACXPRED : la variante claire alignée sur le site, la
+// variante sombre pour l'usage nocturne, deux thèmes colorés — Mars et
+// Aurores boréales — puis quatre familles ajoutées : Ivoire et Ardoise côté
+// clair, Forêt et Graphite côté sombre. Les noms historiques sont conservés
+// (WHITE porte le texte principal, NAVY le fond) pour que les usages existants
+// suivent le thème sans être réécrits.
 private data class Palette(
     val background: Int,
     val panel: Int,
@@ -329,6 +334,145 @@ private val AURORA_PALETTE = Palette(
     awaySide = Color.rgb(155, 140, 255),       // violet polaire
     drawSide = Color.rgb(240, 195, 106),       // ambre
     onGradient = Color.rgb(4, 22, 28),         // encre polaire sur cyan
+)
+
+// « Ivoire » : papier chaud et encre verte. L'accent reste profond et
+// désaturé pour que le vert du gain garde son éclat ; les deux camps prennent
+// la brique et le bleu ardoise, le nul l'ocre.
+private val IVORY_PALETTE = Palette(
+    background = Color.rgb(244, 236, 220),     // #F4ECDC
+    panel = Color.rgb(251, 246, 234),          // #FBF6EA
+    accent = Color.rgb(31, 92, 85),            // #1F5C55
+    muted = Color.rgb(107, 97, 82),            // #6B6152
+    text = Color.rgb(43, 36, 26),              // #2B241A
+    border = Color.rgb(227, 214, 190),         // #E3D6BE
+    field = Color.rgb(241, 231, 212),          // #F1E7D4
+    softAccent = Color.rgb(237, 226, 206),
+    accentDark = Color.rgb(23, 69, 63),        // #17453F
+    gradientStart = Color.rgb(42, 110, 100),   // #2A6E64
+    gradientEnd = Color.rgb(23, 69, 63),       // #17453F
+    hint = Color.rgb(116, 106, 87),            // #746A57
+    success = Color.rgb(46, 125, 91),
+    warn = Color.rgb(138, 106, 22),
+    danger = Color.rgb(176, 58, 64),
+    liveBg = Color.rgb(251, 239, 230),
+    liveText = Color.rgb(168, 85, 42),
+    neutralPillBg = Color.rgb(234, 225, 208),
+    neutralPillText = Color.rgb(107, 97, 82),
+    accentPillText = Color.rgb(31, 92, 85),
+    dangerSurface = Color.rgb(251, 239, 238),
+    dangerBorder = Color.rgb(235, 201, 198),
+    ownBubble = Color.rgb(227, 239, 234),
+    ownBubbleBorder = Color.rgb(207, 224, 216),
+    disabled = Color.rgb(227, 219, 203),
+    homeSide = Color.rgb(156, 59, 46),         // brique
+    awaySide = Color.rgb(63, 93, 138),         // bleu ardoise
+    drawSide = Color.rgb(138, 106, 22),        // ocre
+    onGradient = Color.WHITE,
+)
+
+// « Ardoise » : gris bleuté administratif. Le plus sobre des thèmes clairs ;
+// l'action est un gris profond, les camps prennent bordeaux, bleu et ocre.
+private val SLATE_PALETTE = Palette(
+    background = Color.rgb(242, 243, 246),     // #F2F3F6
+    panel = Color.rgb(255, 255, 255),
+    accent = Color.rgb(62, 76, 94),            // #3E4C5E
+    muted = Color.rgb(94, 103, 119),           // #5E6777
+    text = Color.rgb(30, 36, 48),              // #1E2430
+    border = Color.rgb(221, 225, 232),         // #DDE1E8
+    field = Color.rgb(236, 238, 243),          // #ECEEF3
+    softAccent = Color.rgb(230, 234, 240),
+    accentDark = Color.rgb(42, 53, 67),        // #2A3543
+    gradientStart = Color.rgb(91, 107, 130),   // #5B6B82
+    gradientEnd = Color.rgb(44, 54, 68),       // #2C3644
+    hint = Color.rgb(99, 110, 134),            // #636E86
+    success = Color.rgb(47, 125, 87),
+    warn = Color.rgb(169, 123, 18),
+    danger = Color.rgb(192, 57, 43),
+    liveBg = Color.rgb(251, 239, 233),
+    liveText = Color.rgb(156, 82, 38),         // #9C5226
+    neutralPillBg = Color.rgb(230, 233, 239),
+    neutralPillText = Color.rgb(94, 103, 119),
+    accentPillText = Color.rgb(62, 76, 94),
+    dangerSurface = Color.rgb(252, 238, 236),
+    dangerBorder = Color.rgb(235, 203, 198),
+    ownBubble = Color.rgb(231, 236, 242),
+    ownBubbleBorder = Color.rgb(210, 220, 231),
+    disabled = Color.rgb(225, 229, 236),
+    homeSide = Color.rgb(140, 58, 68),         // bordeaux
+    awaySide = Color.rgb(62, 92, 120),         // bleu ardoise
+    drawSide = Color.rgb(122, 100, 20),        // ocre
+    onGradient = Color.WHITE,
+)
+
+// « Forêt » : sous-bois et cuivre. Fond vert très sombre, action cuivre clair
+// sur laquelle le texte passe en encre foncée ; les camps prennent la rouille,
+// le bleu canopée et la crème.
+private val FOREST_PALETTE = Palette(
+    background = Color.rgb(11, 18, 13),        // #0B120D
+    panel = Color.rgb(19, 29, 22),             // #131D16
+    accent = Color.rgb(217, 161, 94),          // #D9A15E
+    muted = Color.rgb(148, 167, 154),          // #94A79A
+    text = Color.rgb(234, 242, 232),           // #EAF2E8
+    border = Color.rgb(34, 51, 42),            // #22332A
+    field = Color.rgb(16, 26, 19),             // #101A13
+    softAccent = Color.rgb(26, 42, 32),
+    accentDark = Color.rgb(231, 182, 120),     // #E7B678
+    gradientStart = Color.rgb(42, 97, 70),     // #2A6146
+    gradientEnd = Color.rgb(18, 33, 26),       // #12211A
+    hint = Color.rgb(127, 149, 133),
+    success = Color.rgb(79, 191, 138),
+    warn = Color.rgb(226, 180, 92),
+    danger = Color.rgb(255, 124, 136),
+    liveBg = Color.rgb(58, 36, 22),
+    liveText = Color.rgb(255, 164, 126),
+    neutralPillBg = Color.rgb(30, 44, 35),
+    neutralPillText = Color.rgb(169, 188, 174),
+    accentPillText = Color.rgb(231, 182, 120),
+    dangerSurface = Color.rgb(51, 25, 27),
+    dangerBorder = Color.rgb(92, 46, 50),
+    ownBubble = Color.rgb(23, 38, 29),
+    ownBubbleBorder = Color.rgb(42, 68, 51),
+    disabled = Color.rgb(38, 54, 43),
+    homeSide = Color.rgb(201, 106, 74),        // rouille
+    awaySide = Color.rgb(143, 182, 217),       // bleu canopée
+    drawSide = Color.rgb(232, 214, 180),       // crème
+    onGradient = Color.rgb(242, 251, 244),
+)
+
+// « Graphite » : monochrome. L'accent est quasi blanc, donc les liens et les
+// sélections s'éclairent au lieu de se colorer ; les camps gardent seuls le
+// rose, la perle et le laiton pour rester distinguables.
+private val GRAPHITE_PALETTE = Palette(
+    background = Color.rgb(13, 14, 16),        // #0D0E10
+    panel = Color.rgb(22, 24, 27),             // #16181B
+    accent = Color.rgb(233, 237, 242),         // #E9EDF2
+    muted = Color.rgb(154, 161, 172),          // #9AA1AC
+    text = Color.rgb(242, 244, 247),           // #F2F4F7
+    border = Color.rgb(38, 42, 48),            // #262A30
+    field = Color.rgb(18, 20, 23),             // #121417
+    softAccent = Color.rgb(31, 34, 39),
+    accentDark = Color.rgb(255, 255, 255),
+    gradientStart = Color.rgb(60, 66, 75),     // #3C424B
+    gradientEnd = Color.rgb(26, 29, 34),       // #1A1D22
+    hint = Color.rgb(133, 140, 151),
+    success = Color.rgb(91, 214, 160),
+    warn = Color.rgb(226, 180, 92),
+    danger = Color.rgb(255, 122, 136),
+    liveBg = Color.rgb(51, 32, 34),
+    liveText = Color.rgb(255, 154, 130),
+    neutralPillBg = Color.rgb(35, 38, 44),
+    neutralPillText = Color.rgb(174, 180, 190),
+    accentPillText = Color.rgb(233, 237, 242),
+    dangerSurface = Color.rgb(46, 26, 29),
+    dangerBorder = Color.rgb(86, 49, 54),
+    ownBubble = Color.rgb(32, 36, 42),
+    ownBubbleBorder = Color.rgb(52, 58, 67),
+    disabled = Color.rgb(42, 46, 53),
+    homeSide = Color.rgb(255, 122, 136),       // rose
+    awaySide = Color.rgb(154, 167, 184),       // perle
+    drawSide = Color.rgb(226, 180, 92),        // laiton
+    onGradient = Color.WHITE,
 )
 
 @Volatile private var palette = LIGHT_PALETTE
@@ -542,6 +686,10 @@ class MainActivity : Activity() {
             THEME_MODE_DARK -> setTheme(R.style.Theme_ORACXPRED_Dark)
             THEME_MODE_MARS -> setTheme(R.style.Theme_ORACXPRED_Mars)
             THEME_MODE_AURORA -> setTheme(R.style.Theme_ORACXPRED_Aurora)
+            THEME_MODE_IVORY -> setTheme(R.style.Theme_ORACXPRED_Ivoire)
+            THEME_MODE_SLATE -> setTheme(R.style.Theme_ORACXPRED_Ardoise)
+            THEME_MODE_FOREST -> setTheme(R.style.Theme_ORACXPRED_Foret)
+            THEME_MODE_GRAPHITE -> setTheme(R.style.Theme_ORACXPRED_Graphite)
         }
         window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(NAVY))
         CookieHandler.setDefault(cookies)
@@ -8550,7 +8698,11 @@ class MainActivity : Activity() {
 
     private fun themeMode(): String = getSharedPreferences(THEME_PREFS, MODE_PRIVATE)
         .getString(THEME_MODE_KEY, THEME_MODE_SYSTEM)
-        ?.takeIf { it in setOf(THEME_MODE_SYSTEM, THEME_MODE_LIGHT, THEME_MODE_DARK, THEME_MODE_MARS, THEME_MODE_AURORA) }
+        ?.takeIf { it in setOf(
+            THEME_MODE_SYSTEM, THEME_MODE_LIGHT, THEME_MODE_DARK, THEME_MODE_MARS,
+            THEME_MODE_AURORA, THEME_MODE_IVORY, THEME_MODE_SLATE,
+            THEME_MODE_FOREST, THEME_MODE_GRAPHITE
+        ) }
         ?: THEME_MODE_SYSTEM
 
     private fun systemNightMode(): Boolean =
@@ -8562,6 +8714,10 @@ class MainActivity : Activity() {
         THEME_MODE_DARK -> DARK_PALETTE
         THEME_MODE_MARS -> MARS_PALETTE
         THEME_MODE_AURORA -> AURORA_PALETTE
+        THEME_MODE_IVORY -> IVORY_PALETTE
+        THEME_MODE_SLATE -> SLATE_PALETTE
+        THEME_MODE_FOREST -> FOREST_PALETTE
+        THEME_MODE_GRAPHITE -> GRAPHITE_PALETTE
         else -> if (systemNightMode()) DARK_PALETTE else LIGHT_PALETTE
     }
 
@@ -8570,26 +8726,36 @@ class MainActivity : Activity() {
         THEME_MODE_DARK -> "Sombre"
         THEME_MODE_MARS -> "Mars"
         THEME_MODE_AURORA -> "Aurores boréales"
+        THEME_MODE_IVORY -> "Ivoire"
+        THEME_MODE_SLATE -> "Ardoise"
+        THEME_MODE_FOREST -> "Forêt"
+        THEME_MODE_GRAPHITE -> "Graphite"
         else -> "Automatique"
     }
 
     private fun isNightMode(): Boolean = when (themeMode()) {
-        THEME_MODE_DARK, THEME_MODE_MARS, THEME_MODE_AURORA -> true
-        THEME_MODE_LIGHT -> false
+        THEME_MODE_DARK, THEME_MODE_MARS, THEME_MODE_AURORA,
+        THEME_MODE_FOREST, THEME_MODE_GRAPHITE -> true
+        THEME_MODE_LIGHT, THEME_MODE_IVORY, THEME_MODE_SLATE -> false
         else -> systemNightMode()
     }
 
     private fun showThemeDialog(reopen: String) {
         val modes = arrayOf(
-            THEME_MODE_SYSTEM, THEME_MODE_LIGHT, THEME_MODE_DARK,
-            THEME_MODE_MARS, THEME_MODE_AURORA
+            THEME_MODE_SYSTEM, THEME_MODE_LIGHT, THEME_MODE_IVORY, THEME_MODE_SLATE,
+            THEME_MODE_DARK, THEME_MODE_MARS, THEME_MODE_AURORA,
+            THEME_MODE_FOREST, THEME_MODE_GRAPHITE
         )
         val labels = arrayOf(
             "Automatique · suivre le système",
             "Clair",
+            "Ivoire · papier chaud et encre verte",
+            "Ardoise · gris bleuté, sobre",
             "Sombre",
             "Mars · sable, rouille et ciel poussiéreux",
-            "Aurores boréales · cyan, vert et violet"
+            "Aurores boréales · cyan, vert et violet",
+            "Forêt · sous-bois, cuivre et canopée",
+            "Graphite · monochrome, accents blancs"
         )
         AlertDialog.Builder(this)
             .setTitle("Apparence")
@@ -9228,7 +9394,7 @@ class MainActivity : Activity() {
         ),
         TutorialStep(
             "Profil, crédits et alertes",
-            "Votre Profil réunit les statistiques du compte, « Crédits et forfaits » pour recharger des prédictions, « Messages » pour les résultats et informations du compte, et « Paramètres et sécurité ». La rubrique Services contient l’apparence (clair, sombre, Mars ou Aurores boréales) et ce tutoriel.",
+            "Votre Profil réunit les statistiques du compte, « Crédits et forfaits » pour recharger des prédictions, « Messages » pour les résultats et informations du compte, et « Paramètres et sécurité ». La rubrique Services contient l’apparence (Clair, Ivoire, Ardoise, Sombre, Mars, Aurores boréales, Forêt ou Graphite) et ce tutoriel.",
             { tutorialAnchors["profile.account"] ?: tutorialAnchors["profile.services"] },
             { if (tutorialAnchors["profile.account"] == null) showMore() }
         ),

@@ -1,4 +1,9 @@
 {
+  "1.5.45": [
+    "Quatre nouveaux thèmes : Ivoire, papier chaud et encre verte ; Ardoise, gris bleuté sobre ; Forêt, sous-bois et cuivre ; Graphite, monochrome à accents blancs",
+    "Le menu Apparence propose désormais neuf choix, rangés du plus clair au plus sombre",
+    "Chaque thème ajuste aussi la barre d’état, les boîtes de dialogue et les couleurs des deux camps"
+  ],
   "1.5.44": [
     "Le compteur de la cloche compte maintenant tous les messages non lus, plus seulement les quatre plus récents",
     "Après une déconnexion, l’aperçu ne peut plus afficher les messages du compte précédent",
