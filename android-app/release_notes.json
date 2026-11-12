@@ -1,4 +1,10 @@
 {
+  "1.5.47": [
+    "Chaque image de la galerie garde sa fiche : titre lisible, ligue, marché, sélection et date, même après un redémarrage",
+    "La recherche retrouve une équipe, une ligue, un marché ou un code, et les images se rangent par jour",
+    "Les coupons enregistrés affichent leur résultat — gagné, perdu ou en attente — et proposent d’ouvrir le suivi, de voir le match ou de rejouer les filtres",
+    "La suppression d’une image efface aussi sa fiche ; les images plus anciennes restent visibles et retrouvables par leur nom"
+  ],
   "1.5.46": [
     "Nouveau moteur Auto : pour chaque match, il retient Pitch Oracle quand ce modèle prouve sa fiabilité sur le marché, sinon le consensus précis, sinon le moteur rapide",
     "Chaque jambe affiche le moteur qui l’a réellement produite et la raison de ce choix ; le coupon résume la répartition des moteurs",

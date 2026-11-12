@@ -8,7 +8,7 @@ DOWNLOAD_TEMPLATE = r'''<!doctype html>
   <link rel="apple-touch-icon" href="/static/assets/apple-touch-icon-2026.png">
   <meta name="theme-color" content="#667eea">
   <title>Application Android — ORACXPRED</title>
-  <meta name="description" content="Téléchargez l'application Android officielle ORACXPRED : matchs en direct, coupons Luna, suivi des prédictions, alertes push et neuf thèmes d'apparence.">
+  <meta name="description" content="Téléchargez l'application Android officielle ORACXPRED : matchs en direct, coupons Luna, suivi des prédictions, galerie intelligente, alertes push et neuf thèmes d'apparence.">
   <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
   <style>
@@ -82,10 +82,10 @@ DOWNLOAD_TEMPLATE = r'''<!doctype html>
     <div>
       <div class="eyebrow"><i></i> Application officielle</div>
       <h1>ORACXPRED<br>dans votre poche.</h1>
-      <p>Matchs en direct, coupons Luna, suivi des prédictions, alertes push et neuf thèmes, du clair Ivoire au sombre Graphite : retrouvez tout ORACXPRED dans une application Android légère et rapide.</p>
+      <p>Matchs en direct, coupons Luna, suivi des prédictions, galerie intelligente, alertes push et neuf thèmes, du clair Ivoire au sombre Graphite : retrouvez tout ORACXPRED dans une application Android légère et rapide.</p>
       <div class="meta">
         <span class="pill">Version {{ app_version }}</span>
-        <span class="pill new">Nouveau : le moteur Auto</span>
+        <span class="pill new">Nouveau : la galerie intelligente</span>
         <span class="pill">Android 7.0+</span>
         {% if app_size_mb %}<span class="pill">{{ app_size_mb }} Mo</span>{% endif %}
         {% if app_updated %}<span class="pill">Mise à jour {{ app_updated }}</span>{% endif %}
@@ -108,13 +108,13 @@ DOWNLOAD_TEMPLATE = r'''<!doctype html>
       <h2><span>⚡</span>Ce que vous retrouvez</h2>
       <div class="features">
         <div class="feature"><b>Matchs en direct</b><small>Scores et statuts mis à jour en temps réel.</small></div>
-        <div class="feature"><b>Coupons Luna</b><small>Générez un coupon, puis son code 888starz ou 1xBet.</small></div>
-        <div class="feature"><b>Suivi des prédictions</b><small>Résultats et historique de vos coupons.</small></div>
+        <div class="feature"><b>Coupons Luna</b><small>Moteur Auto, précis ou rapide, puis code 888starz ou 1xBet.</small></div>
+        <div class="feature"><b>Suivi et galerie</b><small>Résultats des coupons et images retrouvées par équipe, ligue ou code.</small></div>
         <div class="feature"><b>Alertes push</b><small>Coups d'envoi, résultats et crédits.</small></div>
         <div class="feature"><b>Mise à jour intégrée</b><small>Téléchargement et installation depuis l'application.</small></div>
         <div class="feature"><b>Neuf apparences</b><small>Automatique, Clair, Ivoire, Ardoise, Sombre, Mars, Aurores, Forêt et Graphite.</small></div>
       </div>
-      <div class="status">✔ Moteur Auto depuis la 1.5.46 : le coupon choisit Pitch Oracle, le précis ou le rapide match par match, et nomme le moteur retenu sur chaque jambe.</div>
+      <div class="status">✔ Galerie intelligente depuis la 1.5.47 : chaque image garde sa fiche (titre, ligue, marché, date), se retrouve par équipe ou par code, et affiche le résultat du coupon.</div>
     </section>
 
     {% if app_notes %}

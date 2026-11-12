@@ -3078,7 +3078,10 @@ class MainActivity : Activity() {
         val pronosticActions = mutableListOf<View>()
         pronosticActions.add(menuRow(R.drawable.ic_image, "Enregistrer l’image de la prédiction", "Même carte que l’image de coupon") {
             val imageData = predictionImageData
-            if (imageData != null) saveCouponImage(imageData, "prediction") else saveCurrentContentImage("prediction")
+            if (imageData != null) {
+                if (matchId.isNotBlank()) imageData.put("_match_id", matchId)
+                saveCouponImage(imageData, "prediction")
+            } else saveCurrentContentImage("prediction")
         })
         pronosticActions.add(menuRow(R.drawable.ic_history, "Retour aux informations du match", null) { backToMatch(matchId) })
         content.addView(actionGroup(pronosticActions), fullWidth().also { it.topMargin = dp(10) })
@@ -4138,7 +4141,12 @@ class MainActivity : Activity() {
             content.addView(messageCard("Cote réelle combinée × ${totalOdds ?: "—"} · cote juste indicative × ${fairOdds ?: "—"}"), fullWidth().also { it.bottomMargin = dp(9) })
         }
         if (picks.length() > 0) {
-            content.addView(actionButton("Télécharger l’image dans ma galerie") { saveCouponImage(json) }, fullWidth().also { it.bottomMargin = dp(11) })
+            content.addView(actionButton("Télécharger l’image dans ma galerie") {
+                // La fiche de l'image conserve les filtres qui ont produit ce
+                // coupon : la galerie pourra les rejouer sans les retaper.
+                val replay = JSONObject(lastCouponSettings.toString())
+                saveCouponImage(JSONObject(json.toString()).put("_replay", replay))
+            }, fullWidth().also { it.bottomMargin = dp(11) })
             content.addView(secondaryButton("Copier le coupon") {
                 val recap = (0 until picks.length()).mapNotNull { picks.optJSONObject(it) }.joinToString("\n") { pick -> "${pick.optString("home")} - ${pick.optString("away")} : ${pick.optString("market")} / ${pick.optString("selection")} (${pick.optString("probability")}%)" }
                 val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -4409,6 +4417,65 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * Fiche lisible rangée à côté de l'image, dans le dossier privé de l'app.
+     * Elle ne quitte jamais le téléphone : l'écran galerie s'en sert pour
+     * nommer, trier, chercher et agir sans relire le contenu de l'image.
+     */
+    private fun galleryMetaFile(image: File): File = File(image.parentFile, image.name + ".json")
+
+    private fun readGalleryMeta(image: File): JSONObject {
+        val file = galleryMetaFile(image)
+        val raw = runCatching { if (file.isFile) file.readText() else "" }.getOrDefault("")
+        return runCatching { JSONObject(raw) }.getOrDefault(JSONObject())
+    }
+
+    private fun writeGalleryMeta(image: File, meta: JSONObject) {
+        runCatching { galleryMetaFile(image).writeText(meta.toString()) }
+    }
+
+    private fun buildGalleryMeta(coupon: JSONObject, prefix: String): JSONObject {
+        val picks = coupon.optJSONArray("picks") ?: JSONArray()
+        val first = picks.optJSONObject(0) ?: JSONObject()
+        val legs = picks.length()
+        val home = first.optString("home").takeIf { it.isNotBlank() && it != "null" }
+        val away = first.optString("away").takeIf { it.isNotBlank() && it != "null" }
+        val kind = when {
+            prefix == "prediction" -> "prediction"
+            prefix == "capture" -> "capture"
+            prefix == "match" || coupon.optString("document_kind") == "match" -> "match"
+            else -> "coupon"
+        }
+        val title = when {
+            home != null && away != null && legs > 1 -> "$home – $away · +${legs - 1}"
+            home != null && away != null -> "$home – $away"
+            home != null -> home
+            else -> "Image du ${java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale.FRENCH).format(java.util.Date())}"
+        }
+        val league = first.optString("league").takeIf { it.isNotBlank() && it != "null" }
+        val market = first.optString("market").takeIf { it.isNotBlank() && it != "null" }
+        val selection = first.optString("selection").takeIf { it.isNotBlank() && it != "null" }
+        val subtitle = mutableListOf<String>()
+        league?.let(subtitle::add)
+        if (market != null) subtitle.add(if (selection != null) "$market — $selection" else market)
+        val code = coupon.optString("coupon_code").takeIf { it.isNotBlank() && it != "null" }
+        val matchId = first.optString("match_id").takeIf { it.isNotBlank() && it != "null" }
+            ?: coupon.optString("_match_id").takeIf { it.isNotBlank() && it != "null" }
+        val meta = JSONObject()
+            .put("kind", kind)
+            .put("title", title)
+            .put("subtitle", subtitle.joinToString(" · "))
+            .put("league", league ?: "")
+            .put("market", market ?: "")
+            .put("selection", selection ?: "")
+            .put("match_id", matchId ?: "")
+            .put("coupon_code", code ?: "")
+            .put("legs", legs)
+            .put("created_at", System.currentTimeMillis())
+        coupon.optJSONObject("_replay")?.let { meta.put("filters", JSONObject(it.toString())) }
+        return meta
+    }
+
     private fun saveCouponImage(coupon: JSONObject, prefix: String = "coupon") {
         request("Création et sauvegarde de l’image…", {
             val bitmap = CouponImageRenderer.render(coupon, couponLogoBitmaps(coupon))
@@ -4421,6 +4488,7 @@ class MainActivity : Activity() {
                     throw IllegalStateException("L’image n’a pas pu être enregistrée.")
                 }
             }
+            writeGalleryMeta(file, buildGalleryMeta(coupon, prefix))
             bitmap.recycle()
             ApiResult(true, 200, file.absolutePath)
         }) { result ->
@@ -4445,7 +4513,17 @@ class MainActivity : Activity() {
             if (!gallery.exists()) gallery.mkdirs()
             val file = File(gallery, "${prefix}_${System.currentTimeMillis()}.png")
             runCatching { FileOutputStream(file).use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }; bitmap.recycle() }
-                .onSuccess { val exported = exportToPhoneGallery(file); Toast.makeText(this, if (exported != null) "Prédiction exportée dans la galerie du téléphone." else "Prédiction enregistrée dans ORACXPRED.", Toast.LENGTH_LONG).show(); showGallery() }
+                .onSuccess {
+                    // Une capture n'a pas de données structurées : la fiche dit
+                    // seulement de quoi il s'agit, pour ne pas la confondre avec
+                    // une image de coupon dans la galerie.
+                    writeGalleryMeta(file, JSONObject()
+                        .put("kind", "capture")
+                        .put("title", if (prefix == "prediction") "Prédiction" else "Image de l’écran")
+                        .put("subtitle", "Capture d’écran")
+                        .put("created_at", System.currentTimeMillis()))
+                    val exported = exportToPhoneGallery(file); Toast.makeText(this, if (exported != null) "Prédiction exportée dans la galerie du téléphone." else "Prédiction enregistrée dans ORACXPRED.", Toast.LENGTH_LONG).show(); showGallery()
+                }
                 .onFailure { bitmap.recycle(); Toast.makeText(this, "Impossible de créer l’image.", Toast.LENGTH_LONG).show() }
         }
     }
@@ -4570,63 +4648,234 @@ class MainActivity : Activity() {
         return result
     }
 
-    private fun showGallery() {
+    private data class GalleryEntry(val file: File, val meta: JSONObject)
+
+    private fun galleryEntries(): List<GalleryEntry> {
+        val gallery = File(filesDir, "gallery")
+        return gallery.listFiles { file -> file.isFile && file.extension.equals("png", true) }
+            ?.sortedByDescending { it.lastModified() }
+            ?.map { GalleryEntry(it, readGalleryMeta(it)) }
+            .orEmpty()
+    }
+
+    private fun galleryMetaText(meta: JSONObject): String = listOf(
+        meta.optString("title"), meta.optString("subtitle"), meta.optString("league"),
+        meta.optString("market"), meta.optString("selection"), meta.optString("coupon_code")
+    ).joinToString(" ").lowercase(java.util.Locale.FRENCH)
+
+    private fun galleryDayLabel(date: java.util.Date): String {
+        val day = java.util.Calendar.getInstance().apply { time = date }
+        fun sameDay(offset: Int): Boolean {
+            val other = java.util.Calendar.getInstance().apply { add(java.util.Calendar.DAY_OF_YEAR, offset) }
+            return day.get(java.util.Calendar.YEAR) == other.get(java.util.Calendar.YEAR) &&
+                day.get(java.util.Calendar.DAY_OF_YEAR) == other.get(java.util.Calendar.DAY_OF_YEAR)
+        }
+        if (sameDay(0)) return "Aujourd’hui"
+        if (sameDay(-1)) return "Hier"
+        val raw = java.text.SimpleDateFormat("EEEE d MMMM yyyy", java.util.Locale.FRENCH).format(date)
+        return raw.replaceFirstChar { it.uppercaseChar() }
+    }
+
+    private fun galleryStatusChip(status: String?): TextView? {
+        if (status.isNullOrBlank()) return null
+        val color = when (status) {
+            "won", "half_won" -> LIME
+            "lost", "half_lost", "review_required" -> WARN
+            "void", "pending", "unverifiable", "unknown" -> MUTED
+            else -> MUTED
+        }
+        return label(trackingStatusLabel(status), 10f, color, bold = true).apply {
+            setPadding(dp(9), dp(5), dp(9), dp(5))
+            background = pillBackground(SOFT_PURPLE)
+        }
+    }
+
+    /** Aperçu réduit : décoder l'image entière pour chaque vignette saturait la mémoire. */
+    private fun galleryPreview(file: File, targetPx: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= targetPx && bounds.outHeight / (sample * 2) >= targetPx) {
+            sample *= 2
+        }
+        return BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+    }
+
+    private fun confirmGalleryDelete(file: File) {
+        AlertDialog.Builder(this)
+            .setTitle("Supprimer l’image ?")
+            .setMessage("Cette image et sa fiche seront retirées de la galerie interne de l’application. La copie déjà enregistrée dans le téléphone, si elle existe, n’est pas touchée.")
+            .setNegativeButton("Annuler", null)
+            .setPositiveButton("Supprimer") { _, _ -> deleteGalleryImage(file) }
+            .show()
+    }
+
+    private fun deleteGalleryImage(file: File) {
+        runCatching { galleryMetaFile(file).delete() }
+        file.delete()
+        showGallery()
+    }
+
+    private fun openGalleryMatch(matchId: String) {
+        if (matchId.isBlank()) return
+        val cached = feedCache?.let { array ->
+            (0 until array.length()).mapNotNull { array.optJSONObject(it) }
+                .firstOrNull { it.optString("I") == matchId }
+        }
+        val match = cached ?: findCurrentMatch(matchId)
+        if (match != null) {
+            showMatchDetail(match)
+            return
+        }
+        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$SERVER_ORIGIN/match/$matchId"))) }
+            .onFailure {
+                Toast.makeText(this, "Ce match n’est plus dans le flux et la page n’a pas pu s’ouvrir.", Toast.LENGTH_LONG).show()
+            }
+    }
+
+    private fun replayGalleryFilters(filters: JSONObject) {
+        if (!hasSession()) {
+            showLogin("Connectez-vous pour générer un coupon avec ces filtres.")
+            return
+        }
+        lastCouponSettings = JSONObject(filters.toString())
+        showCouponForm()
+        Toast.makeText(this, "Filtres repris depuis la galerie. Vérifiez-les, puis générez.", Toast.LENGTH_LONG).show()
+    }
+
+    private fun galleryCard(entry: GalleryEntry, statuses: Map<String, String>): View {
+        val file = entry.file
+        val meta = entry.meta
+        val card = cardColumn()
+        val code = meta.optString("coupon_code")
+        val matchId = meta.optString("match_id")
+        val title = meta.optString("title").ifBlank { file.nameWithoutExtension.replace('_', ' ') }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(label(title, 14f, WHITE, bold = true), LinearLayout.LayoutParams(0, -2, 1f))
+        galleryStatusChip(statuses[code])?.let { header.addView(it) }
+        card.addView(header)
+        val subtitle = meta.optString("subtitle")
+        val whenText = java.text.SimpleDateFormat("dd/MM/yyyy · HH:mm", java.util.Locale.getDefault())
+            .format(java.util.Date(file.lastModified()))
+        card.addView(label(listOf(subtitle, whenText).filter(String::isNotBlank).joinToString(" · "), 11f, MUTED)
+            .withMargin(top = 4))
+        galleryPreview(file, dp(210))?.let { bitmap ->
+            val preview = ImageView(this).apply {
+                setImageBitmap(bitmap)
+                adjustViewBounds = true
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                contentDescription = "Aperçu de $title. Touchez pour agrandir, appui long pour supprimer."
+                setOnClickListener { showImage(file) }
+                setOnLongClickListener { confirmGalleryDelete(file); true }
+            }
+            val previewHeight = if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) dp(150) else dp(210)
+            card.addView(preview, LinearLayout.LayoutParams(-1, previewHeight).also { it.topMargin = dp(10) })
+        }
+        val filters = meta.optJSONObject("filters")
+        val canFollowCoupon = code.isNotBlank() && hasSession()
+        when {
+            canFollowCoupon -> card.addView(actionButton("Ouvrir mes coupons") { showHistory() }, fullWidth().also { it.topMargin = dp(10) })
+            matchId.isNotBlank() -> card.addView(actionButton("Voir le match") { openGalleryMatch(matchId) }, fullWidth().also { it.topMargin = dp(10) })
+        }
+        val rows = mutableListOf<View>()
+        if (canFollowCoupon && matchId.isNotBlank()) {
+            rows.add(menuRow(R.drawable.ic_eye, "Voir le match", "Cotes et informations du match") { openGalleryMatch(matchId) })
+        }
+        if (filters != null && filters.length() > 0) {
+            rows.add(menuRow(R.drawable.ic_filter, "Rejouer ces filtres", "Pré-remplir le coupon avec les réglages enregistrés") {
+                replayGalleryFilters(filters)
+            })
+        }
+        rows.add(menuRow(R.drawable.ic_image, "Enregistrer dans le téléphone", "Copier l’image dans Photos/ORACXPRED") {
+            saveImageToPhoneGallery(file)
+        })
+        rows.add(menuRow(R.drawable.ic_code, "Exporter et partager", "Envoyer l’image par une autre application") {
+            shareImage(file)
+        })
+        card.addView(actionGroup(rows), fullWidth().also { it.topMargin = if (rows.isNotEmpty()) dp(6) else 0 })
+        return card
+    }
+
+    private fun showGallery(search: String = "") {
         noteScreen("gallery") { showGallery() }
         clearContent()
         sectionTitle("Ma galerie", "Images enregistrées dans l’espace privé de cette application")
-        val gallery = File(filesDir, "gallery")
-        val images = gallery.listFiles { file -> file.isFile && file.extension.equals("png", true) }
-            ?.sortedByDescending { it.lastModified() }.orEmpty()
-        if (images.isEmpty()) {
+        val entries = galleryEntries()
+        if (entries.isEmpty()) {
             content.addView(messageCard("Votre galerie est vide. Après avoir créé un coupon, choisissez « Télécharger l’image dans ma galerie »."))
             return
         }
-        images.forEach { file ->
-            val card = cardColumn()
-            val bitmap = BitmapFactory.decodeFile(file.absolutePath)
-            if (bitmap != null) {
-                val preview = ImageView(this).apply {
-                    setImageBitmap(bitmap)
-                    adjustViewBounds = true
-                    scaleType = ImageView.ScaleType.FIT_CENTER
-                    contentDescription = "Aperçu de l’image ${file.nameWithoutExtension.replace('_', ' ')}. Touchez pour agrandir, appui long pour supprimer."
-                    setOnClickListener { showImage(file) }
-                    setOnLongClickListener {
-                        AlertDialog.Builder(this@MainActivity)
-                            .setTitle("Supprimer l’image ?")
-                            .setMessage("Cette image sera retirée de la galerie interne de l’application.")
-                            .setNegativeButton("Annuler", null)
-                            .setPositiveButton("Supprimer") { _, _ -> file.delete(); showGallery() }
-                            .show()
-                        true
-                    }
-                }
-                val previewHeight = if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) dp(150) else dp(210)
-                card.addView(preview, LinearLayout.LayoutParams(-1, previewHeight))
-            }
-            card.addView(label(file.nameWithoutExtension.replace('_', ' '), 12f, MUTED).withMargin(top = 8))
-            card.addView(label(java.text.SimpleDateFormat("dd/MM/yyyy · HH:mm", java.util.Locale.getDefault()).format(java.util.Date(file.lastModified())), 11f, MUTED).withMargin(top = 3))
-            card.addView(actionButton("Enregistrer dans la galerie du téléphone") { saveImageToPhoneGallery(file) }, fullWidth().also { it.topMargin = dp(8) })
-            card.addView(secondaryButton("Exporter et partager") { shareImage(file) }, fullWidth().also { it.topMargin = dp(8) })
-            content.addView(card, fullWidth().also { it.bottomMargin = dp(12) })
+        val statuses = NotificationStore(this).couponStatuses()
+        val searchField = inputField().apply {
+            hint = "Rechercher une équipe, une ligue, un marché ou un code"
+            setText(search)
+            setSingleLine()
+            contentDescription = "Rechercher dans la galerie"
         }
-        content.addView(label("Les images restent dans la galerie privée ORACXPRED. Utilisez « Enregistrer dans la galerie du téléphone » pour les retrouver dans Photos/Galerie et les partager.", 11f, MUTED).withMargin(top = 4))
+        content.addView(searchField, fullWidth().also { it.bottomMargin = dp(8) })
+        val countLabel = label("", 12f, MUTED)
+        content.addView(countLabel, fullWidth().also { it.bottomMargin = dp(8) })
+        val listHost = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(listHost, fullWidth())
+
+        fun render(query: String) {
+            listHost.removeAllViews()
+            val needle = query.trim().lowercase(java.util.Locale.FRENCH)
+            val visible = entries.filter {
+                needle.isEmpty() || galleryMetaText(it.meta).contains(needle) ||
+                    it.file.nameWithoutExtension.replace('_', ' ').lowercase(java.util.Locale.FRENCH).contains(needle)
+            }
+            countLabel.text = when {
+                needle.isEmpty() -> "${entries.size} image${if (entries.size > 1) "s" else ""}"
+                visible.isEmpty() -> "Aucune image ne correspond à « $query »"
+                else -> "${visible.size} image${if (visible.size > 1) "s" else ""} sur ${entries.size}"
+            }
+            if (visible.isEmpty()) {
+                listHost.addView(messageCard("Essayez un nom d’équipe, une ligue ou le code d’un coupon."),
+                    fullWidth().also { it.topMargin = dp(8) })
+                return
+            }
+            var lastDay = ""
+            var firstHeader = true
+            for (entry in visible) {
+                val day = galleryDayLabel(java.util.Date(entry.file.lastModified()))
+                if (day != lastDay) {
+                    lastDay = day
+                    listHost.addView(label(day, 13f, LIME, bold = true)
+                        .withMargin(top = if (firstHeader) 2 else 14, bottom = 6))
+                    firstHeader = false
+                }
+                listHost.addView(galleryCard(entry, statuses), fullWidth().also { it.bottomMargin = dp(12) })
+            }
+        }
+        render(search)
+        searchField.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) { render(s?.toString().orEmpty()) }
+        })
+        content.addView(label("Chaque nouvelle image garde sa fiche : équipes, ligue, marché, date et code du coupon. Les images antérieures à cette version restent datées. Les images restent dans l’espace privé ORACXPRED jusqu’à leur export.", 11f, MUTED).withMargin(top = 4))
     }
 
     private fun showImage(file: File) {
         val bitmap = BitmapFactory.decodeFile(file.absolutePath) ?: return
+        val meta = readGalleryMeta(file)
         val image = ImageView(this).apply {
             setImageBitmap(bitmap)
             adjustViewBounds = true
             scaleType = ImageView.ScaleType.FIT_CENTER
             setBackgroundColor(SOFT)
             setPadding(dp(12), dp(12), dp(12), dp(12))
-            contentDescription = "Image ${file.nameWithoutExtension.replace('_', ' ')}"
+            contentDescription = "Image ${meta.optString("title").ifBlank { file.nameWithoutExtension }}"
         }
         AlertDialog.Builder(this)
-            .setTitle(file.nameWithoutExtension)
+            .setTitle(meta.optString("title").ifBlank { file.nameWithoutExtension })
             .setView(image)
             .setNegativeButton("Fermer", null)
+            .setNeutralButton("Supprimer") { _, _ -> confirmGalleryDelete(file) }
             .setPositiveButton("Enregistrer dans la galerie") { _, _ -> saveImageToPhoneGallery(file) }
             .show()
     }
