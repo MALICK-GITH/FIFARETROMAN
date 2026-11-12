@@ -1,4 +1,10 @@
 {
+  "1.5.49": [
+    "Avant la confirmation, le solde est annoncé comme « solde actuel » : le débit n'a pas encore eu lieu et rien n'est consommé tant que vous n'avez pas validé",
+    "Quand un coupon revient vide, l'application affiche les mêmes causes que le site : état des moteurs, disponibilité du marché match par match et fraîcheur du flux",
+    "Une cote impossible à associer affiche « ligne à préciser » avec les lignes réellement proposées, au lieu d'un statut technique en anglais",
+    "La ligne « Sources » n'apparaît plus deux fois dans le résultat du coupon"
+  ],
   "1.5.48": [
     "Un seul bloc « Forme récente et contexte » par équipe : courbes de buts, dix derniers résultats, plus de 2,5 buts, les deux marquent, clean sheets et bilans domicile/extérieur",
     "Les confrontations directes affichent le total toutes compétitions (par exemple 336 pour Italie–France), puis le détail de la compétition en cours",

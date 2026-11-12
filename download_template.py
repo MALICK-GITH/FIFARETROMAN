@@ -114,7 +114,7 @@ DOWNLOAD_TEMPLATE = r'''<!doctype html>
         <div class="feature"><b>Mise à jour intégrée</b><small>Téléchargement et installation depuis l'application.</small></div>
         <div class="feature"><b>Neuf apparences</b><small>Automatique, Clair, Ivoire, Ardoise, Sombre, Mars, Aurores, Forêt et Graphite.</small></div>
       </div>
-      <div class="status">✔ Analyse enrichie depuis la 1.5.48 : un seul bloc forme et contexte pour les deux équipes — courbes, résultats, buts, domicile et extérieur — avec le total réel des confrontations toutes compétitions. La galerie intelligente de la 1.5.47 reste incluse.</div>
+      <div class="status">✔ Coupon Android aligné sur le site depuis la 1.5.49 : causes affichées quand aucun choix ne sort, lignes Starz Relay lisibles et solde annoncé sans ambiguïté avant débit. Le bloc forme et contexte de la 1.5.48 reste inclus.</div>
     </section>
 
     {% if app_notes %}

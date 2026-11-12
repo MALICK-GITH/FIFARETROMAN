@@ -4047,9 +4047,21 @@ class MainActivity : Activity() {
         // Le solde vient de changer : le cache de compte n'est plus valable.
         invalidateAccountSummary()
         sectionTitle("Résultat du coupon", "${json.optInt("selections_count", json.optJSONArray("picks")?.length() ?: 0)} sélection(s)")
-        if (json.has("credits_remaining")) content.addView(messageCard(if (isAdminAccount) "Compte administrateur · aucun crédit débité." else "Solde restant · ${json.optInt("credits_remaining")} prédiction(s)"), fullWidth().also { it.bottomMargin = dp(10) })
+        if (json.has("credits_remaining")) {
+            val balance = json.optInt("credits_remaining")
+            val plural = if (balance > 1) "s" else ""
+            content.addView(messageCard(when {
+                isAdminAccount -> "Compte administrateur · aucun crédit débité."
+                // Avant la confirmation, ce nombre est le solde courant : le débit
+                // n'a pas encore eu lieu. L'annoncer « restant » serait faux.
+                json.optBoolean("confirmation_required") ->
+                    "Solde actuel · $balance prédiction$plural · aucun débit avant votre confirmation"
+                else -> "Solde restant · $balance prédiction$plural"
+            }), fullWidth().also { it.bottomMargin = dp(10) })
+        }
         if (json.optBoolean("confirmation_required")) {
             content.addView(messageCard("Vérifiez les paramètres, puis confirmez ou annulez dans la boîte de dialogue."))
+            addCouponDiagnostics(json)
             return
         }
         val picks = json.optJSONArray("picks") ?: JSONArray()
@@ -4110,21 +4122,29 @@ class MainActivity : Activity() {
             if (odds.length() > 0) card.addView(label("Cotes 1X2 · " + (0 until odds.length()).mapNotNull { odds.optJSONObject(it)?.let { odd -> "${odd.optString("label")} ${odd.optString("cote")}" } }.joinToString(" · "), 11f, MUTED).withMargin(top = 4))
             val providers = pick.optJSONArray("providers") ?: JSONArray()
             if (providers.length() > 0) card.addView(label("Sources · " + (0 until providers.length()).joinToString(", ") { providers.optString(it) }, 10f, MUTED).withMargin(top = 4))
-            val relay = pick.optString("bookmaker_market_indicator").takeIf(String::isNotBlank)
-            if (relay != null) card.addView(label("Indicateur Starz Relay · $relay", 10f, MUTED).withMargin(top = 4))
             val quoteStatus = pick.optString("bookmaker_market_status").takeIf { it.isNotBlank() && it != "null" }
-            if (quoteStatus != null) card.addView(label("Correspondance cote bookmaker · $quoteStatus", 10f, MUTED).withMargin(top = 3))
             val candidates = pick.optJSONArray("bookmaker_odds_candidates") ?: JSONArray()
-            if (candidates.length() > 0) {
-                val options = (0 until candidates.length()).mapNotNull { candidates.optJSONObject(it) }.joinToString(" · ") { candidate ->
-                    "${candidate.optString("indicator")} ${candidate.optString("odds")} (${candidate.optString("source")})"
+            val candidateText = (0 until candidates.length()).mapNotNull { candidates.optJSONObject(it) }.joinToString(" · ") { candidate ->
+                "${candidate.optString("indicator")} ${candidate.optString("odds")} (${candidate.optString("source")})"
+            }
+            if (quoteStatus == "line_required") {
+                // Le flux publie plusieurs lignes pour ce match : sans la ligne
+                // demandée, la cote ne peut pas être associée. On montre les
+                // lignes réelles au lieu du statut interne du fournisseur.
+                card.addView(label(
+                    "Starz Relay · ligne à préciser pour ${pick.optString("market", "ce marché")}" +
+                        (if (candidateText.isNotBlank()) " · $candidateText" else ""),
+                    10f, MUTED).withMargin(top = 4))
+            } else {
+                val relay = pick.optString("bookmaker_market_indicator").takeIf(String::isNotBlank)
+                if (relay != null) card.addView(label("Indicateur Starz Relay · $relay", 10f, MUTED).withMargin(top = 4))
+                if (quoteStatus != null) card.addView(label("Correspondance cote bookmaker · $quoteStatus", 10f, MUTED).withMargin(top = 3))
+                if (candidateText.isNotBlank()) {
+                    card.addView(label("Cotes proposées pour la ligne · $candidateText", 10f, MUTED).withMargin(top = 3))
                 }
-                card.addView(label("Cotes proposées pour la ligne · $options", 10f, MUTED).withMargin(top = 3))
             }
             val autoReason = pick.optString("auto_reason").takeIf { it.isNotBlank() && it != "null" }
             card.addView(label("Confiance ${pick.optString("confidence", "—")} · moteur ${pick.optString("prediction_engine", pick.optString("actual_engine", "—"))}${if (pick.optBoolean("used_fallback") || pick.optBoolean("fallback_used")) " · repli moteur utilisé" else ""}${if (autoReason != null) " · $autoReason" else ""}", 10f, MUTED).withMargin(top = 4))
-            val providerSummary = (0 until providers.length()).joinToString(" · ") { providers.optString(it) }
-            if (providerSummary.isNotBlank()) card.addView(label("Sources de prédiction · $providerSummary", 10f, MUTED).withMargin(top = 3))
             content.addView(card, fullWidth().also { it.bottomMargin = dp(11) })
         }
         val totalOdds = json.optString("total_odds").takeIf { it.isNotBlank() && it != "null" }
@@ -4171,7 +4191,43 @@ class MainActivity : Activity() {
             val mixLine = if (requestedEngine == "auto" && mix.isNotBlank()) " · répartition $mix" else ""
             content.addView(label("Détails de génération · moteur demandé $requestedEngine · moteur(s) réel(s) $actualEngines · repli ${if (trace.optBoolean("fallback_used")) "oui" else "non"}$mixLine", 10f, MUTED).withMargin(bottom = 8))
         }
+        // Sans ces trois blocs, un coupon vide ne dit pas pourquoi : le web les
+        // affiche déjà, l'application doit donner les mêmes causes.
+        addCouponDiagnostics(json)
         content.addView(actionButton("Nouveau coupon") { showCouponForm() }, fullWidth())
+    }
+
+    private fun addCouponDiagnostics(json: JSONObject) {
+        val providers = json.optJSONArray("providers") ?: JSONArray()
+        if (providers.length() > 0) {
+            val text = (0 until providers.length()).mapNotNull { providers.optJSONObject(it) }.joinToString(" · ") { row ->
+                val ok = row.optInt("ok")
+                "${row.optString("name", "Source")} $ok/${ok + row.optInt("failed")}"
+            }
+            if (text.isNotBlank()) {
+                content.addView(label("État des moteurs · $text", 10f, MUTED).withMargin(top = 6))
+            }
+        }
+        val diagnostics = json.optJSONArray("market_diagnostics") ?: JSONArray()
+        if (diagnostics.length() > 0) {
+            val text = (0 until diagnostics.length()).mapNotNull { diagnostics.optJSONObject(it) }.joinToString(" · ") { row ->
+                val total = row.optInt("provider_total")
+                val consensus = if (total > 0) "${row.optInt("provider_count")}/$total sources · " else ""
+                "${row.optString("home")} – ${row.optString("away")} : $consensus${row.optString("reason", "marché indisponible")}"
+            }
+            if (text.isNotBlank()) {
+                content.addView(label("Disponibilité du marché · $text", 10f, MUTED).withMargin(top = 4))
+            }
+        }
+        val feed = json.optJSONObject("feed")
+        if (feed != null) {
+            val source = feed.optString("source", "indisponible")
+            val age = if (feed.optBoolean("stale")) "cache de secours" else "flux courant"
+            val updated = feed.optString("updated_at").takeIf { it.isNotBlank() && it != "null" }
+            content.addView(label(
+                "Flux matchs · $source · $age" + (if (updated != null) " · mis à jour ${isoUtcDate(updated)}" else ""),
+                10f, MUTED).withMargin(top = 4))
+        }
     }
 
     private fun bookmakerSide(selection: String, home: String, away: String): String {
