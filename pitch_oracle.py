@@ -215,7 +215,7 @@ def one_x_two_odds(match):
             price = float(quote.get("odds"))
         except (TypeError, ValueError):
             continue
-        if price > 1:
+        if 1 < price < PRICE_CEILING:
             odds[key] = round(price, 3)
     return odds if len(odds) == 3 else {}
 
@@ -253,7 +253,7 @@ def exact_score_odds(match, limit=8):
                     price = float(odd.get("C"))
                 except (TypeError, ValueError):
                     continue
-                if price <= 1:
+                if price <= 1 or price >= PRICE_CEILING:
                     continue
                 normalised = score.replace(":", "-").replace(" ", "")
                 if "-" not in normalised:
@@ -278,6 +278,11 @@ def odds_payload(match):
 
 TRADEABLE_BAND = (0.20, 0.80)
 TRADEABLE_LINES = 4
+
+# Le service valide chaque cote reçue : en dessous de 1 ou au-delà de 10 000,
+# il rejette la requête entière (400), pas seulement la sélection fautive. Une
+# seule cote aberrante du flux ferait donc disparaître tout le fournisseur.
+PRICE_CEILING = 10000.0
 
 
 def tradeable_lines(total, band=TRADEABLE_BAND, limit=TRADEABLE_LINES):
@@ -314,10 +319,11 @@ def tradeable_lines(total, band=TRADEABLE_BAND, limit=TRADEABLE_LINES):
 def total_edges(match, lines, limit=12):
     """Join the bookmaker's real prices to the model's probabilities per line.
 
-    The service refuses odds on the total market, so it cannot answer the
-    question that matters there: is the price being offered worth the risk? The
-    relay does publish a price for each line, so the comparison is made here,
-    with the same arithmetic the service uses elsewhere:
+    The service does accept prices on the total market and computes its own
+    picks there (verified 2026-11-12). The join is still made here because the
+    lines kept for display are chosen from the model's answer, after the request,
+    and the relay already carries a real price for each of them. The arithmetic
+    is the same as the service's:
 
         value = cote × probabilité − 1
 

@@ -37,7 +37,7 @@ from coupon_engine_router import (
     analyze_auto as route_auto_engine, is_redundant_total, quorum_ok,
     rank_for_coupon,
 )
-from relay_odds import resolve_market_quote, resolve_handicap_quote
+from relay_odds import resolve_market_quote
 from coupon_bookmaker import (
     CouponBuildError, generate_coupon_from_picks as generate_bookmaker_coupon,
     normalize_bookmaker,
@@ -1017,82 +1017,11 @@ def _valid_decimal_odds(value):
 
 def _match_bookmaker_odds(match, family, selection, line=None):
     """Resolve the selected market's offered 888Starz price, never a model price."""
-    family_key = str(family or "").strip().lower().replace("_", " ")
-    selection_key = str(selection or "").strip().lower()
-    if "handicap" in family_key:
-        quote = resolve_handicap_quote(match, selection, line)
-        return quote.get("odds")
-    try:
-        requested_line = float(line) if line is not None else None
-    except (TypeError, ValueError):
-        requested_line = None
-    labels = {1: "1", 2: "X", 3: "2"}
-    entries = []
-    for container in (match.get("E"), match.get("AE")):
-        if not isinstance(container, list):
-            continue
-        for group in container:
-            if not isinstance(group, dict):
-                continue
-            entries.append((group, group))
-            for odd in group.get("ME") or []:
-                if isinstance(odd, dict):
-                    entries.append((odd, group))
-
-    def price(odd):
-        try:
-            value = float(odd.get("C"))
-            return value if value > 1 else None
-        except (TypeError, ValueError):
-            return None
-
-    def same_line(odd):
-        if requested_line is None:
-            # Never attach a price from an arbitrary threshold to a prediction
-            # that did not specify its own total line.
-            return False
-        for key in ("P", "L", "line", "V"):
-            value = odd.get(key)
-            try:
-                if value is not None and abs(float(value) - requested_line) < 0.001:
-                    return True
-            except (TypeError, ValueError):
-                continue
-        return False
-
-    for odd, parent in entries:
-        value = price(odd)
-        if value is None:
-            continue
-        group_id = odd.get("G", parent.get("G"))
-        try:
-            group_id = int(group_id)
-        except (TypeError, ValueError):
-            continue
-        odd_type = odd.get("T", parent.get("T"))
-        try:
-            odd_type = int(odd_type)
-        except (TypeError, ValueError):
-            odd_type = None
-        if family_key in ("1x2", "one x two") and odd_type in labels:
-            return value if group_id == 1 else None
-        if family_key in ("total de buts", "total goals", "total", "over / under") and group_id in (17, 18) and same_line(odd):
-            if (selection_key in ("over", "plus") and odd_type in (7, 9)) or (selection_key in ("under", "moins") and odd_type in (8, 10)):
-                return value
-        if family_key in ("pair / impair", "parity") and group_id in (74, 75):
-            if (selection_key in ("even", "pair") and odd_type in (1, 4, 180)) or (selection_key in ("odd", "impair") and odd_type in (2, 5, 181)):
-                return value
-        if family_key in ("les deux marquent", "btts") and group_id in (19, 20):
-            if (selection_key in ("yes", "oui") and odd_type in (1, 180)) or (selection_key in ("no", "non") and odd_type in (2, 181)):
-                return value
-        if family_key == "double chance" and group_id in (3, 8):
-            if (selection_key == "1x" and odd_type == 4) or (selection_key == "12" and odd_type == 5) or (selection_key == "x2" and odd_type == 6):
-                return value
-        if family_key in ("score exact", "exact score") and group_id in (76, 77):
-            normalized = selection_key.replace(":", "-").replace(" ", "")
-            if normalized in {str(odd.get("P") or odd.get("N") or odd.get("name") or "").lower().replace(":", "-").replace(" ", "")}:
-                return value
-    return None
+    # Un seul résolveur pour tous les marchés : la cote attachée est toujours
+    # celle de l'issue demandée (côté, ligne, score), jamais le premier prix du
+    # groupe. Handicap, totaux par équipe et 1X2 passent par la même porte.
+    quote = resolve_market_quote(match, family, selection, line)
+    return quote.get("odds") if quote.get("status") == "matched" else None
 
 
 def _match_competition(match):
@@ -1974,6 +1903,7 @@ def coupon_market_matches(recommendation, market, auto_type):
         "1x2": "1x2",
         "one_x_two": "1x2",
         "one x two": "1x2",
+        "vainqueur 1x2": "1x2",
         "match_result": "1x2",
         "match result": "1x2",
         "winner": "1x2",
@@ -1981,8 +1911,11 @@ def coupon_market_matches(recommendation, market, auto_type):
         "double chance": "double chance",
         "total_goals": "total de buts",
         "total goals": "total de buts",
+        "total buts": "total de buts",
         "over_under": "total de buts",
+        "over/under": "total de buts",
         "over / under": "total de buts",
+        "plus / moins": "total de buts",
         "total": "total de buts",
         "btts": "les deux marquent",
         "both_teams_to_score": "les deux marquent",
@@ -2031,22 +1964,99 @@ def coupon_market_matches(recommendation, market, auto_type):
     return False
 
 
+FAMILY_DISPLAY_LABELS = {
+    "1x2": "1X2", "one x two": "1X2", "vainqueur 1x2": "1X2",
+    "match result": "1X2", "winner": "1X2",
+    "total": "Total de buts", "total de buts": "Total de buts",
+    "total goals": "Total de buts", "total buts": "Total de buts",
+    "over under": "Total de buts", "over/under": "Total de buts",
+    "over / under": "Total de buts", "plus / moins": "Total de buts",
+    "btts": "Les deux marquent", "both teams to score": "Les deux marquent",
+    "les deux marquent": "Les deux marquent",
+    "les deux équipes marquent": "Les deux marquent",
+    "double chance": "Double chance",
+    "pair / impair": "Pair / impair", "pair/impair": "Pair / impair",
+    "parity": "Pair / impair", "odd even": "Pair / impair",
+    "score exact": "Score exact", "exact score": "Score exact",
+    "correct score": "Score exact", "score": "Score exact",
+    "handicap": "Handicap",
+    "team totals": "Total équipe", "total individuel": "Total équipe",
+    "team total home": "Total équipe domicile",
+    "team totals home": "Total équipe domicile",
+    "total home": "Total équipe domicile",
+    "total équipe domicile": "Total équipe domicile",
+    "total individuel domicile": "Total équipe domicile",
+    "team total away": "Total équipe extérieur",
+    "team totals away": "Total équipe extérieur",
+    "total away": "Total équipe extérieur",
+    "total équipe extérieur": "Total équipe extérieur",
+    "total équipe exterieur": "Total équipe extérieur",
+    "total individuel extérieur": "Total équipe extérieur",
+}
+
+
+def canonical_market_label(family):
+    """Return the stable French label shown on a coupon leg.
+
+    Providers spell the same market several ways (« total de buts »,
+    « Total de buts », « TOTAL_GOALS »); one coupon must not name one market
+    differently depending on which engine picked the leg.
+    """
+    raw = " ".join(str(family or "").strip().split())
+    if not raw:
+        return "Marché"
+    key = " ".join(raw.lower().replace("_", " ").split())
+    return FAMILY_DISPLAY_LABELS.get(key, raw)
+
+
+MODEL_PRICE_EXCEPTION_FAMILIES = {
+    "pair / impair", "pair/impair", "parité",
+    "score exact", "exact score", "correct score",
+}
+
+MODEL_QUOTE_NOTICE = (
+    "Exception modèle : Pair/Impair et Score exact ne sont pas publiés par 888starz. "
+    "Ces jambes affichent la cote modèle et ne sont pas jouables telles quelles "
+    "chez le bookmaker ; les autres marchés gardent une cote réelle.")
+
+
+def _coupon_market_key(value):
+    """Normalize a market or family name for comparisons."""
+    return " ".join(str(value or "").strip().lower().replace("_", " ").split())
+
+
 def coupon_market_eligible(recommendation, market, auto_type):
-    """Apply both the selected market family and the minimum playable fair odds."""
+    """Apply the selected market family and require a real offered price.
+
+    A model fair price is not a bet: without the bookmaker's quote the leg
+    cannot be played, and the combined coupon odds would be fictitious.
+
+    Exception assumée : Pair/Impair et Score exact ne sont jamais publiés par
+    888starz (groupes 74/75 et 76/77 absents du flux). Quand l'utilisateur
+    choisit explicitement l'un de ces deux marchés, la jambe est acceptée sur
+    la cote modèle, et le coupon le dit. Les autres filtres, « Jouables »
+    compris, continuent d'exiger une cote bookmaker réelle.
+    """
     if not coupon_market_matches(recommendation, market, auto_type):
         return False
-    if str(recommendation.get("family") or "").strip().lower() == "handicap":
+    family = _coupon_market_key(recommendation.get("family"))
+    target = _coupon_market_key(auto_type if market == "Auto" else market)
+    model_exception = (family in MODEL_PRICE_EXCEPTION_FAMILIES
+                       and target in MODEL_PRICE_EXCEPTION_FAMILIES)
+    book_odds = _valid_decimal_odds(recommendation.get("book_odds"))
+    if book_odds is None:
+        # Hors exception, aucune cote modèle ne remplace une cote proposée.
+        if not model_exception:
+            return False
+        if _valid_decimal_odds(recommendation.get("fair_odds")) is None:
+            return False
+    if family == "handicap":
         # A team-only handicap is not an exact bet until its signed Relay line
-        # and matching bookmaker quote are known.
-        if recommendation.get("line") is None or recommendation.get("book_odds") is None:
+        # is known; the matching quote is already required above.
+        if recommendation.get("line") is None:
             return False
-    target = str(auto_type if market == "Auto" else market or "").strip().lower()
     if target in ("jouables ≥1.50", "jouables >=1.50"):
-        try:
-            offered_odds = float(recommendation.get("book_odds"))
-        except (TypeError, ValueError):
-            return False
-        return offered_odds >= 1.50
+        return book_odds is not None and book_odds >= 1.50
     return True
 
 
@@ -2164,7 +2174,17 @@ def api_generate_coupon():
                        total_odds_source="Starz Relay Dash" if total_odds else None,
                        confirmation_required=False,
                        coupon_code=saved_coupon.code if saved_coupon else None,
-                       credits_remaining=prediction_credit_balance(user.id))
+                       credits_remaining=prediction_credit_balance(user.id),
+                       risk_threshold_requested=pending.get(
+                           "risk_threshold_requested", pending.get("risk_threshold")),
+                       risk_threshold_applied=pending.get("risk_threshold"),
+                       risk_threshold_adapted=(pending.get("risk_threshold_requested")
+                                               not in (None, pending.get("risk_threshold"))),
+                       model_odds_only=any(bool(pick.get("model_odds_only"))
+                                           for pick in confirmed_picks),
+                       quote_notice=(MODEL_QUOTE_NOTICE
+                                     if any(bool(pick.get("model_odds_only"))
+                                            for pick in confirmed_picks) else None))
 
     if payload.get("cancel_confirmation") is True:
         token = str(payload.get("confirmation_token") or "")
@@ -2191,6 +2211,10 @@ def api_generate_coupon():
     }
     if market not in valid_markets or (market == "Auto" and auto_type not in valid_auto_types):
         return jsonify(success=False, error="Le filtre de marché sélectionné est invalide."), 400
+    # Seuil demandé par l'utilisateur, avant toute adaptation par marché : la
+    # réponse renvoie les deux valeurs pour que l'interface n'affiche jamais un
+    # seuil qui n'a pas réellement filtré le coupon.
+    requested_risk_threshold = round(minimum_probability * 100)
     # Un score exact dépasse rarement 15 % : les seuils génériques 40/55/70 %
     # rendraient ce marché structurellement impossible à jouer.
     target_market = auto_type if market == "Auto" else market
@@ -2202,6 +2226,12 @@ def api_generate_coupon():
             minimum_probability = 0.10
         else:
             minimum_probability = 0.06
+    applied_risk_threshold = round(minimum_probability * 100)
+    risk_threshold_fields = {
+        "risk_threshold_requested": requested_risk_threshold,
+        "risk_threshold_applied": applied_risk_threshold,
+        "risk_threshold_adapted": applied_risk_threshold != requested_risk_threshold,
+    }
     feed_is_stale = False
     feed_updated_at = None
     feed_source = None
@@ -2232,6 +2262,11 @@ def api_generate_coupon():
         if kickoff and kickoff >= now and not feed_rules.finish_evidence(match):
             upcoming.append(match)
     upcoming.sort(key=lambda match: float(match.get("S") or 0))
+    # Pair/Impair et Score exact ne sont jamais publiés par le flux 888starz
+    # (aucun groupe 74/75 ni 76/77 sur les relevés complets). Exception assumée :
+    # quand l'un de ces marchés est choisi explicitement, la jambe est acceptée
+    # sur la cote modèle et le coupon l'indique, au lieu de bloquer la demande.
+    target_key = " ".join(str(target_market).strip().lower().split())
     if not upcoming:
         return jsonify(success=True, picks=[], providers=[], feed=feed_metadata, total_odds=None,
                        requested_engine=prediction_engine,
@@ -2241,6 +2276,7 @@ def api_generate_coupon():
     provider_summary = {}
     analyzed_count = 0
     market_diagnostics = []
+    model_quote_exception = False
     # Un modèle de ligue publie la même table de total pour tous ses matchs : la
     # répéter sur trois rencontres du même championnat ne donne pas trois
     # informations, mais une seule habillée trois fois. Une ligne de total est
@@ -2360,7 +2396,13 @@ def api_generate_coupon():
     # le pool de threads se fermait au milieu et refusait la suite.
     db.session.remove()
     offset = 0
-    while offset < len(upcoming) and len(picks) < match_count:
+    # Chaque jambe exige désormais une cote réelle : le générateur peut devoir
+    # examiner plus d'affiches avant d'en trouver assez. Borner ce parcours
+    # évite de dépasser le délai d'attente du client quand le marché n'est pas
+    # coté par le relais.
+    max_analyzed_matches = max(12, min(30, match_count * 4))
+    while (offset < len(upcoming) and len(picks) < match_count
+           and analyzed_count < max_analyzed_matches):
         batch_size = min(3, match_count - len(picks))
         batch = upcoming[offset:offset + batch_size]
         offset += len(batch)
@@ -2433,6 +2475,15 @@ def api_generate_coupon():
                     diagnostic_reason = "ligne handicap absente : préciser P avec G=2 et T=7 (domicile) ou T=8 (extérieur)"
                 elif unresolved_handicap and any(not item.get("book_odds") for item in unresolved_handicap):
                     diagnostic_reason = "cote Relay introuvable pour l’indicateur handicap G=2/T=7 ou T=8 et la ligne P demandée"
+                elif not any(_valid_decimal_odds(item.get("book_odds"))
+                             for item in diagnostic_candidates):
+                    if target_key in {"pair / impair", "pair/impair", "parité",
+                                      "score exact", "exact score", "correct score"}:
+                        diagnostic_reason = ("marché non coté par 888starz : exception modèle "
+                                             "active, mais aucune sélection au-dessus du seuil")
+                    else:
+                        diagnostic_reason = ("aucune cote réelle Starz Relay pour ce marché : "
+                                             "la jambe n’est pas jouable")
                 else:
                     diagnostic_reason = "sélections sous le seuil de risque ou sans cote réelle admissible"
             elif not usable:
@@ -2485,6 +2536,8 @@ def api_generate_coupon():
             selection = str(selected.get("selection") or "")
             selection_labels = {
                 "home": str(match.get("O1")), "away": str(match.get("O2")), "draw": "Match nul",
+                "1": str(match.get("O1")), "2": str(match.get("O2")),
+                "x": "Match nul", "n": "Match nul",
                 "over": "Plus", "under": "Moins", "yes": "Oui", "no": "Non",
                 "even": "Pair", "odd": "Impair", "pair": "Pair", "impair": "Impair",
             }
@@ -2539,7 +2592,7 @@ def api_generate_coupon():
                 "odds_1x2": _match_1x2_odds(match),
                 "league": str(match.get("L") or match.get("LE") or "Football virtuel"),
                 "kickoff": kickoff_label,
-                "market": str(selected.get("family") or market),
+                "market": canonical_market_label(selected.get("family") or market),
                 "market_key": market_key_for(selected.get("family"), selection),
                 "raw_selection": selection,
                 "display_selection": display_selection,
@@ -2550,6 +2603,12 @@ def api_generate_coupon():
                 "probability": round(float(selected.get("probability", 0)) * 100, 1),
                 "fair_odds": round(float(fair_odds), 2) if fair_odds else None,
                 "book_odds": round(float(bookmaker_odds), 3) if bookmaker_odds else None,
+                # Pair/Impair et Score exact ne sont pas cotés par 888starz :
+                # la jambe porte alors la seule cote modèle, et le coupon le dit.
+                "model_odds_only": bool(
+                    not bookmaker_odds
+                    and _coupon_market_key(selected.get("family"))
+                    in MODEL_PRICE_EXCEPTION_FAMILIES),
                 "bookmaker_market_indicator": (
                     market_quote.get("indicator") if market_quote.get("status") == "matched" else None),
                 "bookmaker_market_status": market_quote.get("status"),
@@ -2581,7 +2640,11 @@ def api_generate_coupon():
                 "used_fallback": used_fallback,
                 "odds_1x2": _match_1x2_odds(match),
             })
-            if str(selected.get("family") or "") == "Total de buts":
+            if picks[-1].get("model_odds_only"):
+                model_quote_exception = True
+            if " ".join(str(selected.get("family") or "").replace("_", " ").lower().split()) in (
+                    "total", "total de buts", "total goals", "total buts",
+                    "over under", "over/under", "over / under", "plus / moins"):
                 taken_totals.add((league_label, line, selection.lower()))
         if len(picks) >= match_count:
             break
@@ -2634,7 +2697,8 @@ def api_generate_coupon():
             "analyzed": analyzed_count, "access_state": access_state,
             "market": market, "auto_type": auto_type,
             "market_label": auto_type if market == "Auto" else market,
-            "risk_threshold": round(minimum_probability * 100),
+            "risk_threshold": applied_risk_threshold,
+            "risk_threshold_requested": requested_risk_threshold,
         }
         db.session.add(PendingCoupon(token=confirmation_token, user_id=user.id,
                                      payload=json.dumps(pending_payload, ensure_ascii=False)))
@@ -2645,7 +2709,10 @@ def api_generate_coupon():
                        confirmation_required=True, confirmation_token=confirmation_token,
                        trial_prediction=access_state == "trial",
                        credits_to_use=credits_to_use,
-                       credits_remaining=prediction_credit_balance(user.id))
+                       credits_remaining=prediction_credit_balance(user.id),
+                       model_odds_only=model_quote_exception,
+                       quote_notice=(MODEL_QUOTE_NOTICE if model_quote_exception else None),
+                       **risk_threshold_fields)
     saved_coupon = None
     if picks:
         # Un échec d'archivage ne doit pas masquer un coupon déjà calculé :
@@ -2663,7 +2730,7 @@ def api_generate_coupon():
                 announce_coupon_created(
                     user.id, saved_coupon, picks,
                     auto_type if market == "Auto" else market,
-                    round(minimum_probability * 100))
+                    applied_risk_threshold)
             except Exception:
                 app.logger.exception("Push de confirmation du coupon impossible")
     return jsonify(success=True, picks=picks, providers=providers, feed=feed_metadata,
@@ -2674,6 +2741,9 @@ def api_generate_coupon():
                    total_odds_source="Starz Relay Dash" if total_odds else None,
                    coupon_code=saved_coupon.code if saved_coupon else None,
                    confirmation_required=False,
+                   model_odds_only=model_quote_exception,
+                   quote_notice=(MODEL_QUOTE_NOTICE if model_quote_exception else None),
+                   **risk_threshold_fields,
                    message=("" if picks else
                             "Aucun pari ne respecte ces filtres pour les matchs analysés. Essayez un autre marché ou un risque plus élevé."))
 
@@ -4152,7 +4222,7 @@ def match_details(match_id):
                     'score': 0,
                     'confiance': 0,
                     'niveau': '⚠️ MODULE MANQUANT',
-                    'recommandation': 'INSTALLER prediction_apis.py',
+                    'recommandation': 'MOTEUR HISTORIQUE RETIRÉ',
                     'meilleur_pari': {
                         'pari': 'Module absent',
                         'type': 'MODULE_MISSING',
@@ -4169,7 +4239,7 @@ def match_details(match_id):
                 'prediction_alliance': 'MODULE NON DISPONIBLE',
                 'score_alliance': 0,
                 'niveau_alliance': '⚠️ MODULE MANQUANT',
-                'recommandation': 'INSTALLER prediction_apis.py',
+                'recommandation': 'MOTEUR HISTORIQUE RETIRÉ',
                 'systeme_dominant': 'Aucun',
                 'convergence': '❌ MODULE MANQUANT',
                 'details_systemes': {},

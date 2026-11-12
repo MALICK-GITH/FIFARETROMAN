@@ -267,7 +267,13 @@ def is_redundant_total(item: Any, league_label: str, taken: Any) -> bool:
     three pieces of information, it is one statement dressed up three times, and
     a combined bet would then multiply a single risk as if it were independent.
     """
-    if not isinstance(item, dict) or str(item.get("family") or "") != "Total de buts":
+    # Les moteurs n'écrivent pas tous le libellé de la même façon : MASTER et
+    # ORACXPRED renvoient « total de buts » en minuscules, le moteur Rapide
+    # « Total de buts ». La déduplication doit voir les deux.
+    family = " ".join(str(item.get("family") or "").replace("_", " ").lower().split()) \
+        if isinstance(item, dict) else ""
+    if family not in ("total de buts", "total", "total goals", "total buts",
+                      "over under", "over/under", "over / under", "plus / moins"):
         return False
     key = (str(league_label or ""), item.get("line"), str(item.get("selection") or "").lower())
     return key in {(tuple(row) if isinstance(row, (list, tuple)) else row) for row in (taken or ())}

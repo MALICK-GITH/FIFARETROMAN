@@ -1,4 +1,9 @@
 {
+  "1.5.50": [
+    "Chaque jambe du coupon exige désormais une cote 888starz réellement publiée ; les totaux par équipe sont cotés au lieu d'être rejetés",
+    "Exception assumée : Pair/Impair et Score exact réapparaissent avec la cote modèle, signalée avant la confirmation, car 888starz ne publie pas ces marchés",
+    "Moteurs et risques alignés : Auto choisit un moteur par jambe, le seuil réellement appliqué est affiché, et les libellés de marché sont identiques partout"
+  ],
   "1.5.49": [
     "Avant la confirmation, le solde est annoncé comme « solde actuel » : le débit n'a pas encore eu lieu et rien n'est consommé tant que vous n'avez pas validé",
     "Quand un coupon revient vide, l'application affiche les mêmes causes que le site : état des moteurs, disponibilité du marché match par match et fraîcheur du flux",

@@ -3892,7 +3892,7 @@ class MainActivity : Activity() {
         val market = spinner(listOf("Jouables ≥1.50", "Auto", "1X2", "Over / Under", "Pair / Impair", "Score exact"), "Marché du coupon")
         market.setSelection((0 until market.count).firstOrNull { market.getItemAtPosition(it).toString() == lastCouponSettings.optString("market") } ?: 0)
         form.addView(market, fullWidth())
-        val marketHelp = label("Jouables garde les cotes ≥1,50; 1X2, totaux, parité et score exact filtrent le type de pari.", 10f, MUTED).withMargin(top = 4)
+        val marketHelp = label("Cote réelle 888starz exigée pour tous les marchés, sauf exception Pair / Impair et Score exact : ces deux marchés ne sont pas publiés par le flux, ils utilisent la cote modèle.", 10f, MUTED).withMargin(top = 4)
         form.addView(marketHelp)
         val autoGroup = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         autoGroup.addView(fieldLabel("Marché automatique"))
@@ -3904,7 +3904,7 @@ class MainActivity : Activity() {
         fun updateMarketControls() {
             val isAuto = market.selectedItem?.toString() == "Auto"
             autoGroup.visibility = if (isAuto) View.VISIBLE else View.GONE
-            marketHelp.text = if (isAuto) "Auto utilise le sous-choix ci-dessous. Les autres marchés imposent directement leur famille de paris." else "Jouables garde les cotes ≥1,50; 1X2, Over / Under, Pair / Impair et Score exact filtrent le type de pari."
+            marketHelp.text = if (isAuto) "Auto utilise le sous-choix ci-dessous. Pair / Impair et Score exact y sont admis en exception avec la cote modèle." else "Cote réelle 888starz exigée, sauf exception Pair / Impair et Score exact : ces deux marchés ne sont pas publiés par le flux, ils utilisent la cote modèle."
         }
         market.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) = updateMarketControls()
@@ -3912,20 +3912,20 @@ class MainActivity : Activity() {
         }
         updateMarketControls()
         form.addView(fieldLabel("Moteur"))
-        val engines = listOf("Rapide ⚡ · tous les modules" to "old", "Auto 🧭 · meilleur moteur par match" to "auto", "Précis 🎯 · tous les modules" to "oracxpred", "Ultra-rapide 🚀 · tous les modules" to "master", "Pitch Oracle 📊 · modèle par ligue" to "pitch")
+        val engines = listOf("Rapide ⚡ · APIs en parallèle" to "old", "Auto 🧭 · meilleur moteur par match" to "auto", "Précis 🎯 · ORACXPRED + MASTER" to "oracxpred", "Ultra-rapide 🚀 · consensus maître" to "master", "Pitch Oracle 📊 · modèle par ligue + backtest" to "pitch")
         val engine = spinner(engines.map { it.first }, "Moteur de prédiction")
         engine.setSelection(engines.indexOfFirst { it.second == lastCouponSettings.optString("prediction_engine") }.coerceAtLeast(0))
         form.addView(engine, fullWidth())
-        val engineHelp = label("Mode rapide · utilise tous les modules de prédiction.", 10f, MUTED).withMargin(top = 4)
+        val engineHelp = label("Mode rapide · interroge les APIs de prédiction en parallèle.", 10f, MUTED).withMargin(top = 4)
         form.addView(engineHelp)
         engine.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
                 engineHelp.text = when (engines[position].second) {
                     "auto" -> "Auto · choisit le meilleur moteur pour chaque match : Pitch Oracle d’abord s’il prouve sa fiabilité sur ce marché, puis le consensus précis, puis le moteur rapide. Un seul moteur par jambe, et le coupon indique lequel."
-                    "oracxpred" -> "Mode précis ORACXPRED · utilise le moteur complet et tous les modules disponibles."
-                    "master" -> "Mode ultra-rapide MASTER · utilise le moteur maître, avec repli serveur si nécessaire."
+                    "oracxpred" -> "Mode précis ORACXPRED · moteur complet (Patterno, sources concordantes) puis consensus MASTER."
+                    "master" -> "Mode ultra-rapide MASTER · consensus du moteur maître, sans détour par les autres modules."
                     "pitch" -> "Pitch Oracle · un modèle entraîné sur cette ligue seule. Une jambe n’est proposée que si le backtest du modèle bat la référence, sinon le moteur rapide complète."
-                    else -> "Mode rapide · utilise tous les modules de prédiction disponibles."
+                    else -> "Mode rapide · interroge les APIs de prédiction en parallèle."
                 }
             }
             override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
@@ -3933,7 +3933,7 @@ class MainActivity : Activity() {
         form.addView(fieldLabel("Niveau de risque"))
         val risks = listOf("Super Safe · 70%" to 70, "Safe · 55%" to 55, "Agressif · 40%" to 40)
         val risk = spinner(risks.map { it.first }, "Niveau de risque")
-        risk.setSelection(risks.indexOfFirst { it.second == lastCouponSettings.optInt("risk_threshold", 70) }.coerceAtLeast(0))
+        risk.setSelection(risks.indexOfFirst { it.second == lastCouponSettings.optInt("risk_threshold", 55) }.coerceAtLeast(0))
         form.addView(risk, fullWidth())
         form.addView(label("Seuil minimal de probabilité estimée : choisissez 70%, 55% ou 40%. Ce seuil ne garantit pas le résultat.", 10f, MUTED).withMargin(top = 4))
         form.addView(fieldLabel("Nombre de matchs"))
@@ -4059,6 +4059,21 @@ class MainActivity : Activity() {
                 else -> "Solde restant · $balance prédiction$plural"
             }), fullWidth().also { it.bottomMargin = dp(10) })
         }
+        val appliedRisk = if (json.has("risk_threshold_applied")) json.optInt("risk_threshold_applied", 0) else 0
+        if (appliedRisk > 0) {
+            val requested = json.optInt("risk_threshold_requested", appliedRisk)
+            content.addView(label(
+                "Seuil de probabilité appliqué · ≥$appliedRisk%" +
+                    (if (json.optBoolean("risk_threshold_adapted") && requested != appliedRisk)
+                        " (adapté au marché, seuil demandé $requested%)" else ""),
+                10f, MUTED).withMargin(top = 6))
+        }
+        val exceptionNotice = json.optString("quote_notice").takeIf {
+            json.optBoolean("model_odds_only") && it.isNotBlank() && it != "null"
+        }
+        if (exceptionNotice != null) {
+            content.addView(messageCard(exceptionNotice))
+        }
         if (json.optBoolean("confirmation_required")) {
             content.addView(messageCard("Vérifiez les paramètres, puis confirmez ou annulez dans la boîte de dialogue."))
             addCouponDiagnostics(json)
@@ -4086,7 +4101,11 @@ class MainActivity : Activity() {
             card.addView(teams)
             card.addView(label(pick.optString("market", "Marché") + " — " + pick.optString("selection", "Sélection"), 14f, WHITE).withMargin(top = 7))
             card.addView(label("Probabilité ${pick.optString("probability", "—")}% · accord ${pick.optString("agreement", "—")}", 12f, MUTED).withMargin(top = 7))
-            card.addView(label("Cote réelle ${jsonText(pick, "book_odds")} · cote juste ${jsonText(pick, "fair_odds")}", 12f, MUTED).withMargin(top = 5))
+            card.addView(label(
+                if (pick.optBoolean("model_odds_only"))
+                    "Cote modèle ${jsonText(pick, "fair_odds")} · non coté par 888starz (exception)"
+                else "Cote réelle ${jsonText(pick, "book_odds")} · cote juste ${jsonText(pick, "fair_odds")}",
+                12f, MUTED).withMargin(top = 5))
             // L'écart entre la probabilité du modèle et la cote réellement proposée
             // est la seule information qui distingue un pari intéressant d'un pari
             // cherché. Affiché ici dans les deux sens, y compris quand il est nul.
@@ -4150,7 +4169,11 @@ class MainActivity : Activity() {
         val totalOdds = json.optString("total_odds").takeIf { it.isNotBlank() && it != "null" }
         val fairOdds = json.optString("fair_total_odds").takeIf { it.isNotBlank() && it != "null" }
         if (totalOdds != null || fairOdds != null) {
-            content.addView(messageCard("Cote réelle combinée × ${totalOdds ?: "—"} · cote juste indicative × ${fairOdds ?: "—"}"), fullWidth().also { it.bottomMargin = dp(9) })
+            content.addView(messageCard(
+                if (json.optBoolean("model_odds_only") && totalOdds == null)
+                    "Cote réelle combinée indisponible · exception modèle (parité / score exact) · cote juste indicative × ${fairOdds ?: "—"}"
+                else "Cote réelle combinée × ${totalOdds ?: "—"} · cote juste indicative × ${fairOdds ?: "—"}"),
+                fullWidth().also { it.bottomMargin = dp(9) })
         }
         if (picks.length() > 0) {
             content.addView(actionButton("Télécharger l’image dans ma galerie") {

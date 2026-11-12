@@ -133,12 +133,27 @@ class OddsPayloadTests(unittest.TestCase):
             {"G": 1, "ME": [{"G": 1, "T": 1, "C": 2.05}, {"G": 1, "T": 3, "C": 2.11}]}]}
         self.assertEqual(pitch_oracle.one_x_two_odds(partial), {})
 
-    def test_the_service_has_no_total_market_so_no_price_is_claimed_for_it(self):
+    def test_total_prices_are_not_sent_because_lines_are_chosen_after_the_answer(self):
+        # Le service accepte bien over_under (vérifié le 2026-11-12), mais les
+        # lignes affichées sont retenues après sa réponse : les envoyer
+        # demanderait de connaître la sélection avant de poser la question.
         payload = pitch_oracle.odds_payload(self.MATCH)
         self.assertIn("1x2", payload)
         self.assertNotIn("total", payload)
         # Aucun score exact n'est détaché dans ce relais : rien n'est inventé.
         self.assertNotIn("exact_scores", payload)
+
+    def test_a_price_outside_the_service_bounds_never_reaches_the_request(self):
+        # Une seule cote hors bornes fait répondre 400 sur toute la requête :
+        # le fournisseur disparaîtrait de l'analyse pour une valeur aberrante.
+        out_of_bounds = {"O1": "A", "O2": "B", "E": [
+            {"G": 1, "ME": [{"G": 1, "T": 1, "C": 10000}, {"G": 1, "T": 2, "C": 8.58},
+                            {"G": 1, "T": 3, "C": 2.11}]}]}
+        self.assertEqual(pitch_oracle.one_x_two_odds(out_of_bounds), {})
+        dropped = {"E": [{"G": 76, "ME": [{"G": 76, "P": "2-1", "C": 12000}]}]}
+        self.assertEqual(pitch_oracle.exact_score_odds(dropped), {})
+        kept = {"E": [{"G": 76, "ME": [{"G": 76, "P": "2-1", "C": 8.5}]}]}
+        self.assertEqual(pitch_oracle.exact_score_odds(kept), {"2-1": 8.5})
 
 
 class DescribeTests(unittest.TestCase):

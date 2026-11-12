@@ -80,6 +80,75 @@ def resolve_handicap_quote(
     return {"status": "matched", **quote, "candidates": quotes}
 
 
+def resolve_team_total_quote(
+    match: Dict[str, Any], selection: Any, line: Any = None, side: Any = None,
+) -> Dict[str, Any]:
+    """Resolve one team-total quote.
+
+    The Relay feed publishes team totals in two groups: G=15 / T=11 (over) and
+    T=12 (under) for the home team, G=62 / T=13 (over) and T=14 (under) for the
+    away team. Verified on 79 priced fixtures: the home group line is lower than
+    the away group line whenever the away side is favourite, and the reverse
+    whenever the home side is favourite.
+    """
+    value = str(side or "").strip().casefold()
+    home_side = value in {"home", "domicile", "o1", "1", "total équipe domicile",
+                          "total individuel domicile", "team total home"}
+    away_side = value in {"away", "extérieur", "exterieur", "o2", "2",
+                          "total équipe extérieur", "total équipe exterieur",
+                          "total individuel extérieur", "total individuel exterieur",
+                          "team total away"}
+    if not home_side and not away_side:
+        return {"status": "side_unresolved", "odds": None, "candidates": []}
+    outcome = str(selection or "").strip().casefold()
+    if outcome in {"over", "plus"}:
+        type_ids = {11} if home_side else {13}
+    elif outcome in {"under", "moins"}:
+        type_ids = {12} if home_side else {14}
+    else:
+        return {"status": "selection_unresolved", "odds": None, "candidates": []}
+    if line is None or line == "":
+        return {"status": "line_required", "odds": None, "candidates": []}
+    try:
+        requested_line = float(line)
+    except (TypeError, ValueError):
+        return {"status": "invalid_line", "odds": None, "candidates": []}
+    group_id = 15 if home_side else 62
+    found = {}
+    for container in (match.get("E"), match.get("AE")):
+        if not isinstance(container, list):
+            continue
+        for parent in container:
+            if not isinstance(parent, dict):
+                continue
+            rows = [parent] if "C" in parent else parent.get("ME") or []
+            for odd in rows:
+                if not isinstance(odd, dict):
+                    continue
+                try:
+                    odd_group = int(odd.get("G", parent.get("G", -1)))
+                    type_id = int(odd.get("T", -1))
+                    odd_line = float(odd.get("P", parent.get("P")))
+                    price = float(odd.get("C"))
+                except (TypeError, ValueError):
+                    continue
+                if odd_group != group_id or type_id not in type_ids or price <= 1:
+                    continue
+                if abs(odd_line - requested_line) >= 0.001:
+                    continue
+                found[(type_id, odd_line, price)] = {
+                    "source": "Starz Relay Dash", "group_id": odd_group,
+                    "type_id": type_id, "side": "HOME" if home_side else "AWAY",
+                    "line": odd_line, "odds": price,
+                    "indicator": f"G{odd_group}/T{type_id}/P{odd_line:+g}",
+                }
+    candidates = sorted(found.values(), key=lambda quote: quote["odds"])
+    if not candidates:
+        return {"status": "quote_not_found", "odds": None,
+                "requested_line": requested_line, "candidates": []}
+    return {"status": "matched", **candidates[0], "candidates": candidates}
+
+
 def resolve_btts_quote(match: Dict[str, Any], selection: Any) -> Dict[str, Any]:
     """Resolve the exact Starz Relay Dash both-teams-to-score price."""
     value = str(selection or "").strip().casefold()
@@ -160,7 +229,10 @@ def resolve_market_quote(
     elif market in {"score exact", "exact score"}:
         group_ids = {76, 77}
     elif "total individuel" in market or "total équipe" in market or "team total" in market:
-        return {"status": "team_unresolved", "odds": None, "candidates": []}
+        side = ("home" if any(word in market for word in ("domicile", " home"))
+                else "away" if any(word in market for word in ("extérieur", "exterieur", " away"))
+                else "")
+        return resolve_team_total_quote(match, selection, line, side)
     else:
         return {"status": "unsupported_market", "odds": None, "candidates": []}
 
