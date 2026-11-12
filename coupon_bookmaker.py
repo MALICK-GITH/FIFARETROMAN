@@ -106,8 +106,18 @@ SIDE_ALIASES = {
 UNSUPPORTED_MARKETS = {
     "parity": "Pair / Impair",
     "cs": "Score exact",
-    "tt_home": "Total individuel domicile",
-    "tt_away": "Total individuel extérieur",
+    "tt_ambiguous": "Total équipe sans côté (domicile ou extérieur)",
+}
+
+# Totaux par équipe : la plateforme 1xPlatform publie le domicile en T=11
+# (plus) / T=12 (moins) et l'extérieur en T=13 / T=14 dans les groupes G=15 et
+# G=62 du flux. Le flux et SaveCoupon partagent ces identifiants ; la relecture
+# des cotes avant envoi retrouve exactement le couple (Type, Param) choisi.
+TEAM_TOTAL_TYPES = {
+    ("tt_home", "OVER"): 11,
+    ("tt_home", "UNDER"): 12,
+    ("tt_away", "OVER"): 13,
+    ("tt_away", "UNDER"): 14,
 }
 
 
@@ -165,8 +175,19 @@ def _market_key(family: Any, explicit: Any = None) -> str:
         return "parity"
     if "score" in text:
         return "cs"
-    if "individuel" in text or "team total" in text or "équipe" in text:
-        return "tt_home" if "domicile" in text or "home" in text else "tt_away"
+    if ("individuel" in text or "team total" in text or "équipe" in text
+            or "equipe" in text):
+        # Le libellé canonique peut arriver accentué ou non, avec des
+        # soulignés (« team_total_home ») : on normalise avant de choisir.
+        flat = text.replace("_", " ").replace("é", "e").replace("è", "e")
+        if "domicile" in flat or "home" in flat:
+            return "tt_home"
+        if "exterieur" in flat or "away" in flat:
+            return "tt_away"
+        # Libellé générique : seule la clé stockée peut lever l'ambiguïté.
+        # Sans côté, choisir à sa place produirait un pari sur la mauvaise
+        # équipe : la sélection est refusée avec un motif explicite.
+        return key if key in ("tt_home", "tt_away") else "tt_ambiguous"
     if "total" in text:
         return "total"
     if key:
@@ -216,6 +237,14 @@ def selection_to_leg(pick: Any) -> Tuple[Optional[Dict[str, float]], Optional[st
         if not type_id:
             return None, "côté du handicap inconnu (attendu : domicile ou extérieur)"
         return {"type": float(type_id), "param": float(line or 0.0)}, None
+
+    if market_key in ("tt_home", "tt_away"):
+        type_id = TEAM_TOTAL_TYPES.get((market_key, side))
+        if not type_id:
+            return None, "sens du total équipe inconnu (attendu : plus ou moins)"
+        if line is None:
+            return None, "ligne de total équipe absente"
+        return {"type": float(type_id), "param": float(line)}, None
 
     label = UNSUPPORTED_MARKETS.get(market_key, str(_pick_value(pick, "market") or "marché"))
     return None, f"marché non compatible avec un code bookmaker ({label})"
@@ -544,7 +573,7 @@ def generate_coupon_from_picks(picks: Iterable[Any], bookmaker: str = "888starz"
         return _failure(
             "Impossible de convertir ce coupon en code bookmaker : " + " ; ".join(errors)
             + ". Marchés compatibles : 1X2, Double chance, Total de buts, "
-              "Les deux marquent, Handicap.",
+              "Totaux par équipe, Les deux marquent, Handicap.",
             bookmaker=normalized, extra={"unsupported": errors})
     if not selections:
         return _failure("Ce coupon ne contient aucune sélection exploitable.",

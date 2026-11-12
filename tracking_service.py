@@ -85,10 +85,20 @@ def market_key_for(family, selection=None):
         return "handicap"
     if "score" in family:
         return "cs"
-    if "individuel domicile" in family or "team home" in family:
-        return "tt_home"
-    if "individuel extérieur" in family or "team away" in family:
-        return "tt_away"
+    # Totaux par équipe : le règlement VERITAS compare la ligne aux buts de
+    # l'équipe visée, pas au total du match. On reconnaît donc la famille avant
+    # le branchement générique « total », y compris les libellés canoniques
+    # « Total équipe domicile/extérieur » et les formes anglaises ou à
+    # soulignés utilisées par les moteurs.
+    flat = family.replace("_", " ").replace("é", "e").replace("è", "e")
+    team_total = any(token in flat for token in
+                     ("individuel", "team total", "total equipe"))
+    if team_total:
+        if any(token in flat for token in ("domicile", "home")):
+            return "tt_home"
+        if any(token in flat for token in ("exterieur", "away")):
+            return "tt_away"
+        return "total"
     if "total" in family or selection in ("over", "under"):
         return "total"
     return "1x2"

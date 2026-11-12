@@ -118,6 +118,67 @@ class SelectionMappingTests(unittest.TestCase):
         self.assertTrue(any("non compatible" in error for error in errors))
 
 
+class TeamTotalConversionTests(unittest.TestCase):
+    def test_home_and_away_totals_use_types_11_to_14(self):
+        cases = (
+            ("Total équipe domicile", "OVER", 11),
+            ("Total équipe domicile", "UNDER", 12),
+            ("Total équipe extérieur", "OVER", 13),
+            ("Total équipe extérieur", "UNDER", 14),
+        )
+        for market, side, expected in cases:
+            with self.subTest(market=market, side=side):
+                leg, reason = cb.selection_to_leg(
+                    {"market": market, "side": side, "line": 1.5})
+                self.assertIsNone(reason)
+                self.assertEqual(leg, {"type": float(expected), "param": 1.5})
+
+    def test_unaccented_and_english_labels_are_accepted(self):
+        leg, reason = cb.selection_to_leg(
+            {"market": "Total equipe exterieur", "side": "plus", "line": 1.5})
+        self.assertIsNone(reason)
+        self.assertEqual(leg, {"type": 13.0, "param": 1.5})
+
+        leg, reason = cb.selection_to_leg(
+            {"market": "Team total home", "side": "moins", "line": 2.5})
+        self.assertIsNone(reason)
+        self.assertEqual(leg, {"type": 12.0, "param": 2.5})
+
+    def test_a_team_total_without_line_is_refused(self):
+        for side in ("OVER", "UNDER"):
+            with self.subTest(side=side):
+                leg, reason = cb.selection_to_leg(
+                    {"market": "Total équipe domicile", "side": side})
+                self.assertIsNone(leg)
+                self.assertIn("ligne", reason)
+
+    def test_a_generic_team_total_is_refused_rather_than_guessed(self):
+        leg, reason = cb.selection_to_leg(
+            {"market": "Total individuel", "side": "OVER", "line": 1.5})
+        self.assertIsNone(leg)
+        self.assertIn("non compatible", reason)
+        # La clé stockée lève l'ambiguïté.
+        leg, reason = cb.selection_to_leg(
+            {"market": "Total individuel", "market_key": "tt_home",
+             "side": "OVER", "line": 1.5})
+        self.assertIsNone(reason)
+        self.assertEqual(leg, {"type": 11.0, "param": 1.5})
+
+    def test_an_auto_coupon_with_a_team_total_reaches_save_coupon(self):
+        picks = [{
+            "match_id": "777", "home": "A", "away": "B",
+            "market": "Total équipe domicile", "selection": "Plus 1,5",
+            "side": "OVER", "line": 1.5, "book_odds": 1.62,
+        }]
+        with patch.object(cb.CouponManager, "generate_coupon",
+                          return_value={"success": True, "code": "TT1"}) as mocked:
+            result = cb.generate_coupon_from_picks(picks, bookmaker="888starz")
+        self.assertTrue(result["success"])
+        self.assertEqual(mocked.call_args.args[0], [{
+            "game_id": 777, "type": 11, "param": 1.5, "coef": 1.62,
+        }])
+
+
 class CouponManagerTests(unittest.TestCase):
     def test_888starz_payload_uses_partner_233_kind_1_and_refreshed_odds(self):
         session = FakeSession(handler=coupon_handler)

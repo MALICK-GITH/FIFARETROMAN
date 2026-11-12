@@ -1,6 +1,7 @@
 import unittest
 
 import fifa1
+from tracking_service import market_key_for
 
 
 class CouponMarketEligibilityTests(unittest.TestCase):
@@ -64,6 +65,27 @@ class CouponMarketEligibilityTests(unittest.TestCase):
         self.assertEqual(fifa1._match_bookmaker_odds(match, "1X2", "away"), 6.00)
         self.assertEqual(fifa1._match_bookmaker_odds(
             match, "Vainqueur 1X2", "Real"), 6.00)
+
+
+class TrackingMarketKeyTests(unittest.TestCase):
+    def test_team_total_labels_keep_their_own_side(self):
+        for family in ("Total équipe domicile", "total equipe domicile",
+                       "Total individuel domicile", "Team total home",
+                       "team_total_home"):
+            with self.subTest(family=family):
+                self.assertEqual(market_key_for(family, "over"), "tt_home")
+
+        for family in ("Total équipe extérieur", "Total équipe exterieur",
+                       "Total individuel extérieur", "Team total away",
+                       "team_total_away"):
+            with self.subTest(family=family):
+                self.assertEqual(market_key_for(family, "over"), "tt_away")
+
+    def test_a_generic_team_total_is_not_settled_as_a_full_match_total(self):
+        # Sans côté, le libellé ne permet pas de savoir à quelle équipe
+        # comparer la ligne : il n'est pas assimilé au total du match.
+        self.assertEqual(market_key_for("Total individuel", "over"), "total")
+        self.assertEqual(market_key_for("Total de buts", "over"), "total")
 
 
 if __name__ == "__main__":
