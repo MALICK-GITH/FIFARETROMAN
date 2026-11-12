@@ -3779,7 +3779,7 @@ def match_details(match_id):
                 )
             else:
                 session.pop('prediction_confirmation_token', None)
-                prediction_analysis = analyze_match(match, include_patterno_context=True)
+                prediction_analysis = analyze_match(match, include_history_context=True)
                 prediction_analysis.setdefault("provenance", {})["feed"] = {
                     "source": feed_source, "stale": bool(feed_is_stale),
                     "updated_at": feed_updated_at.isoformat() if feed_updated_at else None,
@@ -3821,7 +3821,7 @@ def match_details(match_id):
                             f'</div>' + prediction_section_html
                         )
         elif reusable_access:
-            prediction_analysis = analyze_match(match, include_patterno_context=True)
+            prediction_analysis = analyze_match(match, include_history_context=True)
             prediction_analysis.setdefault("provenance", {})["feed"] = {
                 "source": feed_source, "stale": bool(feed_is_stale),
                 "updated_at": feed_updated_at.isoformat() if feed_updated_at else None,

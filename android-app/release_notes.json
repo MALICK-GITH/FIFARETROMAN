@@ -1,4 +1,9 @@
 {
+  "1.5.48": [
+    "Un seul bloc « Forme récente et contexte » par équipe : courbes de buts, dix derniers résultats, plus de 2,5 buts, les deux marquent, clean sheets et bilans domicile/extérieur",
+    "Les confrontations directes affichent le total toutes compétitions (par exemple 336 pour Italie–France), puis le détail de la compétition en cours",
+    "Le doublon d'historique Patterno disparaît ; l'explication Patterno reste disponible en bas de l'analyse"
+  ],
   "1.5.47": [
     "Chaque image de la galerie garde sa fiche : titre lisible, ligue, marché, sélection et date, même après un redémarrage",
     "La recherche retrouve une équipe, une ligue, un marché ou un code, et les images se rangent par jour",

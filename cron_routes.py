@@ -23,10 +23,10 @@ from models import (db, TrackingMatchResult, TrackedPrediction, TrackingCoupon,
                     VeritasReviewQueue, VeritasSettlement)
 from tracking_service import (sync_tracking, refresh_saved_results,
                               record_external_results, fast_poll_candidates,
-                              open_match_ids)
+                              open_match_ids, open_match_refs)
 from match_prediction_consensus import analyze_match
 from engine_reconciliation import EngineReconciliationService
-from veritas import results_api, store as veritas_store
+from veritas import fc_arena, results_api, store as veritas_store
 
 DEFAULT_FEED_URL = (
     "https://starz-relay-dash.lovable.app/api/888/live"
@@ -198,15 +198,22 @@ def register_cron_routes(app):
             external_report = None
             external_error = None
             id_report = None
+            arena_report = None
+            arena_refs = []
             open_ids = []
-            if results_api.configured():
-                with app.app_context():
-                    open_ids = open_match_ids()
+            configured = results_api.configured()
+            with app.app_context():
+                open_ids = open_match_ids() if configured else []
+                arena_refs = open_match_refs()
+            if configured:
                 id_report = results_api.collect_by_ids(open_ids)
                 try:
                     external_report = results_api.collect()
                 except Exception as exc:
                     external_error = str(exc)[:200]
+            # FC Arena passe par date + équipe : ses références sont plus
+            # larges que les identifiants, d'où la lecture séparée.
+            arena_report = fc_arena.collect_refs(arena_refs)
 
             with app.app_context():
                 owner = veritas_store.acquire_lock(db.session, veritas_store.LOCK_NAME, 240)
@@ -225,6 +232,18 @@ def register_cron_routes(app):
                             external_report = None
                             id_report = None
                             external_error = f"import: {type(exc).__name__}: {str(exc)[:200]}"
+                    # Seconde source, dans son propre point de reprise : un échec
+                    # FC Arena ne doit pas annuler ce que Patterno vient d'apporter.
+                    if arena_report and arena_report.observations:
+                        try:
+                            with db.session.begin_nested():
+                                imported += record_external_results(
+                                    arena_report.observations,
+                                    source=fc_arena.LABEL, label=fc_arena.LABEL)
+                        except Exception as exc:
+                            arena_report = None
+                            external_error = (f"import FC Arena: {type(exc).__name__}: "
+                                              f"{str(exc)[:200]}")
                     # Rafraîchir les résultats sauvegardés
                     result = refresh_saved_results(matches)
                 finally:
@@ -237,6 +256,19 @@ def register_cron_routes(app):
                     "predictions_settled": result.get("settled", 0),
                     "coupons_updated": result.get("reconciled", 0),
                 }
+                if arena_refs or arena_report is not None:
+                    payload["fc_arena"] = {
+                        "status": "degraded" if (arena_report is None or arena_report.error) else "ok",
+                        "open": len(arena_refs),
+                        "attempted": arena_report.attempted if arena_report else 0,
+                        "rows": arena_report.rows if arena_report else 0,
+                        "proofs": arena_report.proofs if arena_report else 0,
+                        "snapshots_ignored": arena_report.snapshots if arena_report else 0,
+                        "rejected": arena_report.rejected if arena_report else 0,
+                        "budget_exceeded": bool(arena_report and arena_report.budget_exceeded),
+                    }
+                    if arena_report and arena_report.error:
+                        payload["fc_arena"]["error"] = arena_report.error
                 if id_report is not None or external_report is not None:
                     reports = [report for report in (id_report, external_report) if report]
                     degraded = bool(id_report and id_report.error) or external_report is None
@@ -294,7 +326,8 @@ def register_cron_routes(app):
             with app.app_context():
                 candidates = fast_poll_candidates()
                 open_ids = open_match_ids() if results_api.configured() else []
-            if not candidates and not open_ids:
+                arena_refs = open_match_refs()
+            if not candidates and not open_ids and not arena_refs:
                 return jsonify({
                     "success": True,
                     "accelerated": False,
@@ -313,6 +346,9 @@ def register_cron_routes(app):
                     feed_error = str(e)[:200]
 
             id_report = results_api.collect_by_ids(open_ids) if open_ids else None
+            # Budget court : la capture accélérée tourne chaque minute, une API
+            # lente doit rendre la main avant de retarder le passage suivant.
+            arena_report = fc_arena.collect_refs(arena_refs, budget=5.0)
 
             with app.app_context():
                 owner = veritas_store.acquire_lock(db.session, veritas_store.LOCK_NAME, 240)
@@ -327,6 +363,16 @@ def register_cron_routes(app):
                     if id_report and id_report.observations:
                         imported = record_external_results(id_report.observations)
                         db.session.flush()
+                    if arena_report and arena_report.observations:
+                        try:
+                            with db.session.begin_nested():
+                                imported += record_external_results(
+                                    arena_report.observations,
+                                    source=fc_arena.LABEL, label=fc_arena.LABEL)
+                        except Exception as exc:
+                            arena_report = None
+                            feed_error = feed_error or (f"import FC Arena: {type(exc).__name__}: "
+                                                        f"{str(exc)[:120]}")
                     # Règle toujours à la fin : la preuve externe ne vaut que si
                     # elle déclenche le règlement, donc la notification.
                     result = refresh_saved_results(matches)
@@ -335,8 +381,10 @@ def register_cron_routes(app):
 
             app.logger.info(
                 "Capture accélérée : %d match(s) suivi(s), %d requête(s) par identifiant, "
-                "%d ligne(s) de résultat mise(s) à jour, %d sélection(s) réglée(s)",
-                len(candidates), id_report.attempted if id_report else 0, imported,
+                "%d référence(s) FC Arena, %d ligne(s) de résultat mise(s) à jour, "
+                "%d sélection(s) réglée(s)",
+                len(candidates), id_report.attempted if id_report else 0,
+                arena_report.attempted if arena_report else 0, imported,
                 result.get("settled", 0))
             payload = {
                 "success": True,
@@ -353,7 +401,17 @@ def register_cron_routes(app):
                     "proofs": id_report.proofs if id_report else 0,
                     "budget_exceeded": bool(id_report and id_report.budget_exceeded),
                 },
+                "fc_arena": {
+                    "status": "degraded" if (arena_report is None or arena_report.error) else "ok",
+                    "open": len(arena_refs),
+                    "attempted": arena_report.attempted if arena_report else 0,
+                    "proofs": arena_report.proofs if arena_report else 0,
+                    "snapshots_ignored": arena_report.snapshots if arena_report else 0,
+                    "budget_exceeded": bool(arena_report and arena_report.budget_exceeded),
+                },
             }
+            if arena_report and arena_report.error:
+                payload["fc_arena"]["error"] = arena_report.error
             if id_report and id_report.error:
                 payload["by_id"]["error"] = id_report.error
             if feed_error:

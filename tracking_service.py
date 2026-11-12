@@ -10,7 +10,7 @@ from sqlalchemy.orm import load_only
 from models import (db, MatchArchive, TrackingCoupon, TrackingMatchObservation,
                     TrackingMatchResult, TrackedPrediction, TrackingSyncState, Notification,
                     PushEvent, UserMatchFollow)
-from veritas import collector, results_api, store, validator
+from veritas import collector, fc_arena, results_api, store, validator
 from veritas.resolver import normalise_name
 from relay_odds import resolve_market_quote
 
@@ -48,6 +48,8 @@ SNAPSHOT_QUIET = dt.timedelta(minutes=10)
 SNAPSHOT_MIN_AFTER_KICKOFF = dt.timedelta(minutes=8)
 SNAPSHOT_FEED_ABSENT = dt.timedelta(minutes=5)
 EXTERNAL_SOURCE = "Résultats DB"
+ARENA_SOURCE = "FC Arena"
+EXTERNAL_SOURCES = (EXTERNAL_SOURCE, ARENA_SOURCE)
 
 
 def _finished_hint(match):
@@ -136,10 +138,10 @@ def _lost_selection_summary(picks, limit=2):
     return f"{prefix}{shown}. "
 
 
-def _remember_snapshot(observation):
+def _remember_snapshot(observation, label=EXTERNAL_SOURCE):
     """Garde la dernière photo externe d'un match, sans jamais la présenter comme une fin."""
     latest = (TrackingMatchObservation.query
-              .filter_by(match_id=observation.match_id, source=EXTERNAL_SOURCE,
+              .filter_by(match_id=observation.match_id, source=label,
                          state="En cours")
               .order_by(TrackingMatchObservation.id.desc()).first())
     if latest is not None and (latest.home_score, latest.away_score) == (
@@ -153,7 +155,7 @@ def _remember_snapshot(observation):
     db.session.add(TrackingMatchObservation(
         match_id=observation.match_id, home_score=observation.home_score,
         away_score=observation.away_score, state="En cours",
-        source=EXTERNAL_SOURCE, observed_at=observation.observed_at or _utcnow()))
+        source=label, observed_at=observation.observed_at or _utcnow()))
     return True
 
 
@@ -177,8 +179,9 @@ def _promote_quiet_snapshots(now=None):
     promoted = 0
     for row in results:
         snapshot = (TrackingMatchObservation.query
-                    .filter_by(match_id=row.match_id, source=EXTERNAL_SOURCE,
-                               state="En cours")
+                    .filter(TrackingMatchObservation.match_id == row.match_id,
+                            TrackingMatchObservation.source.in_(EXTERNAL_SOURCES),
+                            TrackingMatchObservation.state == "En cours")
                     .order_by(TrackingMatchObservation.id.desc()).first())
         if snapshot is None or snapshot.home_score is None or snapshot.away_score is None:
             continue
@@ -200,7 +203,7 @@ def _promote_quiet_snapshots(now=None):
         row.finish_observed_at = snapshot.observed_at
         db.session.add(TrackingMatchObservation(
             match_id=row.match_id, home_score=row.home_score, away_score=row.away_score,
-            state="Terminé", source=EXTERNAL_SOURCE, observed_at=now))
+            state="Terminé", source=snapshot.source, observed_at=now))
         store.audit(db.session, "result_confirmed_snapshot", "match", row.match_id,
                     {"evidence": list(evidence),
                      "score": [row.home_score, row.away_score]})
@@ -637,7 +640,8 @@ def _record_match_results(fixtures, observed_at=None, source="888Starz"):
     return len(report.finished)
 
 
-def record_external_results(observations, source=results_api.SOURCE_NAME):
+def record_external_results(observations, source=results_api.SOURCE_NAME,
+                            label=EXTERNAL_SOURCE):
     """Complète les résultats des matchs suivis avec une preuve externe.
 
     Un match est « suivi » s'il porte une sélection encore ouverte ou s'il est
@@ -678,7 +682,7 @@ def record_external_results(observations, source=results_api.SOURCE_NAME):
             # Photo de match en cours : elle sert de dernière preuve connue
             # si l'API cesse de la mettre à jour, jamais de fin immédiate.
             if not row.finish_marker:
-                _remember_snapshot(observation)
+                _remember_snapshot(observation, label=label)
             continue
 
         if row.finish_marker:
@@ -701,7 +705,7 @@ def record_external_results(observations, source=results_api.SOURCE_NAME):
                     db.session.add(TrackingMatchObservation(
                         match_id=observation.match_id, home_score=row.home_score,
                         away_score=row.away_score, state="Terminé",
-                        source="Résultats DB", observed_at=observed_at))
+                        source=label, observed_at=observed_at))
                 imported += 1
             elif (observation.home_score, observation.away_score) != (row.home_score, row.away_score):
                 stored_score = (row.home_score, row.away_score)
@@ -725,7 +729,7 @@ def record_external_results(observations, source=results_api.SOURCE_NAME):
                         db.session.add(TrackingMatchObservation(
                             match_id=observation.match_id, home_score=observation.home_score,
                             away_score=observation.away_score, state="Terminé",
-                            source="Résultats DB", observed_at=observed_at))
+                            source=label, observed_at=observed_at))
                     imported += 1
                 elif sum(observed_score) < sum(stored_score):
                     # Le score stocké est déjà plus avancé : rien à corriger.
@@ -767,7 +771,7 @@ def record_external_results(observations, source=results_api.SOURCE_NAME):
             db.session.add(TrackingMatchObservation(
                 match_id=observation.match_id, home_score=observation.home_score,
                 away_score=observation.away_score, state="Terminé",
-                source="Résultats DB", observed_at=observed_at))
+                source=label, observed_at=observed_at))
         imported += 1
     return imported
 
@@ -963,6 +967,29 @@ def open_match_ids(limit=results_api.MAX_IDS_PER_PASS, now=None):
             .order_by(func.min(TrackedPrediction.created_at))
             .limit(limit - len(ids)).all())
     return ids
+
+
+def open_match_refs(limit=results_api.MAX_IDS_PER_PASS, now=None):
+    """Références complètes (identifiant, équipes, coup d'envoi) à prouver.
+
+    `open_match_ids` ne rend que les identifiants ; FC Arena se lit par date de
+    coup d'envoi et par équipe, donc la référence doit aussi porter ces champs.
+    La sélection ouverte passe avant le suivi et avant la dernière ligne de
+    résultat, car c'est elle qui attend un règlement.
+    """
+    ids = open_match_ids(limit=limit, now=now)
+    if not ids:
+        return []
+    details = {}
+    for row in TrackingMatchResult.query.filter(TrackingMatchResult.match_id.in_(ids)).all():
+        details[str(row.match_id)] = row
+    for row in UserMatchFollow.query.filter(UserMatchFollow.match_id.in_(ids)).all():
+        details.setdefault(str(row.match_id), row)
+    for row in TrackedPrediction.query.filter(
+            TrackedPrediction.match_id.in_(ids),
+            TrackedPrediction.status.in_(store.PENDING_STATES)).all():
+        details[str(row.match_id)] = row
+    return fc_arena.refs_from_picks([details[key] for key in ids if key in details])
 
 
 def sync_tracking(matches, analyzer, analyze_limit=3, stale=False, observed_at=None):

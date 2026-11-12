@@ -133,6 +133,44 @@ def _league_stats(data, league):
     return None
 
 
+def _rivalry(profile, opponent_slug, opponent_name, from_home):
+    """Bilan toutes compétitions contre un adversaire, remis dans l'ordre A–B.
+
+    La fiche équipe porte déjà, pour chaque adversaire rencontré, le nombre de
+    confrontations et le partage victoires/nuls/défaites sur tout l'historique
+    enregistré. C'est la seule source qui donne le total exact : les listes de
+    matchs sont bornées à 500 lignes et filtrées sur la compétition.
+    """
+    wanted_slug, wanted_name = _key(opponent_slug), _key(opponent_name)
+    if not wanted_slug and not wanted_name:
+        return None
+    for row in (profile or {}).get("head_to_head") or []:
+        if not isinstance(row, dict):
+            continue
+        if (_key(row.get("opponent_slug")) != wanted_slug
+                and _key(row.get("opponent")) != wanted_name):
+            continue
+        try:
+            played = int(row.get("played") or 0)
+            wins, draws = int(row.get("wins") or 0), int(row.get("draws") or 0)
+            losses = int(row.get("losses") or 0)
+            goals_for = int(row.get("goals_for") or 0)
+            goals_against = int(row.get("goals_against") or 0)
+        except (TypeError, ValueError):
+            return None
+        if played <= 0:
+            return None
+        return {
+            "played": played,
+            "home_wins": wins if from_home else losses,
+            "draws": draws,
+            "away_wins": losses if from_home else wins,
+            "home_goals": goals_for if from_home else goals_against,
+            "away_goals": goals_against if from_home else goals_for,
+        }
+    return None
+
+
 def match_history_context(home, away, league):
     """Return league-matched team trends and recent H2H; partial outages are tolerated."""
     if not _key(home) or not _key(away) or not _key(league):
@@ -161,6 +199,11 @@ def match_history_context(home, away, league):
     home_data, away_data = home_data or {}, away_data or {}
     home_slug = str(home_data.get("slug") or _key(home).replace(" ", "-"))
     away_slug = str(away_data.get("slug") or _key(away).replace(" ", "-"))
+    # Le bilan « toutes compétitions » vient de la fiche équipe déjà chargée :
+    # aucun appel supplémentaire. Le profil à domicile suffit ; le profil
+    # extérieur sert de repli avec l'orientation inversée.
+    rivalry = (_rivalry(home_data, away_slug, away, True)
+               or _rivalry(away_data, home_slug, home, False))
     home_rows = _valid_matches(raw.get("home_matches"), home, home_slug, league)
     away_rows = _valid_matches(raw.get("away_matches"), away, away_slug, league)
     teams = {}
@@ -205,6 +248,7 @@ def match_history_context(home, away, league):
         "league": league,
         "teams": teams,
         "head_to_head": duels,
+        "rivalry": rivalry,
         "latest_match_at": latest,
         "snapshot_count": snapshot_count,
         "data_available": any(team.get("matches") or team.get("stats") for team in teams.values()),

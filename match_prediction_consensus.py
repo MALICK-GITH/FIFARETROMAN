@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 
 import requests
 from dotenv import load_dotenv
-from patterno_api import match_context as patterno_match_context, predict_match as patterno_predict
+from patterno_api import predict_match as patterno_predict
 from league_model_map import league_plan
 import pitch_oracle
 
@@ -673,7 +673,7 @@ def _consume_pitch_oracle(data, markets):
     }
 
 
-def analyze_match(match, include_patterno_context=False):
+def analyze_match(match, include_history_context=False):
     """Query providers and return validated individual estimates plus quorum consensus."""
     cache_key = (str(match.get("I", "")), str(match.get("O1", "")), str(match.get("O2", "")),
                  str(match.get("L") or match.get("LE") or ""), json.dumps(
@@ -686,24 +686,14 @@ def analyze_match(match, include_patterno_context=False):
         else:
             cached = None
     if cached:
-        if include_patterno_context:
-            context_jobs = {}
-            if not result.get("patterno_context"):
-                context_jobs["patterno_context"] = lambda: patterno_match_context(
+        if include_history_context and not result.get("historical_context"):
+            from historical_match_api import match_history_context
+            try:
+                result["historical_context"] = match_history_context(
                     match.get("O1", ""), match.get("O2", ""),
                     match.get("L") or match.get("LE") or "")
-            if not result.get("historical_context"):
-                from historical_match_api import match_history_context
-                context_jobs["historical_context"] = lambda: match_history_context(
-                    match.get("O1", ""), match.get("O2", ""),
-                    match.get("L") or match.get("LE") or "")
-            with ThreadPoolExecutor(max_workers=2) as executor:
-                context_futures = {name: executor.submit(call) for name, call in context_jobs.items()}
-                for name, future in context_futures.items():
-                    try:
-                        result[name] = future.result()
-                    except Exception:
-                        result[name] = None
+            except Exception:
+                result["historical_context"] = None
             with _CACHE_LOCK:
                 _CACHE[cache_key] = (cached[0], copy.deepcopy(result))
         result["cache_hit"] = True
@@ -771,10 +761,8 @@ def analyze_match(match, include_patterno_context=False):
     historical_context = None
     with ThreadPoolExecutor(max_workers=8) as executor:
         futures = {executor.submit(call): name for name, call in jobs.items()}
-        context_future = (executor.submit(patterno_match_context, teams["home"], teams["away"], teams["league"])
-                          if include_patterno_context else None)
         history_future = None
-        if include_patterno_context:
+        if include_history_context:
             from historical_match_api import match_history_context
             history_future = executor.submit(
                 match_history_context, teams["home"], teams["away"], teams["league"])
@@ -783,12 +771,6 @@ def analyze_match(match, include_patterno_context=False):
                 provider_results[name] = {"ok": True, "data": future.result()}
             except Exception as exc:
                 provider_results[name] = {"ok": False, "reason": str(exc)[:180]}
-        patterno_context = None
-        if context_future:
-            try:
-                patterno_context = context_future.result()
-            except Exception:
-                patterno_context = None
         historical_context = None
         if history_future:
             try:
@@ -943,7 +925,6 @@ def analyze_match(match, include_patterno_context=False):
               "league_models": plan,
               "providers_total": len(provider_views), "minimum_odds": MIN_FAIR_ODDS,
               "has_consensus": any(item["provider_count"] >= 2 for item in recommendations),
-              "patterno_context": patterno_context if include_patterno_context else None,
               "historical_context": historical_context,
               "pitch_oracle": pitch_block,
               "cache_hit": False,

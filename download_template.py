@@ -114,7 +114,7 @@ DOWNLOAD_TEMPLATE = r'''<!doctype html>
         <div class="feature"><b>Mise à jour intégrée</b><small>Téléchargement et installation depuis l'application.</small></div>
         <div class="feature"><b>Neuf apparences</b><small>Automatique, Clair, Ivoire, Ardoise, Sombre, Mars, Aurores, Forêt et Graphite.</small></div>
       </div>
-      <div class="status">✔ Galerie intelligente depuis la 1.5.47 : chaque image garde sa fiche (titre, ligue, marché, date), se retrouve par équipe ou par code, et affiche le résultat du coupon.</div>
+      <div class="status">✔ Analyse enrichie depuis la 1.5.48 : un seul bloc forme et contexte pour les deux équipes — courbes, résultats, buts, domicile et extérieur — avec le total réel des confrontations toutes compétitions. La galerie intelligente de la 1.5.47 reste incluse.</div>
     </section>
 
     {% if app_notes %}

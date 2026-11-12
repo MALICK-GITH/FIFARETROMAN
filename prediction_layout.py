@@ -108,157 +108,6 @@ def _strength_radar(analysis, home, away):
     )
 
 
-def _patterno_research(context, home, away):
-    """Render supplementary historical context returned by Patterno."""
-    if not isinstance(context, dict):
-        return ""
-    safe = html.escape
-
-    def number(value, digits=1):
-        try:
-            return f"{float(value):.{digits}f}"
-        except (TypeError, ValueError):
-            return "—"
-
-    def percent(value):
-        return f"{number(value)}%" if value is not None else "—"
-
-    def whole(value):
-        try:
-            return str(int(value))
-        except (TypeError, ValueError):
-            return "0"
-
-    def score_chips(items):
-        if not isinstance(items, list) or not items:
-            return ""
-        return "<div class='pl-patterno-scores'>" + "".join(
-            f"<span>{safe(str(item.get('score') or '—'))} <small>{percent(item.get('pct'))}</small></span>"
-            for item in items[:5] if isinstance(item, dict)
-        ) + "</div>"
-
-    def team_card(team_data, team_name):
-        if not isinstance(team_data, dict):
-            return ""
-        stats = (
-            ("Matchs observés", str(team_data.get("matches", "—"))),
-            ("Buts marqués / match", number(team_data.get("avgFor"))),
-            ("Buts encaissés / match", number(team_data.get("avgAgainst"))),
-            ("Buts totaux / match", number(team_data.get("avgGoals"))),
-            ("Victoires · nuls · défaites", " · ".join(percent(team_data.get(key)) for key in ("win", "drawPct", "loss"))),
-            ("Plus de 2,5 buts", percent(team_data.get("over25"))),
-            ("Plus de 3,5 buts", percent(team_data.get("over35"))),
-            ("Les deux marquent", percent(team_data.get("btts"))),
-            ("Clean sheets", percent(team_data.get("cleanSheet"))),
-            ("Buts marqués domicile / extérieur", f"{number(team_data.get('avgHomeFor'))} / {number(team_data.get('avgAwayFor'))}"),
-            ("Matchs domicile / extérieur", f"{whole(team_data.get('homeMatches'))} / {whole(team_data.get('awayMatches'))}"),
-        )
-        stat_html = "".join(
-            f"<div><span>{safe(label)}</span><b>{safe(value)}</b></div>" for label, value in stats
-        )
-        recent = team_data.get("last") or []
-        recent_html = "".join(
-            f"<li><span>{safe(str(item.get('date') or ''))} · {safe(str(item.get('opp') or 'Adversaire'))}</span>"
-            f"<b>{safe(str(item.get('f', '—')))}–{safe(str(item.get('a', '—')))} · {safe(str(item.get('res') or '—'))}</b></li>"
-            for item in recent[:4] if isinstance(item, dict)
-        )
-        recent_section = ("<small class='pl-patterno-caption'>Derniers matchs de l’équipe</small><ul>"
-                          + recent_html + "</ul>") if recent_html else ""
-        league_rows = "".join(
-            f"<li>{safe(str(item.get('name') or 'Ligue'))} · {whole(item.get('matches'))} matchs</li>"
-            for item in (team_data.get("leagues") or [])[:3] if isinstance(item, dict)
-        )
-        leagues_section = ("<small class='pl-patterno-caption'>Ligues les plus fréquentes</small><ul>"
-                           + league_rows + "</ul>") if league_rows else ""
-        return (
-            f"<article class='pl-patterno-team'><h5>{safe(str(team_name))}</h5>"
-            f"<div class='pl-patterno-statgrid'>{stat_html}</div>"
-            f"{score_chips(team_data.get('topScores'))}"
-            f"{recent_section}"
-            f"{leagues_section}"
-            "</article>"
-        )
-
-    def recent_duels(items):
-        return "".join(
-            f"<li><span>{safe(str(item.get('date') or ''))} · {safe(str(item.get('league') or ''))}</span>"
-            f"<b>{safe(str(item.get('home') or ''))} {safe(str(item.get('h', '—')))}–{safe(str(item.get('g', '—')))} {safe(str(item.get('away') or ''))}</b></li>"
-            for item in (items or [])[:4] if isinstance(item, dict)
-        )
-
-    home_team, away_team = context.get("home_team"), context.get("away_team")
-    team_cards = "".join((team_card(home_team, home), team_card(away_team, away)))
-    h2h = context.get("h2h")
-    h2h_html = ""
-    if isinstance(h2h, dict):
-        h2h_recent = ("<small class='pl-patterno-caption'>Duels récents</small><ul>"
-                      + recent_duels(h2h.get("recent")) + "</ul>") if h2h.get("recent") else ""
-        h2h_html = (
-            "<article class='pl-patterno-h2h'><h5>Confrontations directes</h5>"
-            f"<p><b>{whole(h2h.get('matches'))}</b> matchs · moyenne <b>{number(h2h.get('avgGoals'))}</b> buts"
-            f" · +2,5 <b>{percent(h2h.get('over25'))}</b> · BTTS <b>{percent(h2h.get('btts'))}</b></p>"
-            f"<p>{safe(str(home))} : <b>{whole(h2h.get('aWin'))}</b> victoires · Nuls : <b>{whole(h2h.get('draws'))}</b> · "
-            f"{safe(str(away))} : <b>{whole(h2h.get('bWin'))}</b> victoires</p>"
-            f"{score_chips(h2h.get('topScores'))}"
-            f"{h2h_recent}"
-            "</article>"
-        )
-    league = context.get("league")
-    league_html = ""
-    if isinstance(league, dict):
-        label = "Tendance globale du dataset" if context.get("league_is_global_fallback") else str(league.get("name") or context.get("league_name") or "Ligue")
-        league_stats = (
-            ("Matchs", str(league.get("matches", "—"))),
-            ("Équipes", str(league.get("teams", "—"))),
-            ("Buts / match", number(league.get("avgGoals"))),
-            ("Buts domicile / extérieur", f"{number(league.get('avgHome'))} / {number(league.get('avgAway'))}"),
-            ("Plus de 1,5 buts", percent(league.get("over15"))),
-            ("Plus de 2,5 buts", percent(league.get("over25"))),
-            ("Plus de 3,5 buts", percent(league.get("over35"))),
-            ("Plus de 4,5 buts", percent(league.get("over45"))),
-            ("BTTS", percent(league.get("btts"))),
-            ("1 · N · 2", " · ".join(percent(league.get(key)) for key in ("homeWin", "draw", "awayWin"))),
-        )
-        league_stats_html = "".join(
-            f"<div><span>{safe(key)}</span><b>{safe(value)}</b></div>" for key, value in league_stats
-        )
-        league_html = (
-            f"<article class='pl-patterno-league'><h5>{safe(label)}</h5>"
-            f"<div class='pl-patterno-statgrid'>{league_stats_html}</div>"
-            f"{score_chips(league.get('topScores'))}</article>"
-        )
-    if not team_cards and not h2h_html and not league_html:
-        return "<div class='pl-empty'>Les données historiques Patterno sont momentanément indisponibles pour ces équipes.</div>"
-    meta = context.get("meta") or {}
-    period = ""
-    if meta.get("from") or meta.get("to"):
-        period = f"Base Patterno · {meta.get('total', '—')} matchs · {meta.get('from', '?')} → {meta.get('to', '?')}"
-    styles = ("<style>.pl-patterno-data{margin-top:12px;padding:0 12px 12px;border:1px solid #ffffff20;"
-              "border-radius:13px;background:#07101b66}.pl-patterno-data>summary{padding:13px 0;color:#eaf7f1;"
-              "font-size:12px;font-weight:800;cursor:pointer}.pl-patterno-teams{display:grid;grid-template-columns:"
-              "repeat(2,minmax(0,1fr));gap:9px}.pl-patterno-team,.pl-patterno-h2h,.pl-patterno-league{min-width:0;"
-              "margin-top:9px;padding:11px;border:1px solid #ffffff18;border-radius:11px;background:#ffffff08}"
-              ".pl-patterno-data h5{margin:0 0 8px;color:#fff;font-size:12px}.pl-patterno-statgrid{display:grid;"
-              "grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}.pl-patterno-statgrid>div{display:grid;gap:3px;"
-              "padding:6px;border-radius:7px;background:#0002}.pl-patterno-statgrid span{color:#9eb1c1;font-size:9px}"
-              ".pl-patterno-statgrid b{color:#e9f6f0;font-size:10px}.pl-patterno-scores{display:flex;gap:5px;"
-              "flex-wrap:wrap;margin-top:8px}.pl-patterno-scores span{padding:5px 7px;border-radius:7px;"
-              "background:#ffffff10;color:#eaf7f1;font-size:10px;font-weight:800}.pl-patterno-scores small{"
-              "margin-left:4px;color:#78e8c1;font-size:9px}.pl-patterno-caption{display:block;margin:8px 0 4px;"
-              "color:#9eb1c1;font-size:9px}.pl-patterno-team ul,.pl-patterno-h2h ul{display:grid;gap:4px;"
-              "margin:4px 0 0;padding:0;list-style:none}.pl-patterno-team li,.pl-patterno-h2h li{display:flex;"
-              "justify-content:space-between;gap:8px;padding:5px 6px;border-radius:6px;background:#ffffff08;"
-              "color:#b8c9d8;font-size:9px}.pl-patterno-team li b,.pl-patterno-h2h li b{color:#f1f6fa;"
-              "text-align:right}.pl-patterno-h2h p{margin:5px 0;color:#b8c9d8;font-size:10px;line-height:1.5}"
-              "@media(max-width:640px){.pl-patterno-teams{grid-template-columns:1fr}}</style>")
-    return (
-        styles +
-        "<details class='pl-patterno-data'><summary>Patterno · historiques des équipes, duel et ligue</summary>"
-        f"<small class='pl-patterno-caption'>{safe(period) if period else 'Statistiques historiques Patterno'}</small>"
-        f"<div class='pl-patterno-teams'>{team_cards}</div>{h2h_html}{league_html}</details>"
-    )
-
-
 def _historical_graphs(context, home, away):
     """Render league-matched form curves and comparisons from FC Matchday Atlas."""
     if not isinstance(context, dict) or not context.get("data_available"):
@@ -338,10 +187,53 @@ def _historical_graphs(context, home, away):
             f"<b>{display(metric_value(stats, 'win_pct'), '%')} de victoires</b></div>"
             if stats else "<div class='pl-history-empty'>Pas de bilan de ligue disponible pour cette équipe.</div>"
         )
+        # Over 2,5, BTTS et clean sheets sont recalculés sur les matchs de ligue
+        # déjà chargés : aucune requête supplémentaire, et la période affichée
+        # reste celle des courbes.
+        split_line = sides_line = ""
+        scored_rows = []
+        for row in samples:
+            try:
+                scored_rows.append((row, float(row["scored"]), float(row["conceded"])))
+            except (KeyError, TypeError, ValueError):
+                continue
+        if scored_rows:
+            count = len(scored_rows)
+
+            def share(value):
+                return f"{100 * value / count:.0f} %"
+
+            def totals(rows):
+                return int(sum(scored for _, scored, _ in rows)), int(sum(conceded for _, _, conceded in rows))
+
+            over25 = sum(scored + conceded >= 3 for _, scored, conceded in scored_rows)
+            btts = sum(scored > 0 and conceded > 0 for _, scored, conceded in scored_rows)
+            clean = sum(conceded <= 0 for _, _, conceded in scored_rows)
+            home_rows = [item for item in scored_rows if item[0].get("is_home") is True]
+            away_rows = [item for item in scored_rows if item[0].get("is_home") is False]
+            split_line = (
+                f"<div class='pl-history-team-split'>"
+                f"<span>Plus de 2,5 buts : <b>{share(over25)}</b></span>"
+                f"<span>Les deux marquent : <b>{share(btts)}</b></span>"
+                f"<span>Clean sheets : <b>{share(clean)}</b></span></div>"
+                f"<small class='pl-history-note'>Sur les {count} derniers matchs de la ligue.</small>"
+            )
+            sides = []
+            if home_rows:
+                scored, conceded = totals(home_rows)
+                sides.append(f"Domicile · <b>{len(home_rows)}</b> matchs, "
+                             f"<b>{scored}</b> marqués–<b>{conceded}</b> encaissés")
+            if away_rows:
+                scored, conceded = totals(away_rows)
+                sides.append(f"Extérieur · <b>{len(away_rows)}</b> matchs, "
+                             f"<b>{scored}</b> marqués–<b>{conceded}</b> encaissés")
+            if sides:
+                sides_line = f"<div class='pl-history-team-sides'>{' · '.join(sides)}</div>"
         team_cards.append(
             f"<article class='pl-history-team'><h5>{safe(name)}</h5>{stats_line}"
             f"{trend_chart(samples, name)}"
-            f"<div class='pl-history-form' aria-label='Résultats récents, ancien vers récent'>{form}</div></article>"
+            f"<div class='pl-history-form' aria-label='Résultats récents, ancien vers récent'>{form}</div>"
+            f"{split_line}{sides_line}</article>"
         )
 
     comparisons = []
@@ -372,29 +264,75 @@ def _historical_graphs(context, home, away):
     )
 
     duel_html = ""
-    if h2h:
-        counts = {"V": 0, "N": 0, "D": 0}
-        for row in h2h:
-            if row.get("result") in counts:
-                counts[row["result"]] += 1
-        total = len(h2h)
+    rivalry = context.get("rivalry") if isinstance(context.get("rivalry"), dict) else {}
+
+    def shared(key):
+        try:
+            return max(0, int(rivalry.get(key) or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    overall = shared("played")
+    counts = {"V": 0, "N": 0, "D": 0}
+    for row in h2h:
+        if row.get("result") in counts:
+            counts[row["result"]] += 1
+    total = len(h2h)
+    home_name, away_name = str(home), str(away)
+
+    def plural(number):
+        return "s" if number > 1 else ""
+
+    lines = []
+    if overall:
+        lines.append(
+            f"<p><b>{overall}</b> match{plural(overall)} entre {safe(home_name)} et "
+            f"{safe(away_name)}, toutes compétitions.</p>"
+            f"<p>Victoires : <b>{safe(home_name)} {shared('home_wins')}</b> · "
+            f"<b>Nuls {shared('draws')}</b> · <b>{safe(away_name)} {shared('away_wins')}</b></p>"
+        )
+    if total:
+        if overall:
+            if total != overall:
+                lines.append(
+                    f"<p>Dans cette compétition : <b>{total}</b> match{plural(total)} · "
+                    f"{safe(home_name)} {counts['V']} · Nuls {counts['N']} · "
+                    f"{safe(away_name)} {counts['D']}</p>"
+                )
+        else:
+            lines.append(
+                f"<p><b>{total}</b> match{plural(total)} entre {safe(home_name)} et "
+                f"{safe(away_name)} dans cette compétition.</p>"
+                f"<p>Victoires : <b>{safe(home_name)} {counts['V']}</b> · "
+                f"<b>Nuls {counts['N']}</b> · <b>{safe(away_name)} {counts['D']}</b></p>"
+            )
+    elif overall:
+        lines.append("<p>Aucun match de cette compétition dans l’historique enregistré.</p>")
+
+    if overall or total:
+        stack = counts if total else {"V": shared("home_wins"), "N": shared("draws"),
+                                      "D": shared("away_wins")}
+        stack_total = total or overall
         segments = "".join(
-            f"<i class='{kind}' style='--share:{100 * count / total:.1f}%' title='{label} : {count}'></i>"
-            for kind, label, count in (("home", home, counts["V"]), ("draw", "Nuls", counts["N"]),
-                                       ("away", away, counts["D"])) if count
+            f"<i class='{kind}' style='--share:{100 * count / stack_total:.1f}%' title='{label} : {count}'></i>"
+            for kind, label, count in (("home", home_name, stack["V"]), ("draw", "Nuls", stack["N"]),
+                                       ("away", away_name, stack["D"])) if count
         )
         duel_rows = "".join(
             f"<span>{safe(str(row['home_goals']))}–{safe(str(row['away_goals']))}</span>" for row in h2h[-5:]
         )
         duel_html = (
             f"<article class='pl-history-duels'><h5>Confrontations directes récentes</h5>"
-            f"<p>{total} duel(s) retrouvé(s) dans cette compétition · {counts['V']} V · {counts['N']} N · {counts['D']} D</p>"
-            f"<div class='pl-history-stack' aria-label='Résultats des confrontations'>{segments}</div>"
-            f"<div class='pl-history-scores'>{duel_rows}</div></article>"
+            f"{''.join(lines)}"
+            f"<div class='pl-history-stack' aria-label='Résultats des confrontations entre "
+            f"{safe(home_name)} et {safe(away_name)}'>{segments}</div>"
+            + (f"<div class='pl-history-scores'>{duel_rows}</div>" if duel_rows else "")
+            + "</article>"
         )
     else:
         duel_html = ("<article class='pl-history-duels'><h5>Confrontations directes</h5>"
-                     "<div class='pl-history-empty'>Aucun duel récent commun trouvé dans cette compétition.</div></article>")
+                     f"<div class='pl-history-empty'>Aucun match entre {safe(home_name)} et "
+                     f"{safe(away_name)} trouvé dans cette compétition.</div></article>")
 
     has_team_history = any(data.get("matches") or data.get("stats") for data in (home_data, away_data))
     if not has_team_history:
@@ -417,7 +355,11 @@ def _historical_graphs(context, home, away):
         "background:#69c8ff}.pl-history-legend small{margin-left:auto;color:#8293a7}.pl-history-form{display:flex;gap:4px;"
         "margin-top:8px}.pl-history-result{display:grid;place-items:center;width:18px;height:18px;border-radius:5px;"
         "background:#ffffff12;color:#aab9c9;font-size:9px;font-weight:800}.pl-history-result.V{color:#81efc2;background:#124b42}"
-        ".pl-history-result.N{color:#f2d38a;background:#4b3b16}.pl-history-metric{margin-top:10px}.pl-history-metric>div:first-child{"
+        ".pl-history-result.N{color:#f2d38a;background:#4b3b16}.pl-history-team-split{display:flex;flex-wrap:wrap;"
+        "gap:3px 10px;margin-top:8px;color:#a9bacb;font-size:9px}.pl-history-team-split b{color:#e8f5ff}"
+        ".pl-history-note{display:block;margin-top:4px;color:#8293a7;font-size:8px}.pl-history-team-sides{margin-top:6px;"
+        "color:#9fb2c4;font-size:9px;line-height:1.45}.pl-history-team-sides b{color:#e8f5ff}"
+        ".pl-history-metric{margin-top:10px}.pl-history-metric>div:first-child{"
         "display:flex;justify-content:space-between;gap:8px;color:#a9bacb;font-size:10px}.pl-history-metric b{color:#fff;white-space:nowrap}"
         ".pl-history-metric b i{color:#8495aa;font-style:normal}.pl-history-dual{display:flex;gap:3px;margin-top:5px;height:6px}"
         ".pl-history-dual span{width:var(--bar);border-radius:5px}.pl-history-dual .home{background:#ff7285}.pl-history-dual .away{"
@@ -429,7 +371,7 @@ def _historical_graphs(context, home, away):
         "@media(max-width:640px){.pl-history-grid{grid-template-columns:1fr}.pl-history-legend small{margin-left:0}}</style>"
     )
     return (
-        styles + "<details class='pl-history' open><summary>Courbes de forme · historique FC</summary>"
+        styles + "<details class='pl-history' open><summary>Forme récente et contexte · historique FC</summary>"
         f"<small class='pl-history-caption'>{safe(league)} · statistiques séparées par compétition"
         f"{(' · données observées jusqu’au ' + safe(latest)) if latest else ''}{safe(source_note)}"
         " · données historiques, pas une garantie de résultat</small>"
@@ -1126,7 +1068,6 @@ def render_match_section(analysis, home, away, match_id=None):
         f"<p><b>{safe(p['name'])} :</b> {safe(p['explanation'])}</p>"
         for p in providers if p.get("ok") and p.get("explanation")
     )
-    patterno_research_html = _patterno_research(analysis.get("patterno_context"), home, away)
     historical_graphs_html = _historical_graphs(analysis.get("historical_context"), home, away)
     pitch_oracle_html = _pitch_oracle_detail(analysis.get("pitch_oracle"), home, away)
     explain_widget = ""
@@ -1177,7 +1118,6 @@ def render_match_section(analysis, home, away, match_id=None):
         {section('Prédictions par modèle', '<div class="pl-model-grid">' + ''.join(provider_html(p) for p in providers) + '</div>', collapsible=True)}
         {section('Parlons des équipes', teams_html, collapsible=True)}
         {historical_graphs_html}
-        {patterno_research_html}
         {pitch_oracle_html}
         {section('Force des équipes · style PES', radar_html, 'Échelle commune 0–100 · rouge domicile · bleu extérieur', collapsible=True)}
         {section('Qui va gagner ?', probability_html, f'1 = {home} · N = match nul · 2 = {away}', collapsible=True)}

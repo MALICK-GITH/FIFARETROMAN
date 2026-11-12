@@ -2585,11 +2585,11 @@ class MainActivity : Activity() {
         hoursRow.addView(hourCell(clockOf(endSeconds), "Fin prévue"), LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(6) })
         content.addView(hoursRow, fullWidth().also { it.bottomMargin = dp(10) })
 
-        // ---- 4. Forme récente telle que Patterno la publie ----
-        val formTeams = zone.select(".pl-patterno-team").mapNotNull { team ->
+        // ---- 4. Forme récente telle que l'historique FC la publie ----
+        val formTeams = zone.select(".pl-history-team").mapNotNull { team ->
             val name = team.selectFirst("h5")?.text()?.trim().orEmpty()
-            val results = team.select("li b").mapNotNull { cell ->
-                cell.text().trim().substringAfter("·").trim().take(1).uppercase(java.util.Locale.FRENCH)
+            val results = team.select(".pl-history-result").mapNotNull { cell ->
+                cell.text().trim().take(1).uppercase(java.util.Locale.FRENCH)
                     .takeIf { it.isNotBlank() }
             }
             if (name.isBlank() || results.isEmpty()) null else name to results
@@ -2600,7 +2600,7 @@ class MainActivity : Activity() {
                 setPadding(dp(14), dp(12), dp(14), dp(12))
                 background = softBox(16)
             }
-            form.addView(label("FORME RÉCENTE · CONTEXTE PATTERNO", 9f, MUTED, bold = true).apply { letterSpacing = 0.1f })
+            form.addView(label("FORME RÉCENTE · CONTEXTE FC MATCHDAY", 9f, MUTED, bold = true).apply { letterSpacing = 0.1f })
             formTeams.take(2).forEach { (name, results) ->
                 val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
                 row.addView(
@@ -3239,25 +3239,10 @@ class MainActivity : Activity() {
             }
         }
 
-        zone.select(".pl-patterno-team, .pl-patterno-h2h, .pl-patterno-league").forEach { history ->
-            val heading = history.selectFirst("h5")?.text().orEmpty()
-            val stats = history.select(".pl-patterno-statgrid > div")
-            if (heading.isBlank() && stats.isEmpty()) return@forEach
-            val block = cardColumn()
-            block.addView(label(heading.ifBlank { "Données historiques" }, 14f, LIME, bold = true))
-            stats.forEach { stat ->
-                val name = stat.selectFirst("span")?.text().orEmpty()
-                val value = stat.selectFirst("b")?.text().orEmpty()
-                if (name.isNotBlank()) block.addView(label("$name  ·  $value", 11f, WHITE).withMargin(top = 4))
-            }
-            history.select(".pl-patterno-scores span, li").take(5).forEach { block.addView(label(it.text(), 11f, MUTED).withMargin(top = 3)) }
-            content.addView(block, fullWidth().also { it.bottomMargin = dp(7) })
-        }
-
         zone.selectFirst(".pl-history")?.let { history ->
             val leagueLabel = history.selectFirst(".pl-history-caption")?.text().orEmpty()
             val block = cardColumn()
-            block.addView(label("FORME HISTORIQUE · FC MATCHDAY", 10f, LIME, bold = true))
+            block.addView(label("FORME RÉCENTE & CONTEXTE · FC MATCHDAY", 10f, LIME, bold = true))
             if (leagueLabel.isNotBlank()) block.addView(label(leagueLabel, 10f, MUTED).withMargin(top = 4))
 
             history.select(".pl-history-team").forEach { team ->
@@ -3265,6 +3250,13 @@ class MainActivity : Activity() {
                 if (name.isBlank()) return@forEach
                 block.addView(label(name, 13f, WHITE, bold = true).withMargin(top = 10))
                 team.selectFirst(".pl-history-team-stats")?.text()?.trim()?.takeIf(String::isNotBlank)?.let {
+                    block.addView(label(it, 10f, MUTED).withMargin(top = 3))
+                }
+                team.selectFirst(".pl-history-team-split")?.let { split ->
+                    val parts = split.select("span").mapNotNull { it.text().trim().takeIf(String::isNotBlank) }
+                    if (parts.isNotEmpty()) block.addView(label(parts.joinToString(" · "), 10f, MUTED).withMargin(top = 3))
+                }
+                team.selectFirst(".pl-history-team-sides")?.text()?.trim()?.takeIf(String::isNotBlank)?.let {
                     block.addView(label(it, 10f, MUTED).withMargin(top = 3))
                 }
                 val scored = mutableListOf<Float>()
