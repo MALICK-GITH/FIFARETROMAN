@@ -3917,7 +3917,7 @@ class MainActivity : Activity() {
         }
         updateMarketControls()
         form.addView(fieldLabel("Moteur"))
-        val engines = listOf("Rapide ⚡ · tous les modules" to "old", "Précis 🎯 · tous les modules" to "oracxpred", "Ultra-rapide 🚀 · tous les modules" to "master", "Pitch Oracle 📊 · modèle par ligue" to "pitch")
+        val engines = listOf("Rapide ⚡ · tous les modules" to "old", "Auto 🧭 · meilleur moteur par match" to "auto", "Précis 🎯 · tous les modules" to "oracxpred", "Ultra-rapide 🚀 · tous les modules" to "master", "Pitch Oracle 📊 · modèle par ligue" to "pitch")
         val engine = spinner(engines.map { it.first }, "Moteur de prédiction")
         engine.setSelection(engines.indexOfFirst { it.second == lastCouponSettings.optString("prediction_engine") }.coerceAtLeast(0))
         form.addView(engine, fullWidth())
@@ -3926,6 +3926,7 @@ class MainActivity : Activity() {
         engine.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
                 engineHelp.text = when (engines[position].second) {
+                    "auto" -> "Auto · choisit le meilleur moteur pour chaque match : Pitch Oracle d’abord s’il prouve sa fiabilité sur ce marché, puis le consensus précis, puis le moteur rapide. Un seul moteur par jambe, et le coupon indique lequel."
                     "oracxpred" -> "Mode précis ORACXPRED · utilise le moteur complet et tous les modules disponibles."
                     "master" -> "Mode ultra-rapide MASTER · utilise le moteur maître, avec repli serveur si nécessaire."
                     "pitch" -> "Pitch Oracle · un modèle entraîné sur cette ligue seule. Une jambe n’est proposée que si le backtest du modèle bat la référence, sinon le moteur rapide complète."
@@ -4125,7 +4126,8 @@ class MainActivity : Activity() {
                 }
                 card.addView(label("Cotes proposées pour la ligne · $options", 10f, MUTED).withMargin(top = 3))
             }
-            card.addView(label("Confiance ${pick.optString("confidence", "—")} · moteur ${pick.optString("prediction_engine", pick.optString("actual_engine", "—"))}${if (pick.optBoolean("used_fallback") || pick.optBoolean("fallback_used")) " · repli moteur utilisé" else ""}", 10f, MUTED).withMargin(top = 4))
+            val autoReason = pick.optString("auto_reason").takeIf { it.isNotBlank() && it != "null" }
+            card.addView(label("Confiance ${pick.optString("confidence", "—")} · moteur ${pick.optString("prediction_engine", pick.optString("actual_engine", "—"))}${if (pick.optBoolean("used_fallback") || pick.optBoolean("fallback_used")) " · repli moteur utilisé" else ""}${if (autoReason != null) " · $autoReason" else ""}", 10f, MUTED).withMargin(top = 4))
             val providerSummary = (0 until providers.length()).joinToString(" · ") { providers.optString(it) }
             if (providerSummary.isNotBlank()) card.addView(label("Sources de prédiction · $providerSummary", 10f, MUTED).withMargin(top = 3))
             content.addView(card, fullWidth().also { it.bottomMargin = dp(11) })
@@ -4158,7 +4160,16 @@ class MainActivity : Activity() {
         }
         val trace = json.optJSONObject("engine")
         if (trace != null) {
-            content.addView(label("Détails de génération · moteur demandé ${trace.optString("requested_engine", "—")} · moteur(s) réel(s) ${trace.optJSONArray("actual_engines")?.let { arr -> (0 until arr.length()).joinToString(", ") { arr.optString(it) } }.orEmpty().ifBlank { "—" }} · repli ${if (trace.optBoolean("fallback_used")) "oui" else "non"}", 10f, MUTED).withMargin(bottom = 8))
+            val requestedEngine = trace.optString("requested_engine", "—")
+            val actualEngines = trace.optJSONArray("actual_engines")?.let { arr -> (0 until arr.length()).joinToString(", ") { arr.optString(it) } }.orEmpty().ifBlank { "—" }
+            val mix = trace.optJSONArray("engine_mix")?.let { arr ->
+                (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }.joinToString(" · ") { row ->
+                    val legs = row.optInt("legs")
+                    "${row.optString("label")} · $legs jambe${if (legs > 1) "s" else ""}"
+                }
+            }.orEmpty()
+            val mixLine = if (requestedEngine == "auto" && mix.isNotBlank()) " · répartition $mix" else ""
+            content.addView(label("Détails de génération · moteur demandé $requestedEngine · moteur(s) réel(s) $actualEngines · repli ${if (trace.optBoolean("fallback_used")) "oui" else "non"}$mixLine", 10f, MUTED).withMargin(bottom = 8))
         }
         content.addView(actionButton("Nouveau coupon") { showCouponForm() }, fullWidth())
     }

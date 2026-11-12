@@ -273,6 +273,124 @@ def is_redundant_total(item: Any, league_label: str, taken: Any) -> bool:
     return key in {(tuple(row) if isinstance(row, (list, tuple)) else row) for row in (taken or ())}
 
 
+AUTO_ENGINE_LABELS = {"pitch": "Pitch Oracle", "oracxpred": "Précis", "old": "Rapide"}
+
+# Marché Pitch Oracle capable de servir chaque filtre de coupon. Un filtre absent
+# (double chance, les deux marquent, handicap, totaux par équipe) n'a pas
+# d'équivalent chez le service : Auto ne l'interroge alors pas du tout. La valeur
+# « * » signifie que n'importe quel marché prouvé convient.
+PITCH_MARKETS_BY_FILTER = {
+    "auto": "*", "automatique": "*", "automatique (meilleure valeur)": "*",
+    "jouables ≥1.50": "*", "jouables >=1.50": "*",
+    "1x2": "1x2", "vainqueur 1x2": "1x2",
+    "over / under": "total", "total de buts": "total",
+    "pair / impair": "odd_even",
+    "score exact": "exact_score",
+}
+
+
+def _filter_key(value: Any) -> str:
+    return " ".join(str(value or "").strip().lower().replace("_", " ").split())
+
+
+def pitch_market_for_filter(market: Any, auto_type: Any = None) -> Optional[str]:
+    """Return the Pitch Oracle market able to serve a coupon filter.
+
+    `None` means the service publishes nothing for that filter, so Auto must not
+    spend a call on it. `"*"` means any proven market will do.
+    """
+    target = _filter_key(market)
+    if target == "auto":
+        target = _filter_key(auto_type) or "automatique"
+    return PITCH_MARKETS_BY_FILTER.get(target)
+
+
+def pitch_supports(market: Any, auto_type: Any, reliability: Any) -> bool:
+    """Tell whether Pitch Oracle proves itself on a market this filter can use."""
+    wanted = pitch_market_for_filter(market, auto_type)
+    if not wanted or not isinstance(reliability, dict):
+        return False
+    markets = reliability.get("markets")
+    if not isinstance(markets, dict):
+        return False
+    if wanted == "*":
+        return any(_pitch_market_proof(block) is not None for block in markets.values())
+    return _pitch_market_proof(markets.get(wanted)) is not None
+
+
+def auto_engine_order(market: Any, auto_type: Any, reliability: Any) -> list:
+    """Engines Auto may use on one fixture, best tool first.
+
+    Pitch Oracle leads when it publishes a proven market for the filter, then
+    the multi-provider consensus (Précis), then the historical shared engine
+    (Rapide). Master is never automatic: it is one fast provider, not a second
+    opinion.
+    """
+    order = ["pitch"] if pitch_supports(market, auto_type, reliability) else []
+    return order + ["oracxpred", "old"]
+
+
+def auto_engine_note(order: Any, chosen: Any, market: Any = None,
+                     auto_type: Any = None) -> str:
+    """One short sentence explaining Auto's routing for one fixture."""
+    if chosen == "pitch":
+        return "Pitch Oracle retenu : preuve backtest sur ce marché"
+    if chosen is None:
+        return "Aucune sélection admissible sur les moteurs essayés"
+    parts = []
+    if "pitch" not in (order or []):
+        if pitch_market_for_filter(market, auto_type) is None:
+            parts.append("Pitch Oracle ne couvre pas ce marché")
+        else:
+            parts.append("Pitch Oracle écarté : pas de preuve sur ce marché")
+    else:
+        parts.append("Pitch Oracle sans sélection admissible")
+    if chosen == "old" and "oracxpred" in (order or []):
+        parts.append("Précis sans sélection admissible")
+    parts.append(f"{AUTO_ENGINE_LABELS.get(chosen, chosen)} retenu")
+    return " · ".join(parts)
+
+
+def analyze_auto(
+    match: Dict[str, Any], *, market: Any, auto_type: Any, reliability: Any,
+    analyze: Callable[[str], Dict[str, Any]],
+    is_usable: Callable[[Dict[str, Any]], bool],
+) -> Dict[str, Any]:
+    """Run Auto's engine order on one fixture and keep the first usable leg.
+
+    `analyze(engine)` returns the router's stable analysis shape; `is_usable`
+    decides whether that answer carries a playable leg for the coupon filter.
+    The answer always records what was tried, so a refusal can be explained
+    without guessing. When nothing is usable, the last analysis (Rapide, the
+    broadest engine) is kept for diagnostics.
+    """
+    order = auto_engine_order(market, auto_type, reliability)
+    attempts = []
+    analysis: Dict[str, Any] = {}
+    chosen = None
+    for engine in order:
+        analysis = analyze(engine) or {}
+        usable = bool(is_usable(analysis))
+        attempts.append({
+            "engine": engine,
+            "label": AUTO_ENGINE_LABELS.get(engine, engine),
+            "status": analysis.get("status", "unavailable"),
+            "usable": usable,
+            "reason": analysis.get("error") or analysis.get("unavailable_reason"),
+        })
+        if usable:
+            chosen = engine
+            break
+    result = dict(analysis)
+    result.update({
+        "auto_attempts": attempts,
+        "auto_engine": chosen,
+        "auto_reason": auto_engine_note(order, chosen, market, auto_type),
+        "auto_order": order,
+    })
+    return result
+
+
 def rank_for_coupon(items: Any, *, prefer_edge: bool = False,
                     score_exact_market: bool = False) -> Optional[Dict[str, Any]]:
     """Pick the most interesting admissible leg of one fixture.

@@ -1,4 +1,9 @@
 {
+  "1.5.46": [
+    "Nouveau moteur Auto : pour chaque match, il retient Pitch Oracle quand ce modèle prouve sa fiabilité sur le marché, sinon le consensus précis, sinon le moteur rapide",
+    "Chaque jambe affiche le moteur qui l’a réellement produite et la raison de ce choix ; le coupon résume la répartition des moteurs",
+    "Rapide reste le mode par défaut : Auto ne s’active que si vous le choisissez"
+  ],
   "1.5.45": [
     "Quatre nouveaux thèmes : Ivoire, papier chaud et encre verte ; Ardoise, gris bleuté sobre ; Forêt, sous-bois et cuivre ; Graphite, monochrome à accents blancs",
     "Le menu Apparence propose désormais neuf choix, rangés du plus clair au plus sombre",

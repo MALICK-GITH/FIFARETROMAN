@@ -1,8 +1,9 @@
 import unittest
 
 from coupon_engine_router import (
-    PredictionEngineError, analyze_for_coupon, is_redundant_total, quorum_ok,
-    rank_for_coupon,
+    PredictionEngineError, analyze_auto, analyze_for_coupon, auto_engine_note,
+    auto_engine_order, is_redundant_total, pitch_market_for_filter, pitch_supports,
+    quorum_ok, rank_for_coupon,
 )
 
 
@@ -174,6 +175,177 @@ class CouponSelectionTests(unittest.TestCase):
         self.assertIsNone(rank_for_coupon(None))
         self.assertIsNone(rank_for_coupon(["", None]))
 
+
+
+def _proven_accuracy():
+    return {"available": True, "reliable": True,
+            "backtest": {"model_acc": 0.532, "baseline_acc": 0.428, "p_value": 0.00087}}
+
+
+def _proven_error():
+    return {"available": True, "reliable": True,
+            "backtest": {"model_mae": 2.627, "baseline_mae": 2.706, "diff_ci_low": 0.0289}}
+
+
+def _unproven():
+    return {"available": True, "reliable": True,
+            "backtest": {"model_acc": 0.50, "baseline_acc": 0.49, "p_value": 0.42}}
+
+
+def _reliability(**markets):
+    return {"known": True, "markets": markets}
+
+
+class AutoEngineOrderTests(unittest.TestCase):
+    """Auto picks the best tool per fixture, and says why it skipped one."""
+
+    def test_the_coupon_filter_says_which_pitch_market_matters(self):
+        self.assertEqual(pitch_market_for_filter("1X2"), "1x2")
+        self.assertEqual(pitch_market_for_filter("Over / Under"), "total")
+        self.assertEqual(pitch_market_for_filter("Pair / Impair"), "odd_even")
+        self.assertEqual(pitch_market_for_filter("Score exact"), "exact_score")
+        self.assertEqual(pitch_market_for_filter("Auto", "Vainqueur 1X2"), "1x2")
+        self.assertEqual(pitch_market_for_filter("Auto", "Total de buts"), "total")
+        self.assertEqual(pitch_market_for_filter("Auto", "Automatique (meilleure valeur)"), "*")
+        self.assertEqual(pitch_market_for_filter("Jouables ≥1.50"), "*")
+
+    def test_a_filter_the_service_cannot_serve_never_reaches_pitch(self):
+        for market, auto_type in (("Auto", "Double chance"),
+                                  ("Auto", "Les deux marquent"),
+                                  ("Auto", "Handicap"),
+                                  ("Auto", "Total individuel domicile")):
+            with self.subTest(market=market, auto_type=auto_type):
+                self.assertIsNone(pitch_market_for_filter(market, auto_type))
+                everything = _reliability(**{name: _proven_accuracy() for name in
+                                             ("1x2", "total", "odd_even", "exact_score")})
+                self.assertFalse(pitch_supports(market, auto_type, everything))
+                self.assertEqual(auto_engine_order(market, auto_type, everything),
+                                 ["oracxpred", "old"])
+
+    def test_an_unknown_league_never_invokes_pitch(self):
+        for reliability in (None, {}, {"known": False, "markets": {}}, "garbage"):
+            with self.subTest(reliability=reliability):
+                self.assertEqual(auto_engine_order("1X2", None, reliability),
+                                 ["oracxpred", "old"])
+
+    def test_a_proven_market_puts_pitch_first(self):
+        self.assertEqual(
+            auto_engine_order("1X2", None, _reliability(**{"1x2": _proven_accuracy()})),
+            ["pitch", "oracxpred", "old"])
+
+    def test_a_reliable_flag_without_a_battle_is_not_a_proof(self):
+        self.assertEqual(
+            auto_engine_order("1X2", None, _reliability(**{"1x2": _unproven()})),
+            ["oracxpred", "old"])
+
+    def test_the_total_proof_uses_the_improvement_interval(self):
+        self.assertEqual(
+            auto_engine_order("Over / Under", None,
+                              _reliability(**{"total": _proven_error()})),
+            ["pitch", "oracxpred", "old"])
+        weak = {"available": True, "reliable": True,
+                "backtest": {"model_mae": 1.1, "baseline_mae": 1.25, "diff_ci_low": 0.0}}
+        self.assertEqual(auto_engine_order("Over / Under", None,
+                                           _reliability(**{"total": weak})),
+                         ["oracxpred", "old"])
+
+    def test_auto_mode_accepts_any_market_proven_on_the_league(self):
+        proven_total = _reliability(**{"total": _proven_error(),
+                                       "1x2": _unproven()})
+        self.assertEqual(auto_engine_order("Auto", "Automatique (meilleure valeur)",
+                                           proven_total),
+                         ["pitch", "oracxpred", "old"])
+        self.assertEqual(auto_engine_order("1X2", None, proven_total),
+                         ["oracxpred", "old"])
+
+    def test_master_is_never_automatic(self):
+        everything = _reliability(**{name: _proven_accuracy() for name in
+                                     ("1x2", "total", "odd_even", "exact_score")})
+        for market, auto_type in (("1X2", None), ("Over / Under", None),
+                                  ("Auto", "Automatique (meilleure valeur)"),
+                                  ("Score exact", None)):
+            with self.subTest(market=market):
+                self.assertNotIn("master", auto_engine_order(market, auto_type, everything))
+
+    def test_the_note_names_the_engine_that_was_kept(self):
+        self.assertIn("Pitch Oracle retenu",
+                      auto_engine_note(["pitch", "oracxpred", "old"], "pitch"))
+        self.assertIn("Pitch Oracle sans sélection admissible",
+                      auto_engine_note(["pitch", "oracxpred", "old"], "oracxpred"))
+        self.assertIn("Précis retenu",
+                      auto_engine_note(["pitch", "oracxpred", "old"], "oracxpred"))
+        self.assertIn("Pitch Oracle écarté",
+                      auto_engine_note(["oracxpred", "old"], "oracxpred", "1X2"))
+        note = auto_engine_note(["oracxpred", "old"], "old", "1X2")
+        self.assertIn("Précis sans sélection admissible", note)
+        self.assertIn("Rapide retenu", note)
+        # Un filtre que le service ne publie pas n'est pas un manque de preuve.
+        self.assertIn("ne couvre pas ce marché",
+                      auto_engine_note(["oracxpred", "old"], "oracxpred",
+                                       "Auto", "Double chance"))
+        self.assertIn("Aucune sélection",
+                      auto_engine_note(["pitch", "oracxpred", "old"], None))
+
+
+class AutoAnalysisTests(unittest.TestCase):
+    """The Auto loop keeps the first usable answer and records every attempt."""
+
+    match = {"I": 42, "O1": "A", "O2": "B", "L": "League", "S": 123456}
+
+    def run_auto(self, answers, usable, reliability=None):
+        self.calls = []
+
+        def analyze(engine):
+            self.calls.append(engine)
+            return dict(answers[engine], actual_engine=engine)
+
+        return analyze_auto(
+            self.match, market="1X2", auto_type=None, reliability=reliability,
+            analyze=analyze, is_usable=usable)
+
+    def test_the_first_usable_engine_wins_and_the_later_ones_are_not_called(self):
+        answers = {
+            "pitch": {"engine": "Pitch Oracle", "status": "unavailable",
+                      "recommendations": [], "unavailable_reason": "aucun marché"},
+            "oracxpred": {"engine": "ORACXPRED", "status": "success",
+                          "recommendations": [{"family": "1X2", "selection": "home"}]},
+            "old": {"engine": "Rapide · APIs", "status": "success",
+                    "recommendations": [{"family": "1X2", "selection": "away"}]},
+        }
+        proven = _reliability(**{"1x2": _proven_accuracy()})
+        result = self.run_auto(answers, lambda answer: bool(answer["recommendations"]),
+                               proven)
+        self.assertEqual(self.calls, ["pitch", "oracxpred"])
+        self.assertEqual(result["auto_engine"], "oracxpred")
+        self.assertEqual(result["actual_engine"], "oracxpred")
+        self.assertEqual([row["usable"] for row in result["auto_attempts"]], [False, True])
+        self.assertEqual(result["auto_attempts"][0]["reason"], "aucun marché")
+        self.assertIn("Précis retenu", result["auto_reason"])
+
+    def test_no_usable_leg_keeps_the_broadest_analysis_for_diagnostics(self):
+        answers = {
+            "oracxpred": {"engine": "ORACXPRED", "status": "unavailable",
+                          "recommendations": [], "error": "panne"},
+            "old": {"engine": "Rapide · APIs", "status": "unavailable",
+                    "recommendations": [], "unavailable_reason": "aucun consensus"},
+        }
+        result = self.run_auto(answers, lambda answer: False)
+        self.assertEqual(self.calls, ["oracxpred", "old"])
+        self.assertIsNone(result["auto_engine"])
+        self.assertEqual(result["engine"], "Rapide · APIs")
+        self.assertEqual(len(result["auto_attempts"]), 2)
+        self.assertIn("Aucune sélection", result["auto_reason"])
+
+    def test_master_is_never_called_even_when_everything_else_is_empty(self):
+        answers = {
+            "pitch": {"engine": "Pitch Oracle", "recommendations": []},
+            "oracxpred": {"engine": "ORACXPRED", "recommendations": []},
+            "old": {"engine": "Rapide · APIs", "recommendations": []},
+        }
+        self.run_auto(answers, lambda answer: False,
+                      _reliability(**{"1x2": _proven_accuracy()}))
+        self.assertEqual(self.calls, ["pitch", "oracxpred", "old"])
+        self.assertNotIn("master", self.calls)
 
 
 PITCH_ANSWER = {

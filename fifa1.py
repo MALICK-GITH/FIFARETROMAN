@@ -34,7 +34,8 @@ from engine_contest import EngineContestService
 from engine_reconciliation import EngineReconciliationService
 from coupon_engine_router import (
     PredictionEngineError, analyze_for_coupon as route_coupon_engine,
-    is_redundant_total, quorum_ok, rank_for_coupon,
+    analyze_auto as route_auto_engine, is_redundant_total, quorum_ok,
+    rank_for_coupon,
 )
 from relay_odds import resolve_market_quote, resolve_handicap_quote
 from coupon_bookmaker import (
@@ -2064,7 +2065,7 @@ def api_generate_coupon():
         match_count = max(1, min(10, int(payload.get("count", 3))))
         minimum_probability = max(0.0, min(1.0, float(payload.get("risk_threshold", 55)) / 100))
         prediction_engine = str(payload.get("prediction_engine", "old")).strip().lower()
-        if prediction_engine not in {"old", "oracxpred", "master", "pitch"}:
+        if prediction_engine not in {"old", "oracxpred", "master", "pitch", "auto"}:
             raise ValueError("Moteur de prédiction inconnu")
     except (TypeError, ValueError):
         return jsonify(success=False, error="Paramètres de coupon invalides."), 400
@@ -2245,11 +2246,36 @@ def api_generate_coupon():
     # informations, mais une seule habillée trois fois. Une ligne de total est
     # donc retenue une fois par coupon et par ligue.
     taken_totals = set()
+    def pitch_plan_for(match):
+        from league_model_map import league_plan
+        return league_plan(match.get("L") or match.get("LE") or "")
+
+    def pitch_label(match):
+        """Libellé Pitch Oracle reconnu pour la ligue de ce match, ou None."""
+        return (pitch_plan_for(match).get("providers") or {}).get("Pitch Oracle") or None
+
+    pitch_reliability_cache = {}
+
+    def pitch_reliability(match):
+        """Fiabilité que Pitch Oracle déclare lui-même sur la ligue de ce match.
+
+        Le catalogue et les métriques sont mis en cache six heures côté client :
+        cette lecture ne coûte pas une requête par match. Le résultat est en plus
+        mémorisé pour la requête, afin qu'un service muet ne fasse pas payer son
+        délai d'attente à chaque rencontre du même championnat.
+        """
+        import pitch_oracle
+        label = pitch_label(match)
+        if not label:
+            return None
+        if label not in pitch_reliability_cache:
+            pitch_reliability_cache[label] = pitch_oracle.reliability(label)
+        return pitch_reliability_cache[label]
+
     def pitch_predictor(match):
         """Interroge Pitch Oracle seul, avec les cotes réelles du flux Relay."""
-        from league_model_map import league_plan
         import pitch_oracle
-        plan = league_plan(match.get("L") or match.get("LE") or "")
+        plan = pitch_plan_for(match)
         label = (plan.get("providers") or {}).get("Pitch Oracle")
         if not label:
             raise PredictionEngineError(
@@ -2302,6 +2328,32 @@ def api_generate_coupon():
                 "error": reason,
             }
 
+    def price_candidates(match, analysis):
+        """Attache la cote Relay réelle à chaque sélection avant tout filtrage."""
+        rows = analysis.get("recommendations", [])
+        for item in rows:
+            item["book_odds"] = _match_bookmaker_odds(
+                match, item.get("family"), item.get("selection"), item.get("line"))
+        return rows
+
+    def admissible_rows(rows, league_label):
+        """Sélections qui passent le quorum, le seuil, le marché et le doublon."""
+        eligible = [item for item in rows
+                    if quorum_ok(item)
+                    and float(item.get("probability") or 0) >= minimum_probability
+                    and coupon_market_eligible(item, market, auto_type)]
+        usable = [item for item in eligible
+                  if not is_redundant_total(item, league_label, taken_totals)]
+        return eligible, usable
+
+    def record_providers(analysis):
+        for provider in analysis.get("providers", []):
+            if not isinstance(provider, dict):
+                continue
+            name = str(provider.get("name") or "Source")
+            summary = provider_summary.setdefault(name, {"ok": 0, "failed": 0})
+            summary["ok" if provider.get("ok") else "failed"] += 1
+
     # La session SQL tient une connexion Supabase pendant toute la requête.
     # On la rend avant les appels externes, sinon le pool (2+3) sature
     # et la génération répond 500. Les matchs sont analysés un par un :
@@ -2312,58 +2364,59 @@ def api_generate_coupon():
         batch_size = min(3, match_count - len(picks))
         batch = upcoming[offset:offset + batch_size]
         offset += len(batch)
-        results = [analyze_for_coupon(match, prediction_engine) for match in batch]
-        for match, analysis in zip(batch, results):
+        # Auto choisit son moteur match par match : aucune analyse n'est lancée
+        # ici pour lui, sinon « auto » serait passé au routeur comme un moteur.
+        results = ([None] * len(batch) if prediction_engine == "auto"
+                   else [analyze_for_coupon(match, prediction_engine) for match in batch])
+        for match, initial_analysis in zip(batch, results):
             analyzed_count += 1
-            recommendations = analysis.get("recommendations", [])
-            for item in recommendations:
-                item["book_odds"] = _match_bookmaker_odds(
-                    match, item.get("family"), item.get("selection"), item.get("line"))
-            market_candidates = [item for item in recommendations
-                                 if coupon_market_matches(item, market, auto_type)]
-            # Deux sources concordantes, ou une seule qui apporte la preuve
-            # chiffrée de sa valeur sur cette ligue : les deux admitent une jambe.
-            market_candidates_with_quorum = [item for item in market_candidates
-                                              if quorum_ok(item)
-                                              and (item.get("probability") or 0) >= minimum_probability
-                                              and coupon_market_eligible(item, market, auto_type)]
-            # Les moteurs avancés ne couvrent pas tous les marchés. Pour les filtres
-            # absents ou sans sélection admissible, compléter par le moteur partagé.
-            # Le quorum, le seuil de risque et le marché restent vérifiés ensuite.
+            analysis = initial_analysis
+            league_label = str(match.get("L") or match.get("LE") or "")
             used_fallback = False
-            if prediction_engine != "old" and not market_candidates_with_quorum:
-                requested_status = analysis.get("status", "unavailable")
-                fallback_analysis = analyze_for_coupon(match, "old")
-                fallback_candidates = [item for item in fallback_analysis.get("recommendations", [])
-                                       if coupon_market_matches(item, market, auto_type)]
-                if fallback_candidates:
-                    analysis = fallback_analysis
-                    analysis["fallback_used"] = True
-                    analysis["engine"] = "Rapide · APIs (secours explicite)"
-                    analysis["requested_engine"] = prediction_engine
-                    analysis["actual_engine"] = analysis.get("actual_engine") or "old"
-                    analysis["primary_engine_status"] = requested_status
-                    analysis["fallback_reason"] = "aucune sélection admissible du moteur demandé"
-                    recommendations = analysis.get("recommendations", [])
-                    for item in recommendations:
-                        item["book_odds"] = _match_bookmaker_odds(
-                            match, item.get("family"), item.get("selection"), item.get("line"))
-                    used_fallback = True
-            for provider in analysis.get("providers", []):
-                if not isinstance(provider, dict):
-                    continue
-                name = str(provider.get("name") or "Source")
-                summary = provider_summary.setdefault(name, {"ok": 0, "failed": 0})
-                summary["ok" if provider.get("ok") else "failed"] += 1
+            if prediction_engine == "auto":
+                # Un seul moteur par jambe : le premier qui fournit une sélection
+                # admissible gagne, et c'est son nom qui est affiché.
+                analysis = route_auto_engine(
+                    match, market=market, auto_type=auto_type,
+                    reliability=pitch_reliability(match),
+                    analyze=lambda engine: analyze_for_coupon(match, engine),
+                    is_usable=lambda candidate: bool(admissible_rows(
+                        price_candidates(match, candidate), league_label)[1]),
+                )
+                recommendations = price_candidates(match, analysis)
+                record_providers(analysis)
+            else:
+                recommendations = price_candidates(match, analysis)
+                market_candidates = [item for item in recommendations
+                                     if coupon_market_matches(item, market, auto_type)]
+                # Deux sources concordantes, ou une seule qui apporte la preuve
+                # chiffrée de sa valeur sur cette ligue : les deux admettent une jambe.
+                market_candidates_with_quorum = [item for item in market_candidates
+                                                  if quorum_ok(item)
+                                                  and (item.get("probability") or 0) >= minimum_probability
+                                                  and coupon_market_eligible(item, market, auto_type)]
+                # Les moteurs avancés ne couvrent pas tous les marchés. Pour les filtres
+                # absents ou sans sélection admissible, compléter par le moteur partagé.
+                # Le quorum, le seuil de risque et le marché restent vérifiés ensuite.
+                if prediction_engine != "old" and not market_candidates_with_quorum:
+                    requested_status = analysis.get("status", "unavailable")
+                    fallback_analysis = analyze_for_coupon(match, "old")
+                    fallback_candidates = [item for item in fallback_analysis.get("recommendations", [])
+                                           if coupon_market_matches(item, market, auto_type)]
+                    if fallback_candidates:
+                        analysis = fallback_analysis
+                        analysis["fallback_used"] = True
+                        analysis["engine"] = "Rapide · APIs (secours explicite)"
+                        analysis["requested_engine"] = prediction_engine
+                        analysis["actual_engine"] = analysis.get("actual_engine") or "old"
+                        analysis["primary_engine_status"] = requested_status
+                        analysis["fallback_reason"] = "aucune sélection admissible du moteur demandé"
+                        recommendations = price_candidates(match, analysis)
+                        used_fallback = True
+                record_providers(analysis)
             # Une jambe est admissible quand deux sources concordent, ou quand
             # la source unique apporte une preuve statistique mesurée.
-            eligible = [item for item in recommendations
-                        if quorum_ok(item)
-                        and float(item.get("probability") or 0) >= minimum_probability
-                        and coupon_market_eligible(item, market, auto_type)]
-            league_label = str(match.get("L") or match.get("LE") or "")
-            usable = [item for item in eligible
-                      if not is_redundant_total(item, league_label, taken_totals)]
+            eligible, usable = admissible_rows(recommendations, league_label)
             diagnostic_candidates = [item for item in recommendations
                                      if coupon_market_matches(item, market, auto_type)]
             max_provider_count = max((int(item.get("provider_count", 0) or 0)
@@ -2387,6 +2440,13 @@ def api_generate_coupon():
                                      "de la même ligue")
             else:
                 diagnostic_reason = "marché disponible et consensus admissible"
+            reason = (analysis.get("error") or analysis.get("unavailable_reason")
+                      or diagnostic_reason)
+            if (analysis.get("auto_reason") and not usable
+                    and analysis.get("auto_engine") is None):
+                # Pour Auto, la cause utile est le parcours des moteurs, pas le
+                # dernier constat du moteur large.
+                reason = f"{analysis['auto_reason']} · {reason}"
             market_diagnostics.append({
                 "match_id": str(match.get("I")),
                 "home": str(match.get("O1") or ""),
@@ -2396,14 +2456,16 @@ def api_generate_coupon():
                 "provider_total": max((int(item.get("provider_total", 0) or 0)
                                         for item in diagnostic_candidates), default=0),
                 "status": "available" if usable else "unavailable",
-                "reason": (analysis.get("error") or analysis.get("unavailable_reason")
-                           or diagnostic_reason),
-                "requested_engine": analysis.get("requested_engine", prediction_engine),
+                "reason": reason,
+                "requested_engine": prediction_engine,
                 "actual_engine": analysis.get("actual_engine"),
                 "fallback_used": bool(analysis.get("fallback_used")),
                 "analysis_status": analysis.get("status", "unavailable"),
                 "primary_engine_status": analysis.get("primary_engine_status"),
                 "fallback_reason": analysis.get("fallback_reason"),
+                "auto_engine": analysis.get("auto_engine"),
+                "auto_reason": analysis.get("auto_reason"),
+                "auto_attempts": analysis.get("auto_attempts"),
             })
             if not usable:
                 continue
@@ -2507,8 +2569,10 @@ def api_generate_coupon():
                               f"{int(selected.get('provider_total') or 0)}"
                               if selected.get("provider_total") else None),
                 "prediction_engine": analysis.get("engine") or prediction_engine,
-                "requested_engine": analysis.get("requested_engine", prediction_engine),
+                "requested_engine": prediction_engine,
                 "actual_engine": analysis.get("actual_engine"),
+                "auto_engine": analysis.get("auto_engine"),
+                "auto_reason": analysis.get("auto_reason"),
                 "fallback_used": bool(analysis.get("fallback_used") or used_fallback),
                 "analysis_generated_at": analysis.get("generated_at"),
                 "analysis_data_timestamp": analysis.get("data_timestamp"),
@@ -2522,10 +2586,26 @@ def api_generate_coupon():
         if len(picks) >= match_count:
             break
     picks = picks[:match_count]
+    # Répartition réelle des moteurs sur les jambes retenues : avec Auto, un même
+    # coupon peut mêler Pitch Oracle et le consensus, et le coupon doit le dire.
+    engine_mix = {}
+    for pick in picks:
+        engine_key = str(pick.get("actual_engine") or "")
+        if not engine_key or engine_key == "auto":
+            continue
+        row = engine_mix.setdefault(engine_key, {
+            "engine": engine_key, "label": pick.get("prediction_engine") or engine_key,
+            "legs": 0})
+        row["legs"] += 1
     engine_trace = {
         "requested_engine": prediction_engine,
         "actual_engines": sorted({pick.get("actual_engine") for pick in picks
                                    if pick.get("actual_engine")}),
+        "engine_mix": sorted(engine_mix.values(),
+                             key=lambda row: (-row["legs"], row["engine"])),
+        "auto_routes": [{"match_id": row["match_id"], "engine": row.get("auto_engine"),
+                         "reason": row.get("auto_reason")}
+                        for row in market_diagnostics if row.get("auto_attempts")],
         "fallback_used": any(bool(row.get("fallback_used")) for row in market_diagnostics),
         "analysis_statuses": {
             status: sum(1 for row in market_diagnostics if row.get("analysis_status") == status)

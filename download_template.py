@@ -85,7 +85,7 @@ DOWNLOAD_TEMPLATE = r'''<!doctype html>
       <p>Matchs en direct, coupons Luna, suivi des prédictions, alertes push et neuf thèmes, du clair Ivoire au sombre Graphite : retrouvez tout ORACXPRED dans une application Android légère et rapide.</p>
       <div class="meta">
         <span class="pill">Version {{ app_version }}</span>
-        <span class="pill new">Nouveau : quatre thèmes de plus</span>
+        <span class="pill new">Nouveau : le moteur Auto</span>
         <span class="pill">Android 7.0+</span>
         {% if app_size_mb %}<span class="pill">{{ app_size_mb }} Mo</span>{% endif %}
         {% if app_updated %}<span class="pill">Mise à jour {{ app_updated }}</span>{% endif %}
@@ -114,7 +114,7 @@ DOWNLOAD_TEMPLATE = r'''<!doctype html>
         <div class="feature"><b>Mise à jour intégrée</b><small>Téléchargement et installation depuis l'application.</small></div>
         <div class="feature"><b>Neuf apparences</b><small>Automatique, Clair, Ivoire, Ardoise, Sombre, Mars, Aurores, Forêt et Graphite.</small></div>
       </div>
-      <div class="status">✔ Quatre nouveaux thèmes depuis la 1.5.45, dans Paramètres → Apparence.</div>
+      <div class="status">✔ Moteur Auto depuis la 1.5.46 : le coupon choisit Pitch Oracle, le précis ou le rapide match par match, et nomme le moteur retenu sur chaque jambe.</div>
     </section>
 
     {% if app_notes %}
