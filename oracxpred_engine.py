@@ -968,11 +968,12 @@ class OracxpredSystem:
         from patterno_api import team_slug
         from league_model_map import league_plan
 
-        # Chaque fournisseur reçoit l'intitulé publié par son catalogue pour cette
-        # ligue : avec le libellé brut du flux, il répond un modèle global.
+        # Les fournisseurs qui publient un catalogue reçoivent leur libellé dédié
+        # ci-dessous. ORACXPRED/MASTER ne publie pas de catalogue dans ce projet :
+        # ne pas lui envoyer le libellé d'un fournisseur tiers (canonical).
         plan = league_plan(league)
         labels = plan["providers"]
-        match_league = plan["canonical"] or league
+        match_league = league
 
         def fetch_patterno():
             return self.clients.query_patterno(team_slug(home_slug), team_slug(away_slug))

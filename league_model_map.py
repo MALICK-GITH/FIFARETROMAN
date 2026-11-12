@@ -60,7 +60,11 @@ _EXTRA_ALIASES = (
 # sont interrogés puis validés sur leur propre réponse.
 # Pitch Oracle renvoie un 404 sur une ligue qu'il n'a pas entraînée : son
 # catalogue est donc un filtre, pas une indication.
-_GATED_PROVIDERS = ("Score League IA", "FIFA Guru", "Pitch Oracle")
+# Pour ces fournisseurs, le libellé envoyé doit venir de leur propre catalogue.
+# FURY publie bien un catalogue : ne pas le traiter comme un fournisseur sans
+# catalogue, car un libellé choisi chez un autre modèle peut déclencher son
+# modèle global/fallback.
+_GATED_PROVIDERS = ("Score League IA", "FIFA Guru", "FURY X1", "Pitch Oracle")
 
 _CATALOG_LOCK = threading.Lock()
 _CATALOGS = {}
@@ -238,10 +242,12 @@ def league_plan(feed_league):
         providers[provider] = label
         if not label:
             skipped[provider] = f"Ligue absente du catalogue {provider}"
-    # Sans catalogue public exploitable, ces modèles sont interrogés puis validés
-    # sur leur propre réponse (équipes reconnues, ligue reconnue).
-    for provider in ("Patterno", "ParityAI", "FURY X1"):
-        providers.setdefault(provider, canonical)
+    # Patterno ne reçoit pas de ligue : il résout les équipes en slugs dans son
+    # propre catalogue. ParityAI n'a pas de catalogue de ligues documenté ici ;
+    # lui transmettre le nom original du flux évite de lui imposer le libellé
+    # sélectionné dans le catalogue d'un fournisseur tiers.
+    providers["Patterno"] = feed_league
+    providers["ParityAI"] = feed_league
     return {
         "league": feed_league,
         "canonical": canonical,
