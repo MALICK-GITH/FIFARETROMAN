@@ -39,6 +39,7 @@ _TRANSLATIONS = (
     ("championnat du monde", "World Championship"),
     ("championship du monde", "World Championship"),
     ("ligue des champions", "Champions League"),
+    ("ligue europa", "Europe League"),
     ("ligue europeenne", "Europa League"),
     ("ligue de conference", "Conference League"),
     ("superligue", "Superleague"),
@@ -224,6 +225,30 @@ def _candidates(feed_league):
     return candidates
 
 
+def _published_labels(feed_league, catalog, canonical=None):
+    """Every catalog label able to serve this feed league, in candidate order.
+
+    Un même championnat peut être publié deux fois, en français et en anglais,
+    avec des modèles différents. Garder les deux permet de choisir celui qui
+    porte la preuve du marché demandé au lieu du premier libellé trouvé.
+    """
+    labels, seen = [], set()
+    candidates = _candidates(feed_league) + ([canonical] if canonical else [])
+    for candidate in candidates:
+        label = catalog.get(_key(candidate)) if catalog else None
+        if label and label not in seen:
+            seen.add(label)
+            labels.append(label)
+    return labels
+
+
+def pitch_labels(feed_league):
+    """Pitch Oracle labels that can serve this league, primary label first."""
+    catalogs, _unavailable = _catalogs()
+    return _published_labels(feed_league, catalogs.get("Pitch Oracle") or {},
+                             canonical_league(feed_league))
+
+
 def league_plan(feed_league):
     """Describe which providers can serve this league and with which label."""
     feed_league = str(feed_league or "").strip()
@@ -231,14 +256,18 @@ def league_plan(feed_league):
     canonical = canonical_league(feed_league)
     providers = {}
     skipped = {}
+    pitch_labels_found = []
     for provider in _GATED_PROVIDERS:
         if provider in unavailable:
             providers[provider] = canonical
             continue
         catalog = catalogs.get(provider) or {}
-        candidates = _candidates(feed_league) + [canonical]
-        label = next((catalog[_key(candidate)] for candidate in candidates
-                      if _key(candidate) in catalog), None)
+        if provider == "Pitch Oracle":
+            pitch_labels_found = _published_labels(feed_league, catalog, canonical)
+            label = pitch_labels_found[0] if pitch_labels_found else None
+        else:
+            label = next((catalog[_key(candidate)] for candidate in _candidates(feed_league)
+                          if _key(candidate) in catalog), None)
         providers[provider] = label
         if not label:
             skipped[provider] = f"Ligue absente du catalogue {provider}"
@@ -253,5 +282,6 @@ def league_plan(feed_league):
         "canonical": canonical,
         "known": any(providers.get(provider) for provider in _GATED_PROVIDERS),
         "providers": providers,
+        "pitch_labels": pitch_labels_found,
         "skipped": skipped,
     }

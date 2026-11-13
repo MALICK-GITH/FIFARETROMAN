@@ -316,5 +316,49 @@ class LeagueCatalogTests(unittest.TestCase):
                           .get("Pitch Oracle"))
 
 
+class PitchLabelCatalogTests(unittest.TestCase):
+    """Un même championnat peut être publié sous plusieurs libellés.
+
+    Les deux entrées gardent des modèles distincts : il faut donc toutes les
+    conserver jusqu'au choix par marché, au lieu de s'arrêter au premier libellé
+    trouvé dans le catalogue.
+    """
+
+    def setUp(self):
+        import league_model_map
+        self.map = league_model_map
+
+    def catalog(self, *names):
+        return {self.map._key(name): name for name in names}
+
+    def test_the_french_label_and_its_translation_are_both_kept(self):
+        catalog = self.catalog("FC 26. Championnat d'Espagne", "FC 26. Spain Championship")
+        self.assertEqual(self.map._published_labels("FC 26. Championnat d'Espagne", catalog),
+                         ["FC 26. Championnat d'Espagne", "FC 26. Spain Championship"])
+
+    def test_ligue_europa_resolves_to_the_published_europe_league(self):
+        catalog = self.catalog("FC 26. Europe League")
+        self.assertEqual(self.map._published_labels("FC 26. Ligue Europa", catalog),
+                         ["FC 26. Europe League"])
+
+    def test_a_translated_only_league_is_still_reachable(self):
+        catalog = self.catalog("FC 25. Italy Championship")
+        self.assertEqual(self.map._published_labels("FC 25. Championnat d'Italie", catalog),
+                         ["FC 25. Italy Championship"])
+
+    def test_league_plan_publishes_every_pitch_label(self):
+        from unittest import mock
+        catalogs = {"Pitch Oracle": self.catalog(
+            "FC 26. Championnat d'Espagne", "FC 26. Spain Championship")}
+        with mock.patch.object(self.map, "_catalogs", return_value=(catalogs, set())), \
+                mock.patch.object(self.map, "canonical_league",
+                                  return_value="FC 26. Spain Championship"):
+            plan = self.map.league_plan("FC 26. Championnat d'Espagne")
+        self.assertEqual(plan["pitch_labels"],
+                         ["FC 26. Championnat d'Espagne", "FC 26. Spain Championship"])
+        self.assertEqual(plan["providers"]["Pitch Oracle"],
+                         "FC 26. Championnat d'Espagne")
+
+
 if __name__ == "__main__":
     unittest.main()

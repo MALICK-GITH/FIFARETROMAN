@@ -3,7 +3,7 @@ import unittest
 from coupon_engine_router import (
     PredictionEngineError, analyze_auto, analyze_for_coupon, auto_engine_note,
     auto_engine_order, is_redundant_total, pitch_market_for_filter, pitch_supports,
-    quorum_ok, rank_for_coupon,
+    prefer_pitch_label, quorum_ok, rank_for_coupon,
 )
 
 
@@ -493,6 +493,52 @@ class PitchOracleEngineTests(unittest.TestCase):
     def old_style(self, _match):
         return {"recommendations": [{"family": "1X2", "selection": "home",
                                      "probability": 0.6}], "providers": []}
+
+
+class PitchLabelChoiceTests(unittest.TestCase):
+    """Le même championnat peut être publié sous deux libellés, deux modèles."""
+
+    FRENCH = "FC 26. Championnat d'Espagne"
+    ENGLISH = "FC 26. Spain Championship"
+
+    def reliability(self, n_matches, *proven):
+        markets = {name: {"reliable": True, "available": True} for name in proven}
+        markets.update({name: {"reliable": False, "available": True}
+                        for name in ("1x2", "total", "odd_even", "exact_score")
+                        if name not in proven})
+        return {"n_matches": n_matches, "markets": markets}
+
+    def choose(self, market, table):
+        return prefer_pitch_label([self.FRENCH, self.ENGLISH], market, table.get)
+
+    def test_1x2_goes_to_the_twin_that_proves_it(self):
+        table = {self.FRENCH: self.reliability(81),
+                 self.ENGLISH: self.reliability(4980, "1x2")}
+        self.assertEqual(self.choose("1x2", table), self.ENGLISH)
+
+    def test_exact_score_goes_to_the_only_twin_that_proves_it(self):
+        table = {self.FRENCH: self.reliability(81, "exact_score"),
+                 self.ENGLISH: self.reliability(4980, "1x2")}
+        self.assertEqual(self.choose("exact_score", table), self.FRENCH)
+
+    def test_any_market_prefers_the_broader_proof(self):
+        table = {self.FRENCH: self.reliability(81, "exact_score"),
+                 self.ENGLISH: self.reliability(4980, "1x2")}
+        self.assertEqual(self.choose("*", table), self.ENGLISH)
+
+    def test_without_any_proof_the_larger_training_wins(self):
+        table = {self.FRENCH: self.reliability(81),
+                 self.ENGLISH: self.reliability(4980)}
+        self.assertEqual(self.choose("1x2", table), self.ENGLISH)
+
+    def test_a_single_label_needs_no_service_call(self):
+        calls = []
+        chosen = prefer_pitch_label([self.FRENCH], "1x2", calls.append)
+        self.assertEqual(chosen, self.FRENCH)
+        self.assertEqual(calls, [])
+
+    def test_missing_reliability_keeps_the_catalog_order(self):
+        self.assertEqual(self.choose("1x2", {}), self.FRENCH)
 
 
 if __name__ == "__main__":

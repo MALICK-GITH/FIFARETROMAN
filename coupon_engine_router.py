@@ -324,6 +324,41 @@ def pitch_supports(market: Any, auto_type: Any, reliability: Any) -> bool:
     return _pitch_market_proof(markets.get(wanted)) is not None
 
 
+def prefer_pitch_label(labels: Any, market: Any, reliability_for: Callable[[str], Any]) -> Optional[str]:
+    """Pick the duplicate catalog label that proves the requested market.
+
+    Le service publie parfois deux modèles pour la même compétition (« FC 26.
+    Championnat d'Espagne » et « FC 26. Spain Championship »). Le second peut
+    porter la preuve backtest que le premier n'a pas. Le choix se fait par
+    marché : la preuve demandée d'abord, puis le nombre de marchés prouvés,
+    puis la taille d'entraînement. À égalité, l'ordre du catalogue est conservé.
+    """
+    rows = [str(label) for label in (labels or []) if label]
+    if not rows:
+        return None
+    if len(rows) == 1:
+        return rows[0]
+
+    def score(label):
+        reliability = reliability_for(label) or {}
+        markets = reliability.get("markets") if isinstance(reliability, dict) else None
+        markets = markets if isinstance(markets, dict) else {}
+        proven = [name for name, block in markets.items()
+                  if isinstance(block, dict) and block.get("reliable")]
+        target_ok = bool(proven) if market == "*" else market in proven
+        try:
+            size = int(reliability.get("n_matches") or 0)
+        except (TypeError, ValueError, AttributeError):
+            size = 0
+        return (1 if target_ok else 0, len(proven), size)
+
+    best = rows[0]
+    for label in rows[1:]:
+        if score(label) > score(best):
+            best = label
+    return best
+
+
 def auto_engine_order(market: Any, auto_type: Any, reliability: Any) -> list:
     """Engines Auto may use on one fixture, best tool first.
 

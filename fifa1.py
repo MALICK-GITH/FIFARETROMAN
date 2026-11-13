@@ -34,7 +34,8 @@ from engine_contest import EngineContestService
 from engine_reconciliation import EngineReconciliationService
 from coupon_engine_router import (
     PredictionEngineError, analyze_for_coupon as route_coupon_engine,
-    analyze_auto as route_auto_engine, is_redundant_total, quorum_ok,
+    analyze_auto as route_auto_engine, is_redundant_total,
+    pitch_market_for_filter, prefer_pitch_label, quorum_ok,
     rank_for_coupon,
 )
 from relay_odds import resolve_market_quote
@@ -2286,34 +2287,41 @@ def api_generate_coupon():
         from league_model_map import league_plan
         return league_plan(match.get("L") or match.get("LE") or "")
 
-    def pitch_label(match):
-        """Libellé Pitch Oracle reconnu pour la ligue de ce match, ou None."""
-        return (pitch_plan_for(match).get("providers") or {}).get("Pitch Oracle") or None
-
     pitch_reliability_cache = {}
 
-    def pitch_reliability(match):
-        """Fiabilité que Pitch Oracle déclare lui-même sur la ligue de ce match.
-
-        Le catalogue et les métriques sont mis en cache six heures côté client :
-        cette lecture ne coûte pas une requête par match. Le résultat est en plus
-        mémorisé pour la requête, afin qu'un service muet ne fasse pas payer son
-        délai d'attente à chaque rencontre du même championnat.
-        """
-        import pitch_oracle
-        label = pitch_label(match)
-        if not label:
-            return None
+    def pitch_reliability_of(label):
+        """Fiabilité déclarée par le service pour un libellé de ligue."""
         if label not in pitch_reliability_cache:
+            import pitch_oracle
             pitch_reliability_cache[label] = pitch_oracle.reliability(label)
         return pitch_reliability_cache[label]
+
+    def pitch_label(match):
+        """Libellé Pitch Oracle le mieux prouvé pour le marché demandé.
+
+        Le service publie parfois le même championnat sous deux noms, avec deux
+        modèles. On garde celui qui prouve le marché du filtre ; sinon le plus
+        gros entraînement. Aucun marché absent de l'API n'est sollicité : la
+        table des filtres a déjà écarté les autres.
+        """
+        plan = pitch_plan_for(match)
+        labels = plan.get("pitch_labels") or []
+        if not labels:
+            return (plan.get("providers") or {}).get("Pitch Oracle") or None
+        wanted = pitch_market_for_filter(market, auto_type) or "*"
+        return prefer_pitch_label(labels, wanted, pitch_reliability_of)
+
+    def pitch_reliability(match):
+        """Fiabilité déclarée pour le modèle Pitch Oracle retenu sur ce match."""
+        label = pitch_label(match)
+        return pitch_reliability_of(label) if label else None
 
     def pitch_predictor(match):
         """Interroge Pitch Oracle seul, avec les cotes réelles du flux Relay."""
         import pitch_oracle
-        plan = pitch_plan_for(match)
-        label = (plan.get("providers") or {}).get("Pitch Oracle")
+        label = pitch_label(match)
         if not label:
+            plan = pitch_plan_for(match)
             raise PredictionEngineError(
                 (plan.get("skipped") or {}).get("Pitch Oracle")
                 or "Ligue non reconnue par Pitch Oracle")
@@ -2332,7 +2340,7 @@ def api_generate_coupon():
         # seulement à choisir une jambe.
         raw = dict(raw)
         raw["_detail"] = pitch_oracle.describe(raw, match)
-        raw["_detail"]["reliability"] = pitch_oracle.reliability(label)
+        raw["_detail"]["reliability"] = pitch_reliability_of(label)
         raw["_detail"]["odds_used"] = pitch_oracle.odds_payload(match)
         return raw
 
