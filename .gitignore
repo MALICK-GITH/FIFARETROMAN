@@ -27,3 +27,7 @@ backups/
 
 # Fichier local contenant le secret des crons (ne jamais versionner)
 cron-job-org.txt
+
+# Outils téléchargés et images extraites des maquettes : régénérables (~180 Mo)
+android-app/design/.tools/
+android-app/design/clip-frames/
