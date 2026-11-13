@@ -189,7 +189,7 @@
 
 #### Déploiement
 - **Plateforme :** Render
-- **URL :** https://fifaretroman.onrender.com
+- **URL :** https://fifaoracxpredorizon.onrender.com
 - **Base de données :** SQLite (local) / PostgreSQL (Supabase)
 - **Cron :** cron-job.org pour tâches planifiées
 

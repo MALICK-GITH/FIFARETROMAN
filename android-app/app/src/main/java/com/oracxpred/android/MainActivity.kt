@@ -82,7 +82,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import javax.net.ssl.SSLException
 
-internal const val SERVER_ORIGIN = "https://fifaretroman-53gf.onrender.com"
+internal const val SERVER_ORIGIN = "https://fifaoracxpredorizon.onrender.com"
 private const val REQUEST_EXPORT = 4817
 private const val REQUEST_PROFILE_IMAGE = 4818
 private const val MAX_PROFILE_PHOTO_BYTES = 5 * 1024 * 1024
@@ -1912,7 +1912,7 @@ class MainActivity : Activity() {
         }
         val direct = raw.takeIf { it.startsWith("https://", true) || it.startsWith("http://", true) }
             ?.let { runCatching { URL(it).host.lowercase(java.util.Locale.ROOT) to it }.getOrNull() }
-        if (direct != null && direct.first in setOf("fifaretroman-53gf.onrender.com", "888starz.bet", "www.888starz.bet", "logo-shield-buddy.lovable.app")) return direct.second
+        if (direct != null && direct.first in setOf("fifaoracxpredorizon.onrender.com", "888starz.bet", "www.888starz.bet", "logo-shield-buddy.lovable.app")) return direct.second
         var file = raw.replace('\\', '/').substringAfterLast('/').takeIf { it.matches(Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")) }
         if (file.isNullOrBlank() && idKey != null) {
             val id = match.optString(idKey).takeIf { it.matches(Regex("[1-9][0-9]{0,11}")) }
@@ -2012,7 +2012,7 @@ class MainActivity : Activity() {
     private fun downloadLogo(value: String): android.graphics.Bitmap? = runCatching<Bitmap?> {
         val target = if (value.startsWith("/")) URL(SERVER_ORIGIN.trimEnd('/') + value) else URL(value)
         val host = target.host.lowercase(java.util.Locale.ROOT)
-        require(host == "fifaretroman-53gf.onrender.com" || host == "logo-shield-buddy.lovable.app" || host == "888starz.bet" || host == "www.888starz.bet")
+        require(host == "fifaoracxpredorizon.onrender.com" || host == "logo-shield-buddy.lovable.app" || host == "888starz.bet" || host == "www.888starz.bet")
         val connection = (target.openConnection() as HttpURLConnection).apply { connectTimeout = 1500; readTimeout = 2500; instanceFollowRedirects = true; setRequestProperty("User-Agent", "ORACXPRED-Android/1.3"); setRequestProperty("Accept", "image/*") }
         try {
             if (connection.responseCode !in 200..299) return@runCatching null

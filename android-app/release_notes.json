@@ -1,4 +1,8 @@
 {
+  "1.5.51": [
+    "L'application joint le nouveau serveur fifaoracxpredorizon.onrender.com : matchs, analyses, coupons et notifications refonctionnent",
+    "Mise à jour obligatoire : l'ancien serveur fifaretroman-53gf.onrender.com est hors service, donc seuls les comptes à jour reçoivent les données et les alertes"
+  ],
   "1.5.50": [
     "Chaque jambe du coupon exige désormais une cote 888starz réellement publiée ; les totaux par équipe sont cotés au lieu d'être rejetés",
     "Exception assumée : Pair/Impair et Score exact réapparaissent avec la cote modèle, signalée avant la confirmation, car 888starz ne publie pas ces marchés",

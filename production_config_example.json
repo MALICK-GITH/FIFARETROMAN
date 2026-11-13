@@ -6,8 +6,8 @@
   
   "app": {
     "name": "FIFA Betting",
-    "domain": "fifaretroman.onrender.com",
-    "url": "https://fifaretroman.onrender.com",
+    "domain": "fifaoracxpredorizon.onrender.com",
+    "url": "https://fifaoracxpredorizon.onrender.com",
     "secret_key": "CHANGEZ_CECI_POUR_UN_SECRET_GENERE_ALEATOIREMENT"
   },
   
@@ -24,13 +24,13 @@
   "cron": {
     "secret": "CHANGEZ_CECI_POUR_UN_SECRET_LONG_ET_COMPLEXE",
     "endpoints": {
-      "health": "https://fifaretroman.onrender.com/cron/health",
-      "sync_matches": "https://fifaretroman.onrender.com/cron/sync-matches",
-      "update_results": "https://fifaretroman.onrender.com/cron/update-results",
-      "settle_pending": "https://fifaretroman.onrender.com/cron/settle-pending",
-      "collect_matches": "https://fifaretroman.onrender.com/cron/collect-matches",
-      "cleanup": "https://fifaretroman.onrender.com/cron/cleanup",
-      "stats": "https://fifaretroman.onrender.com/cron/stats"
+      "health": "https://fifaoracxpredorizon.onrender.com/cron/health",
+      "sync_matches": "https://fifaoracxpredorizon.onrender.com/cron/sync-matches",
+      "update_results": "https://fifaoracxpredorizon.onrender.com/cron/update-results",
+      "settle_pending": "https://fifaoracxpredorizon.onrender.com/cron/settle-pending",
+      "collect_matches": "https://fifaoracxpredorizon.onrender.com/cron/collect-matches",
+      "cleanup": "https://fifaoracxpredorizon.onrender.com/cron/cleanup",
+      "stats": "https://fifaoracxpredorizon.onrender.com/cron/stats"
     }
   },
   
