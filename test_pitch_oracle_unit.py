@@ -6,6 +6,7 @@ la disponibilité du service.
 """
 
 import unittest
+from unittest import mock
 
 import pitch_oracle
 import relay_odds
@@ -298,22 +299,36 @@ class TransportTests(unittest.TestCase):
 
 
 class LeagueCatalogTests(unittest.TestCase):
+    """Le plan de ligue se lit dans un catalogue fourni, sans appel réseau."""
+
+    def setUp(self):
+        import league_model_map
+        self.map = league_model_map
+
+    def plan(self, feed, labels, canonical):
+        catalogs = {"Pitch Oracle": {self.map._key(name): name for name in labels}}
+        with mock.patch.object(self.map, "_catalogs", return_value=(catalogs, set())), \
+                mock.patch.object(self.map, "canonical_league", return_value=canonical):
+            return self.map.league_plan(feed)
+
     def test_only_a_league_the_service_can_answer_is_declared_known(self):
-        from league_model_map import league_plan
-        self.assertEqual(league_plan("FC 24. 4x4. Championnat d'Angleterre")["known"], True)
-        self.assertEqual(league_plan("FIFA18. Penalty")["known"], False)
+        self.assertTrue(self.plan("FC 24. 4x4. Championnat d'Angleterre",
+                                  ["FC 24. 4x4. England Championship"],
+                                  "FC 24. 4x4. England Championship")["known"])
+        self.assertFalse(self.plan("FIFA18. Penalty", ["FC 26. Spain Championship"],
+                                   "FIFA18. Penalty")["known"])
 
     def test_a_french_feed_label_is_translated_back_for_the_service(self):
-        from league_model_map import league_plan
-        plan = league_plan("FC 25. Championnat d'Italie")
+        plan = self.plan("FC 25. Championnat d'Italie",
+                         ["FC 25. Italy Championship"], "FC 25. Italy Championship")
         self.assertEqual(plan["providers"].get("Pitch Oracle"),
                          "FC 25. Italy Championship")
         self.assertTrue(plan["known"])
 
     def test_a_league_outside_the_catalog_is_declared_unknown_not_guessed(self):
-        from league_model_map import league_plan
-        self.assertIsNone(league_plan("Championnat d'Angleterre D9").get("providers", {})
-                          .get("Pitch Oracle"))
+        plan = self.plan("Championnat d'Angleterre D9", ["FC 26. Spain Championship"],
+                         "Championnat d'Angleterre D9")
+        self.assertIsNone(plan.get("providers", {}).get("Pitch Oracle"))
 
 
 class PitchLabelCatalogTests(unittest.TestCase):
@@ -347,7 +362,6 @@ class PitchLabelCatalogTests(unittest.TestCase):
                          ["FC 25. Italy Championship"])
 
     def test_league_plan_publishes_every_pitch_label(self):
-        from unittest import mock
         catalogs = {"Pitch Oracle": self.catalog(
             "FC 26. Championnat d'Espagne", "FC 26. Spain Championship")}
         with mock.patch.object(self.map, "_catalogs", return_value=(catalogs, set())), \
