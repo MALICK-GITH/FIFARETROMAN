@@ -131,7 +131,9 @@ internal object CouponImageRenderer {
         val selectedLine = if (line != null && market.lowercase(Locale.ROOT).contains("handicap")) {
             val numeric = line.replace(',', '.').toDoubleOrNull()
             val prefix = if (numeric != null && numeric > 0) "+" else ""
-            " (${prefix}${numeric?.let(::number) ?: line})"
+            val bare = "(${prefix}${numeric?.let(::number) ?: line})"
+            // La sélection du serveur peut déjà porter la ligne : ne pas l'écrire deux fois.
+            if (selection.contains(bare) || selection.contains(bare.replace('.', ','))) "" else " $bare"
         } else ""
         drawEllipsized(
             canvas,

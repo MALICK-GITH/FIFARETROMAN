@@ -1,4 +1,8 @@
 {
+  "1.5.52": [
+    "L’image du coupon n’écrit plus deux fois le handicap : « Barcelone (+1.5) » reste unique, sur l’application comme sur le site",
+    "Dans la galerie, un coupon de plusieurs jambes annonce ce qu’il fait : « Voir le 1er match » ouvre la première jambe, pas l’ensemble du coupon"
+  ],
   "1.5.51": [
     "L'application joint le nouveau serveur fifaoracxpredorizon.onrender.com : matchs, analyses, coupons et notifications refonctionnent",
     "Mise à jour obligatoire : l'ancien serveur fifaretroman-53gf.onrender.com est hors service, donc seuls les comptes à jour reçoivent les données et les alertes"

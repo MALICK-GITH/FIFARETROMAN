@@ -4847,13 +4847,18 @@ class MainActivity : Activity() {
         }
         val filters = meta.optJSONObject("filters")
         val canFollowCoupon = code.isNotBlank() && hasSession()
+        // Un coupon de plusieurs jambes n'a pas « un » match : la fiche n'en
+        // ouvre qu'un, l'intitulé doit le dire au lieu de promettre l'ensemble.
+        val multiLeg = meta.optInt("legs", 1) > 1
+        val matchTitle = if (multiLeg) "Voir le 1er match" else "Voir le match"
+        val matchSubtitle = if (multiLeg) "Cotes et informations de la première jambe" else "Cotes et informations du match"
         when {
             canFollowCoupon -> card.addView(actionButton("Ouvrir mes coupons") { showHistory() }, fullWidth().also { it.topMargin = dp(10) })
-            matchId.isNotBlank() -> card.addView(actionButton("Voir le match") { openGalleryMatch(matchId) }, fullWidth().also { it.topMargin = dp(10) })
+            matchId.isNotBlank() -> card.addView(actionButton(matchTitle) { openGalleryMatch(matchId) }, fullWidth().also { it.topMargin = dp(10) })
         }
         val rows = mutableListOf<View>()
         if (canFollowCoupon && matchId.isNotBlank()) {
-            rows.add(menuRow(R.drawable.ic_eye, "Voir le match", "Cotes et informations du match") { openGalleryMatch(matchId) })
+            rows.add(menuRow(R.drawable.ic_eye, matchTitle, matchSubtitle) { openGalleryMatch(matchId) })
         }
         if (filters != null && filters.length() > 0) {
             rows.add(menuRow(R.drawable.ic_filter, "Rejouer ces filtres", "Pré-remplir le coupon avec les réglages enregistrés") {
