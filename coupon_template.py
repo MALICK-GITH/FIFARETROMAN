@@ -178,7 +178,9 @@ COUPON_TEMPLATE = r'''<!doctype html>
     const select=document.createElement('select');
     select.setAttribute('aria-label','Choisir le bookmaker du code');
     select.style.cssText='min-height:38px;padding:8px 10px;border:1px solid #e5e7f1;border-radius:10px;background:#fff;color:#38435c;font:800 11px Arial;cursor:pointer';
-    [['888starz','Code 888starz'],['1xbet','Code 1xBet']].forEach(([value,label])=>{const option=document.createElement('option');option.value=value;option.textContent=label;select.append(option)});
+    const brands=[['888starz','888starz'],['1xbet','1xBet'],['coldbet','Coldbet'],['paripesa','Paripesa']];
+    brands.forEach(([value,label])=>{const option=document.createElement('option');option.value=value;option.textContent='Code '+label;select.append(option)});
+    const brandLabel=key=>{const row=brands.find(item=>item[0]===key);return row?row[1]:key};
     const button=makeNode('button','','Créer le code bookmaker');button.type='button';
     const copy=makeNode('button','','Copier le code');copy.type='button';copy.hidden=true;
     const output=makeNode('div','pick-league','');output.style.cssText='display:none;width:100%;margin-top:2px;padding:12px;border-radius:12px;background:#f5f7ff;border:1px solid #e5e7f1;color:#38435c;font-size:11px;line-height:1.8';
@@ -192,11 +194,11 @@ COUPON_TEMPLATE = r'''<!doctype html>
         if(!response.ok||!payload.success)throw new Error(response.status===429?'Trop de demandes. Patientez une minute avant de recréer un code.':(payload.error||'Le bookmaker n’a pas renvoyé de code.'));
         lastCode=payload.code;
         output.replaceChildren();
-        output.append(makeNode('div','','Code '+payload.bookmaker+' · '+payload.matches_count+' sélection'+(payload.matches_count>1?'s':'')));
+        output.append(makeNode('div','','Code '+brandLabel(payload.bookmaker)+' · '+payload.matches_count+' sélection'+(payload.matches_count>1?'s':'')));
         const code=makeNode('strong','',payload.code);code.style.cssText='display:block;margin:6px 0;font-size:24px;letter-spacing:.16em;color:#5364c9';
         output.append(code);
         output.append(makeNode('div','','Serveur : '+payload.host_used+' · partenaire '+payload.partner));
-        output.append(makeNode('div','','Collez ce code dans l’application '+payload.bookmaker+' avant la fin des matchs.'));
+        output.append(makeNode('div','','Collez ce code dans l’application '+brandLabel(payload.bookmaker)+' avant la fin des matchs.'));
         copy.hidden=false;
       }catch(error){output.replaceChildren(makeNode('div','generated-error',error.message||'Création du code impossible.'))}
       finally{button.disabled=false;button.textContent='Recréer le code'}

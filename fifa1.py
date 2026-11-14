@@ -2759,7 +2759,8 @@ def api_generate_coupon():
 @app.route('/api/coupon/<string:code>/bookmaker-code', methods=['POST'])
 @limiter.limit("5 per minute")
 def api_coupon_bookmaker_code(code):
-    """Transforme un coupon confirmé en code partageable 888starz / 1xBet."""
+    """Transforme un coupon confirmé en code partageable sur l'une des quatre
+    marques 1xPlatform : 888starz, 1xBet, Coldbet ou Paripesa."""
     user = get_current_user()
     if not user or not user.is_active:
         return jsonify(success=False,
@@ -2800,7 +2801,8 @@ def api_coupon_bookmaker_code(code):
 @app.route('/api/match/<string:match_id>/bookmaker-code', methods=['POST'])
 @limiter.limit("5 per minute")
 def api_match_bookmaker_code(match_id):
-    """Crée un code 888starz ou 1xBet pour le seul pronostic d'un match."""
+    """Crée un code 888starz, 1xBet, Coldbet ou Paripesa pour le seul
+    pronostic d'un match."""
     user = get_current_user()
     if not user or not user.is_active:
         return jsonify(success=False,

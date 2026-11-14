@@ -108,7 +108,7 @@ DOWNLOAD_TEMPLATE = r'''<!doctype html>
       <h2><span>⚡</span>Ce que vous retrouvez</h2>
       <div class="features">
         <div class="feature"><b>Matchs en direct</b><small>Scores et statuts mis à jour en temps réel.</small></div>
-        <div class="feature"><b>Coupons Luna</b><small>Moteur Auto, précis ou rapide, puis code 888starz ou 1xBet.</small></div>
+        <div class="feature"><b>Coupons Luna</b><small>Moteur Auto, précis ou rapide, puis un code 888starz, 1xBet, Coldbet ou Paripesa.</small></div>
         <div class="feature"><b>Suivi et galerie</b><small>Résultats des coupons et images retrouvées par équipe, ligue ou code.</small></div>
         <div class="feature"><b>Alertes push</b><small>Coups d'envoi, résultats et crédits.</small></div>
         <div class="feature"><b>Mise à jour intégrée</b><small>Téléchargement et installation depuis l'application.</small></div>

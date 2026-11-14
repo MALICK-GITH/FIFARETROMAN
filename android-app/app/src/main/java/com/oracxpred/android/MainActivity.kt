@@ -3967,7 +3967,7 @@ class MainActivity : Activity() {
         generateButton = generate
         content.addView(generate, fullWidth())
         tutorialAnchors["coupon.generate"] = generate
-        content.addView(label("Si votre compte utilise un essai ou des crédits, l’application vous demandera de confirmer avant de les consommer. Le code 888starz ou 1xBet se crée ensuite, une fois le coupon enregistré.", 12f, MUTED).withMargin(top = 12))
+        content.addView(label("Si votre compte utilise un essai ou des crédits, l’application vous demandera de confirmer avant de les consommer. Le code bookmaker (888starz, 1xBet, Coldbet ou Paripesa) se crée ensuite, une fois le coupon enregistré.", 12f, MUTED).withMargin(top = 12))
     }
 
     private fun generateCoupon(payload: JSONObject) {
@@ -4272,6 +4272,14 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Libellé public d'une marque 1xPlatform, à partir de la clé du serveur. */
+    private fun bookmakerLabel(key: String): String = when (key.trim().lowercase()) {
+        "1xbet" -> "1xBet"
+        "coldbet" -> "Coldbet"
+        "paripesa" -> "Paripesa"
+        else -> "888starz"
+    }
+
     private fun addMatchCodeTicket(
         parent: LinearLayout,
         home: String,
@@ -4280,7 +4288,12 @@ class MainActivity : Activity() {
         selection: String,
         create: (String) -> ApiResult
     ) {
-        val bookmakers = listOf("888starz" to "888starz", "1xbet" to "1xBet")
+        val bookmakers = listOf(
+            "888starz" to "888starz",
+            "1xbet" to "1xBet",
+            "coldbet" to "Coldbet",
+            "paripesa" to "Paripesa"
+        )
         var chosen = "888starz"
         val ticket = cardColumn().apply {
             background = GradientDrawable().apply {
@@ -4293,7 +4306,7 @@ class MainActivity : Activity() {
         ticket.addView(label("$home  —  $away", 18f, WHITE, bold = true).withMargin(top = 8))
         val caption = listOf(market, selection).filter { it.isNotBlank() }.joinToString(" · ")
         if (caption.isNotBlank()) ticket.addView(label(caption, 13f, MUTED).withMargin(top = 3))
-        val chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val chips = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val chipButtons = bookmakers.map { (value, name) ->
             Button(this).apply {
                 text = name
@@ -4316,14 +4329,20 @@ class MainActivity : Activity() {
                 }
             }
         }
-        chipButtons.forEach { button ->
-            button.setOnClickListener {
-                chosen = button.tag as String
-                paintChips()
+        // Quatre marques : deux par ligne, sinon les libellés sont tronqués
+        // sur un écran de téléphone.
+        chipButtons.chunked(2).forEachIndexed { rowIndex, row ->
+            val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            row.forEachIndexed { column, button ->
+                button.setOnClickListener {
+                    chosen = button.tag as String
+                    paintChips()
+                }
+                line.addView(button, LinearLayout.LayoutParams(0, -2, 1f).apply {
+                    if (column > 0) marginStart = dp(8)
+                })
             }
-            chips.addView(button, LinearLayout.LayoutParams(0, -2, 1f).apply {
-                if (button !== chipButtons.first()) marginStart = dp(8)
-            })
+            chips.addView(line, fullWidth().also { if (rowIndex > 0) it.topMargin = dp(8) })
         }
         paintChips()
         ticket.addView(chips, fullWidth().also { it.topMargin = dp(14) })
@@ -4374,7 +4393,7 @@ class MainActivity : Activity() {
                     return@request
                 }
                 shareCode = json.optString("code")
-                val brandName = json.optString("bookmaker").ifBlank { choice }
+                val brandName = bookmakerLabel(json.optString("bookmaker").ifBlank { choice })
                 codeView.text = shareCode
                 detail.setTextColor(MUTED)
                 detail.text = "$brandName · une sélection · partenaire ${json.optInt("partner")}"
@@ -4400,10 +4419,15 @@ class MainActivity : Activity() {
     private fun addBookmakerCodePanel(
         parent: LinearLayout,
         title: String = "Code bookmaker",
-        intro: String = "Même code que sur le site : à coller dans l’application 888starz ou 1xBet avant la fin des matchs.",
+        intro: String = "Même code que sur le site : à coller dans l’application 888starz, 1xBet, Coldbet ou Paripesa avant la fin des matchs.",
         create: (String) -> ApiResult
     ) {
-        val bookmakers = listOf("888starz" to "Code 888starz", "1xbet" to "Code 1xBet")
+        val bookmakers = listOf(
+            "888starz" to "Code 888starz",
+            "1xbet" to "Code 1xBet",
+            "coldbet" to "Code Coldbet",
+            "paripesa" to "Code Paripesa"
+        )
         val box = cardColumn()
         box.addView(label(title, 14f, WHITE, bold = true))
         box.addView(label(intro, 12f, MUTED).withMargin(top = 4))
@@ -4426,7 +4450,6 @@ class MainActivity : Activity() {
         }
         button.setOnClickListener {
             val choice = bookmakers.getOrNull(select.selectedItemPosition)?.first ?: "888starz"
-            val brand = bookmakers.getOrNull(select.selectedItemPosition)?.second ?: "888starz"
             button.isEnabled = false
             copy.visibility = View.GONE
             request("Création du code…", longRunning = true, task = { create(choice) }) { result ->
@@ -4448,7 +4471,7 @@ class MainActivity : Activity() {
                 }
                 shareCode = json.optString("code")
                 val count = json.optInt("matches_count")
-                val brandName = json.optString("bookmaker", brand)
+                val brandName = bookmakerLabel(json.optString("bookmaker").ifBlank { choice })
                 codeView.visibility = View.VISIBLE
                 codeView.text = shareCode
                 detail.visibility = View.VISIBLE

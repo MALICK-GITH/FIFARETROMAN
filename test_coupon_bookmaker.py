@@ -7,9 +7,10 @@ import coupon_bookmaker as cb
 
 
 class FakeResponse:
-    def __init__(self, payload=None, status_code=200):
+    def __init__(self, payload=None, status_code=200, headers=None):
         self._payload = payload
         self.status_code = status_code
+        self.headers = headers or {}
 
     def json(self):
         if isinstance(self._payload, Exception):
@@ -31,7 +32,7 @@ class FakeSession:
             raise self.get_payload
         return FakeResponse(self.get_payload if self.get_payload is not None else {"Value": []})
 
-    def post(self, url, json=None, timeout=None):
+    def post(self, url, json=None, timeout=None, allow_redirects=None):
         self.calls.append(("POST", url, json))
         if self.handler:
             return self.handler(url, json)
@@ -331,6 +332,98 @@ class CouponManagerTests(unittest.TestCase):
         odds = cb._odds_map_from_payload(payload)
         self.assertEqual(odds[987][(9, 2.5)], 1.72)
         self.assertEqual(odds[987][(10, 2.5)], 2.05)
+
+
+class ColdbetParipesaTests(unittest.TestCase):
+    """Les deux marques ajoutées le 14 novembre 2026 suivent le même contrat."""
+
+    def test_coldbet_creates_a_code_with_its_own_partner(self):
+        session = FakeSession(handler=coupon_handler)
+        manager = cb.CouponManager("coldbet", session=session)
+        self.assertEqual(manager.partner, 421)
+        self.assertEqual(manager.hosts, ["https://coldbet1f.com"])
+        with patch.object(manager, "fetch_live_odds", return_value={
+            111: {(1, 0.0): 1.91},
+        }):
+            result = manager.generate_coupon(
+                [{"game_id": 111, "type": 1, "param": 0, "coef": 1.80}])
+
+        self.assertTrue(result["success"])
+        self.assertEqual(result["code"], "M8K9T")
+        self.assertEqual(result["host_used"], "https://coldbet1f.com")
+        save_calls = [call for call in session.calls
+                      if call[1].endswith("/SaveCoupon")]
+        self.assertEqual(save_calls[0][1],
+                         "https://coldbet1f.com/service-api/LiveBet/Open/SaveCoupon")
+        self.assertEqual(save_calls[0][2]["partner"], 421)
+        self.assertEqual(save_calls[0][2]["Events"][0]["Coef"], 1.91)
+        verify_calls = [call for call in session.calls
+                        if call[1].endswith("/GetCoupon")]
+        self.assertEqual(verify_calls[0][2]["partner"], 421)
+
+    def test_paripesa_prefers_its_final_mirror(self):
+        manager = cb.CouponManager("paripesa", session=FakeSession())
+        self.assertEqual(manager.partner, 188)
+        self.assertEqual(manager.hosts[0], "https://paripesa.ci")
+        self.assertIn("https://paripesa.com", manager.hosts)
+
+    def test_a_paripesa_301_is_replayed_as_a_post(self):
+        def handler(url, payload):
+            if "paripesa.com" in url:
+                path = url.split("paripesa.com", 1)[1]
+                return FakeResponse(None, 301, {"Location": "https://paripesa.ci" + path})
+            if url.endswith("/SaveCoupon"):
+                return FakeResponse({"Success": True, "Value": "PP77"})
+            return FakeResponse({"Success": True, "Value": {"Events": [{}]}})
+
+        session = FakeSession(handler=handler)
+        manager = cb.CouponManager("paripesa", session=session)
+        manager.hosts = ["https://paripesa.com"]
+        with patch.object(manager, "fetch_live_odds", return_value={}):
+            result = manager.generate_coupon(
+                [{"game_id": 111, "type": 1, "param": 0, "coef": 1.80}])
+
+        self.assertTrue(result["success"])
+        self.assertEqual(result["code"], "PP77")
+        posts = [call for call in session.calls if call[0] == "POST"]
+        self.assertTrue(posts[0][1].startswith("https://paripesa.com/"))
+        self.assertTrue(posts[1][1].startswith("https://paripesa.ci/"))
+        self.assertEqual(posts[0][2], posts[1][2])
+
+    def test_no_group_is_invented_for_the_new_feeds(self):
+        for brand, partner in (("coldbet", 421), ("paripesa", 188)):
+            with self.subTest(brand=brand):
+                manager = cb.CouponManager(brand, session=FakeSession())
+                url = manager.feed_url(manager.hosts[0])
+                self.assertNotIn("gr=", url)
+                self.assertIn(f"partner={partner}", url)
+
+    def test_each_brand_uses_its_own_partner(self):
+        # Un coupon n'est lisible que par le partenaire qui l'a créé : ces
+        # quatre valeurs sont celles que les sites envoient eux-mêmes (ref).
+        expected = {"888starz": 233, "1xbet": 1, "coldbet": 421, "paripesa": 188}
+        for brand, partner in expected.items():
+            with self.subTest(brand=brand):
+                self.assertEqual(
+                    cb.CouponManager(brand, session=FakeSession()).partner, partner)
+
+    def test_names_and_domains_are_accepted(self):
+        for value, expected in (
+            ("Coldbet", "coldbet"),
+            ("coldbet1f.com", "coldbet"),
+            ("Paripesa", "paripesa"),
+            ("paripesa.ci", "paripesa"),
+            ("paripesa.com", "paripesa"),
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(cb.normalize_bookmaker(value), expected)
+
+    def test_the_unsupported_message_lists_the_four_brands(self):
+        with self.assertRaises(cb.CouponBuildError) as raised:
+            cb.normalize_bookmaker("betano")
+        message = str(raised.exception)
+        for brand in ("888starz", "1xBet", "Coldbet", "Paripesa"):
+            self.assertIn(brand, message)
 
 
 class HighLevelEntryPointTests(unittest.TestCase):

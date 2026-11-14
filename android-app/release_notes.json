@@ -1,4 +1,8 @@
 {
+  "1.5.54": [
+    "Deux nouvelles marques de code : Coldbet et Paripesa, à côté de 888starz et 1xBet, avec le même ticket et la même vérification",
+    "Le code créé se relit sur la marque choisie ; si l’adresse Paripesa redirige vers un miroir, la création suit la redirection au lieu d’échouer"
+  ],
   "1.5.53": [
     "La galerie s’ouvre en plein écran : pincez pour agrandir une image jusqu’à cinq fois, glissez d’un coupon au suivant et tirez vers le bas pour fermer",
     "Les cotes et les jambes d’un coupon sont enfin lisibles sur tout l’écran, avec Enregistrer, Partager et Supprimer accessibles sous l’image"

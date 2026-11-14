@@ -1,10 +1,14 @@
-"""Génération et vérification des codes coupon 1xPlatform (888starz / 1xBet).
+"""Génération et vérification des codes coupon 1xPlatform (888starz, 1xBet,
+Coldbet, Paripesa).
 
 Toutes les constantes de routage sont dans ce fichier. Le déploiement n'a
 aucune variable d'environnement à renseigner pour créer un code :
 
-* ``partner`` 233 pour 888starz, 1 pour 1xBet (un autre identifiant produit
-  « Code incorrect » dans l'application) ;
+* ``partner`` = identifiant du site qui émet le code : 233 pour 888starz,
+  1 pour 1xBet, 421 pour Coldbet, 188 pour Paripesa — exactement la valeur
+  ``ref`` que leur propre site envoie. Un coupon n'est lisible que par le
+  partenaire qui l'a créé : créer avec 233 puis coller le code dans
+  l'application Coldbet donne « Code incorrect / obsolète » ;
 * miroirs de chaque marque, avec ``1xbet.mobi`` en premier ;
 * flux ``Get1x2_VZip`` (sports=85) pour relire la cote juste avant l'envoi ;
 * matchs FIFA virtuels en ``Kind = 1`` (live), jamais ``Kind = 3`` ;
@@ -23,7 +27,14 @@ import requests
 
 # Identifiants de routage 1xPlatform. Ils font partie du contrat d'API,
 # pas d'un réglage de serveur.
-DEFAULT_PARTNERS = {"888starz": 233, "1xbet": 1}
+# Partner = le ``ref`` du site qui émet le code, pas son numéro de projet.
+# Valeurs relevées dans les XHR du 14 novembre 2026 : 888starz 233, 1xBet 1,
+# Coldbet 421 (coldbet1f.com), Paripesa 188 (paripesa.ci). Les projets
+# 2178 / 2368 sont acceptés par SaveCoupon mais émettent des codes que leur
+# propre application refuse (« obsolète ») : ne jamais les envoyer ici.
+# Le partner lie le coupon : un code créé avec 233 est illisible par 421 et
+# inversement (vérifié dans les deux sens sur six codes).
+DEFAULT_PARTNERS = {"888starz": 233, "1xbet": 1, "coldbet": 421, "paripesa": 188}
 
 DEFAULT_HOSTS = {
     "888starz": [
@@ -35,9 +46,22 @@ DEFAULT_HOSTS = {
         "https://1xbet.mobi",
         "https://1xbet.com",
     ],
+    "coldbet": [
+        "https://coldbet1f.com",
+    ],
+    # paripesa.com répond 301 vers un miroir tournant (rdrctpar24.lol, puis
+    # paripesa.ci). paripesa.ci reste en tête : c'est l'hôte final observé.
+    "paripesa": [
+        "https://paripesa.ci",
+        "https://paripesa.com",
+    ],
 }
 
-# Groupe de routage du flux Live propre à chaque marque.
+# Groupe de routage du flux Live propre à chaque marque. 888starz et 1xBet
+# en publient un. Coldbet et Paripesa répondent 200 sans ``gr`` (partner =
+# leur ``ref``) mais leur ``Get1x2_VZip`` ne contient pas les matchs suivis :
+# la cote retenue reste celle du suivi ORACXPRED, exactement comme pour 1xBet.
+# Aucun groupe n'est inventé pour elles.
 FEED_GROUPS = {"888starz": "789", "1xbet": "285"}
 
 # Le relais déjà utilisé par l'application renvoie le même JSON que
@@ -69,6 +93,12 @@ BOOKMAKER_ALIASES = {
     "1x": "1xbet",
     "1xbet": "1xbet",
     "1xbet.mobi": "1xbet",
+    "coldbet": "coldbet",
+    "coldbet1f": "coldbet",
+    "coldbet1f.com": "coldbet",
+    "paripesa": "paripesa",
+    "paripesa.com": "paripesa",
+    "paripesa.ci": "paripesa",
 }
 
 # Types 1xPlatform utilisés par les marchés que l'application sait produire.
@@ -129,7 +159,8 @@ def normalize_bookmaker(value: Any) -> str:
     key = str(value or "888starz").strip().lower()
     if key not in BOOKMAKER_ALIASES:
         raise CouponBuildError(
-            "Bookmaker non pris en charge. Choisissez 888starz ou 1xBet.")
+            "Bookmaker non pris en charge. Choisissez 888starz, 1xBet, "
+            "Coldbet ou Paripesa.")
     return BOOKMAKER_ALIASES[key]
 
 
@@ -338,8 +369,9 @@ class CouponManager:
         self.timeout = COUPON_TIMEOUT if timeout is None else timeout
         self.session = session or requests.Session()
         self.session.headers.update(HEADERS)
-        # 888starz seulement : le relais public de l'application. 1xBet reste
-        # sur ses propres hôtes, pour ne jamais mélanger les cotes des deux marques.
+        # 888starz seulement : le relais public de l'application. Les autres
+        # marques restent sur leur propre flux, puis sur la cote du suivi
+        # ORACXPRED, pour ne jamais mélanger les cotes de deux marques.
         self.odds_fallback_url = STARZ_RELAY_ODDS_URL if self.bookmaker == "888starz" else ""
         self.last_feed_error: Optional[str] = None
 
@@ -348,7 +380,6 @@ class CouponManager:
             "sports": "85",
             "count": "50",
             "lng": "fr",
-            "gr": FEED_GROUPS[self.bookmaker],
             "mode": "4",
             "country": "96",
             "partner": str(self.partner),
@@ -356,6 +387,9 @@ class CouponManager:
             "virtualSports": "true",
             "noFilterBlockEvent": "true",
         }
+        group = FEED_GROUPS.get(self.bookmaker)
+        if group:
+            params["gr"] = group
         return f"{host}/service-api/LiveFeed/Get1x2_VZip?" + urllib.parse.urlencode(params)
 
     def fetch_live_odds(self) -> Dict[int, Dict[Tuple[int, float], float]]:
@@ -414,9 +448,30 @@ class CouponManager:
         return any(token in text for token in (
             "price", "cote", "blocked", "bloqu", "changed", "suspendu", "suspended"))
 
+    def _post(self, url: str, payload: Dict[str, Any]) -> Any:
+        """POST qui suit une redirection sans perdre le corps JSON.
+
+        ``requests`` transforme un POST en GET sur une 301/302, et l'API
+        1xPlatform ne répond alors plus. Paripesa renvoie justement une 301
+        vers un miroir tournant : le même POST est donc rejoué sur l'adresse
+        indiquée, au plus trois sauts.
+        """
+        response = None
+        for _ in range(4):
+            response = self.session.post(url, json=payload, timeout=self.timeout,
+                                         allow_redirects=False)
+            if response.status_code not in (301, 302, 303, 307, 308):
+                return response
+            location = getattr(response, "headers", {}) or {}
+            location = location.get("Location") or location.get("location")
+            if not location:
+                return response
+            url = urllib.parse.urljoin(url, location)
+        return response
+
     def _save_coupon(self, host: str, payload: Dict[str, Any]) -> Tuple[Optional[str], str]:
         url = f"{host}/service-api/LiveBet/Open/SaveCoupon"
-        response = self.session.post(url, json=payload, timeout=self.timeout)
+        response = self._post(url, payload)
         if response.status_code != 200:
             return None, f"HTTP {response.status_code} sur {host}"
         try:
@@ -442,7 +497,7 @@ class CouponManager:
         payload = {"Guid": code, "Lng": "fr", "partner": self.partner}
         expected = len(expected_events)
         try:
-            response = self.session.post(url, json=payload, timeout=self.timeout)
+            response = self._post(url, payload)
             data = response.json()
         except (requests.RequestException, ValueError) as exc:
             # Le guide accepte le code par défaut si le contrôle est injoignable :
