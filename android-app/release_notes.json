@@ -1,4 +1,8 @@
 {
+  "1.5.53": [
+    "La galerie s’ouvre en plein écran : pincez pour agrandir une image jusqu’à cinq fois, glissez d’un coupon au suivant et tirez vers le bas pour fermer",
+    "Les cotes et les jambes d’un coupon sont enfin lisibles sur tout l’écran, avec Enregistrer, Partager et Supprimer accessibles sous l’image"
+  ],
   "1.5.52": [
     "L’image du coupon n’écrit plus deux fois le handicap : « Barcelone (+1.5) » reste unique, sur l’application comme sur le site",
     "Dans la galerie, un coupon de plusieurs jambes annonce ce qu’il fait : « Voir le 1er match » ouvre la première jambe, pas l’ensemble du coupon"

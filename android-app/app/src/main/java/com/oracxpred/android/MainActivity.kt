@@ -25,8 +25,10 @@ import android.text.Editable
 import android.text.TextWatcher
 import android.util.Base64
 import android.util.LruCache
+import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
@@ -4936,24 +4938,224 @@ class MainActivity : Activity() {
         content.addView(label("Chaque nouvelle image garde sa fiche : équipes, ligue, marché, date et code du coupon. Les images antérieures à cette version restent datées. Les images restent dans l’espace privé ORACXPRED jusqu’à leur export.", 11f, MUTED).withMargin(top = 4))
     }
 
+    /** Image entière pour la visionneuse : au-delà de 2560 px de côté le
+     *  pincement n'apporte plus de netteté visible, seulement de la mémoire. */
+    private fun decodeGalleryImage(file: File): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        var sample = 1
+        while (bounds.outWidth / sample > 2560 || bounds.outHeight / sample > 2560) sample *= 2
+        return BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+    }
+
+    /**
+     * Visionneuse plein écran de la galerie. La boîte de dialogue système
+     * réduisait l'image d'un coupon à la largeur du cadre : les cotes, les
+     * jambes et le total devenaient illisibles, et rien ne permettait
+     * d'agrandir. Ici l'image occupe l'écran, se pince pour zoomer, glisse
+     * vers l'image voisine et se referme d'un geste vers le bas.
+     */
     private fun showImage(file: File) {
-        val bitmap = BitmapFactory.decodeFile(file.absolutePath) ?: return
-        val meta = readGalleryMeta(file)
-        val image = ImageView(this).apply {
-            setImageBitmap(bitmap)
-            adjustViewBounds = true
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            setBackgroundColor(SOFT)
-            setPadding(dp(12), dp(12), dp(12), dp(12))
-            contentDescription = "Image ${meta.optString("title").ifBlank { file.nameWithoutExtension }}"
+        val entries = galleryEntries().ifEmpty { listOf(GalleryEntry(file, readGalleryMeta(file))) }
+        var index = entries.indexOfFirst { it.file.absolutePath == file.absolutePath }.let { if (it < 0) 0 else it }
+        var hintToken = 0
+
+        val dialog = Dialog(this, R.style.Theme_ORACXPRED_BottomSheet)
+        val root = FrameLayout(this).apply { setBackgroundColor(NAVY) }
+        val picture = ZoomableGalleryImage(this)
+        root.addView(picture, FrameLayout.LayoutParams(-1, -1))
+
+        val title = label("", 13f, WHITE, bold = true).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
         }
-        AlertDialog.Builder(this)
-            .setTitle(meta.optString("title").ifBlank { file.nameWithoutExtension })
-            .setView(image)
-            .setNegativeButton("Fermer", null)
-            .setNeutralButton("Supprimer") { _, _ -> confirmGalleryDelete(file) }
-            .setPositiveButton("Enregistrer dans la galerie") { _, _ -> saveImageToPhoneGallery(file) }
-            .show()
+        val counter = label("", 11f, MUTED, bold = true)
+        val close = TextView(this).apply {
+            text = "×"
+            textSize = 26f
+            setTextColor(WHITE)
+            gravity = Gravity.CENTER
+            contentDescription = "Fermer l’image"
+            setOnClickListener { dialog.dismiss() }
+        }
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(6), dp(8), dp(12), dp(8))
+            setBackgroundColor(PANEL)
+        }
+        topBar.addView(close, LinearLayout.LayoutParams(dp(46), dp(46)))
+        val titles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        titles.addView(title)
+        titles.addView(counter)
+        topBar.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
+        root.addView(topBar, FrameLayout.LayoutParams(-1, -2).apply { gravity = Gravity.TOP })
+
+        val hint = label("", 11f, ACCENT_DARK).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(14), dp(7), dp(14), dp(7))
+            background = pillBackground(SOFT_PURPLE)
+        }
+        root.addView(hint, FrameLayout.LayoutParams(-2, -2).apply {
+            gravity = Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM
+            bottomMargin = dp(88)
+        })
+
+        fun barButton(text: String, primary: Boolean, action: () -> Unit): Button =
+            (if (primary) actionButton(text, action) else secondaryButton(text, action)).apply { textSize = 13f }
+
+        val bottom = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(8), dp(10), dp(18))
+            setBackgroundColor(PANEL)
+        }
+        bottom.addView(barButton("Enregistrer", true) { saveImageToPhoneGallery(entries[index].file) },
+            LinearLayout.LayoutParams(0, dp(46), 1f).apply { rightMargin = dp(5) })
+        bottom.addView(barButton("Partager", false) { shareImage(entries[index].file) },
+            LinearLayout.LayoutParams(0, dp(46), 1f).apply { leftMargin = dp(5); rightMargin = dp(5) })
+        bottom.addView(barButton("Supprimer", false) {
+            confirmGalleryDelete(entries[index].file)
+            dialog.dismiss()
+        }, LinearLayout.LayoutParams(0, dp(46), 1f).apply { leftMargin = dp(5) })
+        root.addView(bottom, FrameLayout.LayoutParams(-1, -2).apply { gravity = Gravity.BOTTOM })
+
+        fun render() {
+            val entry = entries[index]
+            picture.resetZoom()
+            picture.setImageBitmap(decodeGalleryImage(entry.file))
+            title.text = entry.meta.optString("title").ifBlank { entry.file.nameWithoutExtension.replace('_', ' ') }
+            counter.text = "${index + 1} / ${entries.size}"
+            hint.text = if (entries.size > 1) "Glissez pour changer d’image · Pincez pour agrandir" else "Pincez pour agrandir"
+            hint.alpha = 0f
+            hint.visibility = View.VISIBLE
+            hint.animate().alpha(1f).setDuration(220).start()
+            // Un changement d'image reprogramme l'effacement : l'ancien minuteur
+            // ne doit pas masquer l'indication de la nouvelle image.
+            hintToken += 1
+            val token = hintToken
+            hint.postDelayed({
+                if (hintToken == token) hint.animate().alpha(0f).setDuration(500)
+                    .withEndAction { hint.visibility = View.GONE }.start()
+            }, 3400)
+        }
+
+        picture.onSwipe = { step ->
+            if (entries.size > 1) {
+                index = (index + step + entries.size) % entries.size
+                render()
+            }
+        }
+        picture.onDismissSwipe = { dialog.dismiss() }
+        render()
+
+        dialog.setContentView(root)
+        dialog.setOnShowListener {
+            dialog.window?.apply {
+                setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                setBackgroundDrawable(ColorDrawable(NAVY))
+                addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
+        dialog.show()
+    }
+
+    /** Image de la galerie : pincement 1× à 5×, double appui pour alterner,
+     *  glissement horizontal à l'échelle 1 pour l'image suivante. */
+    private inner class ZoomableGalleryImage(context: Context) : ImageView(context) {
+        private var zoom = 1f
+        private var lastX = 0f
+        private var lastY = 0f
+        private var downX = 0f
+        private var downY = 0f
+        var onSwipe: ((Int) -> Unit)? = null
+        var onDismissSwipe: (() -> Unit)? = null
+
+        private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                zoom = (zoom * detector.scaleFactor).coerceIn(1f, 5f)
+                scaleX = zoom
+                scaleY = zoom
+                clamp()
+                return true
+            }
+        })
+
+        private val tapDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                zoom = if (zoom > 1.05f) 1f else 2.5f
+                scaleX = zoom
+                scaleY = zoom
+                clamp()
+                return true
+            }
+        })
+
+        init {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setBackgroundColor(NAVY)
+            isClickable = true
+            contentDescription = "Image de la galerie, pincez pour agrandir"
+        }
+
+        fun resetZoom() {
+            zoom = 1f
+            scaleX = 1f
+            scaleY = 1f
+            translationX = 0f
+            translationY = 0f
+        }
+
+        private fun clamp() {
+            if (zoom <= 1.01f) {
+                translationX = 0f
+                translationY = 0f
+                return
+            }
+            val maxX = width * (zoom - 1f) / 2f
+            val maxY = height * (zoom - 1f) / 2f
+            translationX = translationX.coerceIn(-maxX, maxX)
+            translationY = translationY.coerceIn(-maxY, maxY)
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            scaleDetector.onTouchEvent(event)
+            tapDetector.onTouchEvent(event)
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    lastX = event.x
+                    lastY = event.y
+                    downX = event.x
+                    downY = event.y
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                }
+                MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> {
+                    lastX = event.x
+                    lastY = event.y
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!scaleDetector.isInProgress && zoom > 1.01f && event.pointerCount == 1) {
+                        translationX += event.x - lastX
+                        translationY += event.y - lastY
+                        clamp()
+                    }
+                    lastX = event.x
+                    lastY = event.y
+                }
+                MotionEvent.ACTION_UP -> {
+                    val dx = event.x - downX
+                    val dy = event.y - downY
+                    if (zoom <= 1.01f) {
+                        if (Math.abs(dx) > dp(56) && Math.abs(dx) > Math.abs(dy)) {
+                            onSwipe?.invoke(if (dx < 0) 1 else -1)
+                        } else if (dy > dp(90) && Math.abs(dy) > Math.abs(dx)) {
+                            onDismissSwipe?.invoke()
+                        }
+                    }
+                }
+            }
+            return true
+        }
     }
 
     private fun showHistory(page: Int = 1, fromDate: String = "", toDate: String = "") {
