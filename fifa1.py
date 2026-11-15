@@ -251,7 +251,7 @@ body[data-ui-screen="admin"] .stats-grid{display:grid;grid-template-columns:repe
  body[data-ui-screen="home"] .matches-grid{grid-template-columns:minmax(0,1fr);gap:10px}
  body[data-ui-screen="home"] .matches-heading{margin-inline:12px}
  .app-mobile-nav{position:fixed;z-index:10010;right:10px;bottom:max(10px,env(safe-area-inset-bottom));left:10px;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:2px;padding:7px 5px;border:1px solid #e2e5ef;border-radius:18px;background:rgba(255,255,255,.94);box-shadow:0 10px 32px rgba(30,39,68,.18);backdrop-filter:blur(18px);}
- .app-mobile-nav a{display:grid;place-items:center;gap:3px;min-width:0;min-height:48px;padding:5px 2px;border-radius:12px;color:#737d92;text-decoration:none;font-size:9px;font-weight:750;line-height:1.1;}
+ .app-mobile-nav a{display:grid;place-items:center;gap:3px;min-width:0;min-height:48px;padding:5px 2px;border-radius:12px;color:#737d92;text-decoration:none;font-size:11px;font-weight:750;line-height:1.1;}
  .app-mobile-nav a.active{background:#f0f1ff;color:#5965c7}
  .app-mobile-nav svg{width:19px;height:19px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
  body[data-ui-screen="home"],body[data-ui-screen="tracking"],body[data-ui-screen="match-detail"],body[data-ui-screen="subscription"],body[data-ui-screen="profile"],body[data-ui-screen="notifications"]{padding-bottom:86px!important}
@@ -267,6 +267,11 @@ body[data-ui-screen="admin"] .stats-grid{display:grid;grid-template-columns:repe
  #oracx-chat-launcher{bottom:88px!important}
  #oracx-chat-panel{bottom:154px!important;max-height:calc(100dvh - 180px)}
  #orx-notification-widget{top:72px}
+ /* Coupon : deux barres fixes empilées (CTA + nav) occupent ~135 px — on décale les widgets injectés au-dessus. */
+ body[data-ui-screen="coupon"] #oracx-chat-launcher{bottom:150px}
+ body[data-ui-screen="coupon"] #oracx-chat-panel{bottom:216px;max-height:calc(100dvh - 244px)}
+ /* Pages « site » (télécharger…) : pas de nav mobile injectée, on compense le toggle flottant. */
+ body[data-ui-screen="site"]{padding-bottom:150px}
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
 """
@@ -7788,8 +7793,7 @@ TEMPLATE = """<!DOCTYPE html>
 <html><head><link rel="icon" href="/static/assets/oracxpred-icon-2026.png" type="image/png"><link rel="apple-touch-icon" href="/static/assets/apple-touch-icon-2026.png"><link rel="manifest" href="/static/manifest.webmanifest"><meta name="theme-color" content="#5b64d8">
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Live Football & Sports | Prédictions & Stats</title>
-    <link rel="icon" type="image/png" href="https://cdn-icons-png.flaticon.com/512/197/197604.png">
+    <title>ORACXPRED — Matchs en direct & Prédictions</title>
     <style>
         body { font-family: Arial, sans-serif; padding: 20px; background: #f4f4f4; }
         h2 { text-align: center; }
@@ -7797,140 +7801,16 @@ TEMPLATE = """<!DOCTYPE html>
         label { font-weight: bold; margin-right: 10px; }
         select { padding: 12px; margin: 0 10px; font-size: 16px; border-radius: 6px; border: 1px solid #2c3e50; background: #fff; color: #2c3e50; }
         select:focus { outline: 2px solid #2980b9; }
-        table { border-collapse: collapse; margin: auto; width: 98%; background: white; }
-        th, td { padding: 14px; border: 1.5px solid #2c3e50; text-align: center; font-size: 16px; }
-        th { background: #1a252f; color: #fff; font-size: 18px; }
-        tr:nth-child(even) { background-color: #eaf6fb; }
-        tr:nth-child(odd) { background-color: #f9f9f9; }
-        .pagination { text-align: center; margin: 20px 0; }
-        .pagination button { padding: 14px 24px; margin: 0 6px; font-size: 18px; border: none; background: #2980b9; color: #fff; border-radius: 6px; cursor: pointer; font-weight: bold; transition: background 0.2s; }
-        .pagination button:disabled { background: #b2bec3; color: #636e72; cursor: not-allowed; }
-        .pagination button:focus { outline: 2px solid #27ae60; }
         /* 📱 RESPONSIVE OPTIMISÉ POUR ANDROID */
         @media (max-width: 800px) {
             body { padding: 10px; font-size: 14px; }
             h2 { font-size: 20px; margin: 10px 0; }
-
-            /* Formulaires optimisés mobile */
-            form { margin-bottom: 15px; }
-            select {
-                padding: 15px;
-                margin: 5px;
-                font-size: 16px;
-                width: 100%;
-                max-width: 200px;
-                -webkit-appearance: none;
-                -moz-appearance: none;
-                appearance: none;
-            }
-
-            /* Tableau en cartes pour mobile */
-            table, thead, tbody, th, td, tr { display: block; }
-            th { position: absolute; left: -9999px; top: -9999px; }
-            tr {
-                margin-bottom: 20px;
-                background: white;
-                border-radius: 12px;
-                box-shadow: 0 4px 12px rgba(0,0,0,0.1);
-                padding: 15px;
-                border: 2px solid #e3f2fd;
-            }
-
-            /* Cartes de match optimisées */
-            td {
-                border: none;
-                border-bottom: 1px solid #f0f0f0;
-                position: relative;
-                padding: 12px 5px 12px 45%;
-                min-height: 35px;
-                font-size: 14px;
-                line-height: 1.4;
-                word-wrap: break-word;
-            }
-
-            /* Labels des champs */
-            td:before {
-                position: absolute;
-                top: 12px;
-                left: 10px;
-                width: 40%;
-                white-space: nowrap;
-                font-weight: bold;
-                color: #1976d2;
-                font-size: 12px;
-                text-transform: uppercase;
-            }
-
-            /* Labels spécifiques */
-            td:nth-of-type(1):before { content: '🏠 Équipe 1'; }
-            td:nth-of-type(2):before { content: '⚽ Score 1'; }
-            td:nth-of-type(3):before { content: '⚽ Score 2'; }
-            td:nth-of-type(4):before { content: '🏃 Équipe 2'; }
-            td:nth-of-type(5):before { content: '🏆 Sport'; }
-            td:nth-of-type(6):before { content: '🎮 Ligue'; }
-            td:nth-of-type(7):before { content: '📊 Statut'; }
-            td:nth-of-type(8):before { content: '🕐 Date'; }
-            td:nth-of-type(9):before { content: '🌡️ Temp'; }
-            td:nth-of-type(10):before { content: '💧 Humid'; }
-            td:nth-of-type(11):before { content: '💰 Cotes'; }
-            td:nth-of-type(12):before { content: '🤖 Prédiction'; }
-            td:nth-of-type(13):before { content: '📋 Détails'; }
-
-            /* Boutons optimisés mobile */
-            .pagination button {
-                padding: 12px 20px;
-                margin: 5px;
-                font-size: 16px;
-                min-width: 80px;
-                touch-action: manipulation;
-            }
-
-            /* Prédictions plus lisibles sur mobile */
-            td:nth-of-type(12) {
-                font-size: 12px;
-                line-height: 1.3;
-                padding-right: 10px;
-            }
-
-            /* Statuts avec couleurs */
-            td:nth-of-type(7) { font-weight: bold; }
         }
 
         /* 📱 OPTIMISATIONS SPÉCIFIQUES ANDROID */
         @media (max-width: 480px) {
             body { padding: 5px; }
             h2 { font-size: 18px; }
-
-            /* Sélecteurs en pile */
-            select {
-                width: 100%;
-                margin: 3px 0;
-                max-width: none;
-            }
-
-            /* Cartes plus compactes */
-            tr {
-                margin-bottom: 15px;
-                padding: 10px;
-            }
-
-            td {
-                padding: 8px 5px 8px 40%;
-                font-size: 13px;
-            }
-
-            td:before {
-                width: 35%;
-                font-size: 11px;
-                top: 8px;
-            }
-
-            /* Boutons pagination plus petits */
-            .pagination button {
-                padding: 10px 15px;
-                font-size: 14px;
-                min-width: 60px;
-            }
         }
         /* Flux de matchs en cartes centrées, inspiré du design de référence. */
         .match-filters { max-width:760px; margin:0 auto 14px; padding:10px 12px; display:flex; justify-content:center; align-items:center; flex-wrap:wrap; gap:6px 10px; background:#fff; border:1px solid #e7e9f2; border-radius:14px; box-shadow:0 5px 18px rgba(35,43,75,.06); }
@@ -7948,7 +7828,7 @@ TEMPLATE = """<!DOCTYPE html>
         .fixture-card.world-real::before, .fixture-card.world-virt::before { content:""; position:absolute; left:0; top:0; bottom:0; width:4px; }
         .fixture-card.world-real::before { background:#8ee04a; }
         .fixture-card.world-virt::before { background:#8b6cf5; }
-        .fixture-world { flex:none; padding:4px 7px; border-radius:999px; font-size:9px; font-weight:800; letter-spacing:.05em; }
+        .fixture-world { flex:none; padding:4px 7px; border-radius:999px; font-size:11px; font-weight:800; letter-spacing:.05em; }
         .fixture-card.world-real .fixture-world { background:#eefbe3; color:#3f7d16; }
         .fixture-card.world-virt .fixture-world { background:#efe9ff; color:#5a3fb8; }
         html[data-theme="dark"] .world-switch { background:#141a29; border-color:#26304a; box-shadow:none; }
@@ -7963,22 +7843,22 @@ TEMPLATE = """<!DOCTYPE html>
         .matches-content { display:flex; flex-direction:column; align-items:center; gap:10px; width:100%; margin:0 auto; padding:0; }
         .fixture-card { box-sizing:border-box; width:min(100%,520px); margin:0 auto; padding:13px 15px 14px; border:1px solid #e4e7f0; border-radius:16px; background:#fff; box-shadow:0 5px 18px rgba(34,43,75,.065); color:#303954; position:relative; }
         .fixture-top,.fixture-foot,.fixture-odds { display:flex; align-items:center; justify-content:space-between; gap:8px; }
-        .fixture-league { min-width:0; display:flex; align-items:center; gap:6px; overflow:hidden; color:#657086; font-size:10px; font-weight:800; letter-spacing:.045em; line-height:1.3; text-transform:uppercase; }
+        .fixture-league { min-width:0; display:flex; align-items:center; gap:6px; overflow:hidden; color:#657086; font-size:11px; font-weight:800; letter-spacing:.045em; line-height:1.3; text-transform:uppercase; }
         .fixture-league img { width:17px; height:17px; flex:0 0 17px; object-fit:contain; }
         .fixture-league span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-        .fixture-status { flex:none; padding:4px 8px; border-radius:999px; background:#f0edff; color:#6254b5; font-size:9px; font-weight:800; text-transform:uppercase; }
+        .fixture-status { flex:none; padding:4px 8px; border-radius:999px; background:#f0edff; color:#6254b5; font-size:11px; font-weight:800; text-transform:uppercase; }
         .fixture-card.is-live .fixture-status { background:#fff1ed; color:#c65e47; }
-        .fixture-time { margin-top:3px; color:#8992a6; font-size:10px; }
+        .fixture-time { margin-top:3px; color:#8992a6; font-size:11px; }
         .fixture-scoreline { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); align-items:center; gap:12px; margin:12px 0 11px; }
         .fixture-team { min-width:0; display:flex; align-items:center; gap:8px; overflow:hidden; color:#303954; font-size:15px; font-weight:800; }
-        .fixture-team-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+        .fixture-team-name { min-width:0; overflow-wrap:anywhere; line-height:1.25; }
         .fixture-team-away { flex-direction:row-reverse; justify-content:flex-start; text-align:right; }
         .fixture-team .team-logo { width:30px; height:30px; flex:0 0 30px; display:inline-flex; align-items:center; justify-content:center; overflow:hidden; border-radius:50%; background:#f1f2fc; color:#5965b7; font-size:12px; font-weight:850; }
         .fixture-team .team-logo img { display:block; width:100%; height:100%; padding:3px; object-fit:contain; }
         .fixture-team .feed-logo-fallback { display:inline-flex; width:100%; height:100%; align-items:center; justify-content:center; }
         .fixture-score { min-width:78px; padding:7px 10px; border-radius:10px; background:#f4f5fb; color:#505cae; font-size:17px; font-weight:900; text-align:center; white-space:nowrap; }
         .fixture-odds { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:7px; }
-        .fixture-odd { display:flex; justify-content:space-between; align-items:center; gap:5px; padding:7px 9px; border:1px solid #e9eaf2; border-radius:9px; background:#f8f9fc; color:#657086; font-size:10px; }
+        .fixture-odd { display:flex; justify-content:space-between; align-items:center; gap:5px; padding:7px 9px; border:1px solid #e9eaf2; border-radius:9px; background:#f8f9fc; color:#657086; font-size:11px; }
         .fixture-odd b { color:#515db3; font-size:12px; }
         .fixture-detail { display:flex; justify-content:center; align-items:center; gap:7px; margin-top:10px; padding:9px 12px; border-radius:10px; background:linear-gradient(135deg,#667eea,#764ba2); color:#fff; font-size:12px; font-weight:800; text-decoration:none; }
         .fixture-detail:hover { color:#fff; filter:brightness(1.05); }
@@ -7995,7 +7875,8 @@ TEMPLATE = """<!DOCTYPE html>
             .match-filters label { flex:0 0 auto; font-size:11px; }
             .match-filters select { flex:1 1 38%; min-width:0; max-width:none; font-size:12px; }
             .fixture-card { padding:12px; border-radius:14px; }
-            .fixture-team { font-size:13px; }
+            .fixture-team { font-size:13px; gap:6px; }
+            .fixture-team .team-logo { width:26px; height:26px; flex:0 0 26px; font-size:11px; }
             .fixture-scoreline { gap:7px; }
             .fixture-score { min-width:66px; font-size:15px; }
         }
