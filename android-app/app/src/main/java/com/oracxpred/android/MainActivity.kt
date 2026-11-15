@@ -1961,14 +1961,16 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams(-2, dp(48)).apply { leftMargin = dp(8) })
             card.addView(cardActions, fullWidth().also { it.topMargin = dp(11) })
         }
-        // Toute la carte reste cliquable, comme les cartes de match du site —
-        // sauf celle du monde réel, qui n'a encore aucune fiche à ouvrir.
-        card.isClickable = !realWorld
-        card.isFocusable = !realWorld
+        // Toute la carte ouvre une fiche : pronostics pour le FIFA, direct et
+        // statistiques pour le monde réel.
+        card.isClickable = true
+        card.isFocusable = true
         card.contentDescription = "Match $home contre $away, $league, $status, " +
-            (if (realWorld) "football réel, moteur de prédiction en cours d'entraînement."
+            (if (realWorld) "football réel. Ouvrir le direct et les statistiques."
             else "FIFA virtuel. Analyser ou ouvrir le détail.")
-        if (!realWorld) card.setOnClickListener { showMatchDetail(match) }
+        card.setOnClickListener {
+            if (realWorld) showRealMatchDetail(match) else showMatchDetail(match)
+        }
         card.tactile(0.985f)
         return card
     }
@@ -2170,6 +2172,209 @@ class MainActivity : Activity() {
             } else BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
         } finally { connection.disconnect() }
     }.getOrNull()
+
+    /** Fiche du match réel : chronomètre, mi-temps, statistiques, terrain et
+     *  marché 1X2. Le bloc de prédiction reste absent : le moteur réel s'entraîne. */
+    private fun showRealMatchDetail(match: JSONObject) {
+        val id = match.optString("I")
+        if (id.isBlank()) return
+        noteScreen("real:$id") { showRealMatchDetail(match) }
+        request("Chargement du direct…", task = { api.get("/api/real/match/$id") }) { result ->
+            val payload = result.jsonOrNull()?.optJSONObject("Value")
+            if (!result.ok || payload == null) {
+                clearContent()
+                sectionTitle("Détail du match", leagueOf(match))
+                content.addView(messageCard(result.errorMessage("Ce match n'est plus dans le flux.")))
+                content.addView(secondaryButton("Retour") { restorePreviousScreen() },
+                    fullWidth().also { it.topMargin = dp(10) })
+                return@request
+            }
+            renderRealMatch(payload)
+        }
+    }
+
+    private fun renderRealMatch(payload: JSONObject) {
+        val match = payload.optJSONObject("match") ?: JSONObject()
+        val detail = payload.optJSONObject("detail") ?: JSONObject()
+        val league = leagueOf(match)
+        val status = matchStatus(match)
+        val home = match.optString("O1", "Domicile")
+        val away = match.optString("O2", "Extérieur")
+        val live = match.optJSONObject("SC")?.optString("CPS", "").orEmpty().isNotBlank()
+        clearContent()
+        sectionTitle("Détail du match", "$league · football réel")
+
+        // En-tête : compétition, heure, équipes, score courant et chronomètre.
+        val hero = cardColumn().apply { background = worldCardBackground(REAL_ACCENT) }
+        val leagueRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        leagueRow.addView(logoView(feedLogoUrl(match, "CHIMG", "LI", "logo_leagues"), league, 20), LinearLayout.LayoutParams(dp(20), dp(20)))
+        leagueRow.addView(label(league.uppercase(java.util.Locale.FRENCH), 10f, MUTED, bold = true).apply {
+            setPadding(dp(6), 0, 0, 0)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        leagueRow.addView(worldPill(true), LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
+        leagueRow.addView(statusPill(status), LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
+        hero.addView(leagueRow)
+        hero.addView(label(kickoff(match.optLong("S", 0)), 10f, MUTED).withMargin(top = 3))
+
+        val scoreline = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        scoreline.addView(teamBlock(home, feedLogoUrl(match, "O1IMG", "O1I", "logo_teams"), awaySide = false),
+            LinearLayout.LayoutParams(0, -2, 1f))
+        scoreline.addView(label(feedScoreText(match, status), 15f, ACCENT_DARK, bold = true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(7), dp(10), dp(7))
+            background = roundedFill(SOFT_PURPLE, 10)
+        }, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6); rightMargin = dp(6) })
+        scoreline.addView(teamBlock(away, feedLogoUrl(match, "O2IMG", "O2I", "logo_teams"), awaySide = true),
+            LinearLayout.LayoutParams(0, -2, 1f))
+        hero.addView(scoreline, fullWidth().also { it.topMargin = dp(11); it.bottomMargin = dp(6) })
+
+        // Chronomètre : la phase et la minute ne viennent que du direct.
+        val phase = detail.optString("phase").trim()
+        val minute = if (detail.isNull("minute")) null else detail.optInt("minute")
+        val state = listOfNotNull(
+            phase.takeIf { live && it.isNotBlank() },
+            minute?.let { "$it'" }
+        ).joinToString(" · ").ifBlank { if (live) "En cours" else status }
+        hero.addView(label(state, 12f, if (live) LIME else MUTED, bold = true).apply { gravity = Gravity.CENTER },
+            fullWidth())
+
+        val halves = detail.optJSONArray("halves") ?: JSONArray()
+        if (halves.length() > 0) {
+            val chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for (index in 0 until halves.length()) {
+                val half = halves.optJSONObject(index) ?: continue
+                val chip = label("${half.optString("name")} · ${half.optString("s1")}–${half.optString("s2")}",
+                    11f, MUTED, bold = true).apply {
+                    gravity = Gravity.CENTER
+                    setPadding(dp(6), dp(7), dp(6), dp(7))
+                    background = softBox(9)
+                }
+                chips.addView(chip, LinearLayout.LayoutParams(0, -2, 1f).apply { if (index > 0) leftMargin = dp(6) })
+            }
+            hero.addView(chips, fullWidth().also { it.topMargin = dp(10) })
+        }
+        content.addView(hero, fullWidth().also { it.bottomMargin = dp(4) })
+
+        // Statistiques nommées par le flux, avec la part de chaque camp.
+        val stats = detail.optJSONArray("stats") ?: JSONArray()
+        if (stats.length() > 0) {
+            content.addView(realSectionTitle("Statistiques"))
+            val card = cardColumn()
+            for (index in 0 until stats.length()) {
+                val row = stats.optJSONObject(index) ?: continue
+                card.addView(realStatRow(row), fullWidth())
+            }
+            content.addView(card, fullWidth().also { it.bottomMargin = dp(4) })
+        }
+
+        // Contexte du terrain, deux informations par ligne.
+        val infoCells = mutableListOf<Pair<String, String>>()
+        detail.optString("stage").trim().takeIf(String::isNotEmpty)?.let { infoCells += "Journée" to it }
+        listOf(detail.optString("stadium"), detail.optString("city"), detail.optString("country"))
+            .map(String::trim).filter(String::isNotEmpty).joinToString(" · ")
+            .takeIf(String::isNotEmpty)?.let { infoCells += "Stade" to it }
+        listOf(detail.optString("weather"), detail.optString("temperature"))
+            .map(String::trim).filter(String::isNotEmpty).joinToString(" · ")
+            .takeIf(String::isNotEmpty)?.let { infoCells += "Météo" to it }
+        detail.optString("wind").trim().takeIf(String::isNotEmpty)?.let { infoCells += "Vent" to it }
+        detail.optString("humidity").trim().takeIf(String::isNotEmpty)?.let { infoCells += "Humidité" to "$it %" }
+        detail.optString("pressure").trim().takeIf(String::isNotEmpty)?.let { infoCells += "Pression" to "$it mmHg" }
+        if (infoCells.isNotEmpty()) {
+            content.addView(realSectionTitle("Autour du terrain"))
+            val card = cardColumn()
+            var index = 0
+            while (index < infoCells.size) {
+                val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                for (offset in 0..1) {
+                    val cell = infoCells.getOrNull(index + offset)
+                    if (cell == null) {
+                        line.addView(View(this), LinearLayout.LayoutParams(0, -2, 1f).apply { if (offset > 0) leftMargin = dp(8) })
+                        continue
+                    }
+                    val box = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(dp(10), dp(8), dp(10), dp(8))
+                        background = softBox(10)
+                    }
+                    box.addView(label(cell.first.uppercase(java.util.Locale.FRENCH), 10f, MUTED, bold = true))
+                    box.addView(label(cell.second, 12f, WHITE).withMargin(top = 3))
+                    line.addView(box, LinearLayout.LayoutParams(0, -2, 1f).apply { if (offset > 0) leftMargin = dp(8) })
+                }
+                card.addView(line, fullWidth().also { if (index > 0) it.topMargin = dp(8) })
+                index += 2
+            }
+            content.addView(card, fullWidth().also { it.bottomMargin = dp(4) })
+        }
+
+        // Marché 1X2 du flux, quand il le publie.
+        val odds = oddsMap(match)
+        if (odds.isNotEmpty()) {
+            content.addView(realSectionTitle("Marché 1X2"))
+            val card = cardColumn()
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            listOf(1 to "1", 2 to "X", 3 to "2").forEachIndexed { position, entry ->
+                val oddCard = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
+                    setPadding(dp(8), dp(8), dp(8), dp(8))
+                    background = softBox(10)
+                }
+                oddCard.addView(label(entry.second, 11f, MUTED, bold = true))
+                oddCard.addView(label(odds[entry.first] ?: "—", 16f, WHITE, bold = true).withMargin(top = 2))
+                row.addView(oddCard, LinearLayout.LayoutParams(0, -2, 1f).apply { if (position > 0) leftMargin = dp(8) })
+            }
+            card.addView(row, fullWidth())
+            content.addView(card, fullWidth().also { it.bottomMargin = dp(4) })
+        } else {
+            content.addView(label("Cotes 1X2 indisponibles pour ce match.", 12f, MUTED).withMargin(top = dp(14)))
+        }
+
+        content.addView(label("Prédictions indisponibles pour ce match — le moteur est en cours d'entraînement.",
+            12f, MUTED).apply {
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            background = softBox(10)
+        }, fullWidth().also { it.topMargin = dp(16) })
+    }
+
+    private fun realSectionTitle(text: String): TextView = label(text.uppercase(java.util.Locale.FRENCH), 11f, MUTED, bold = true).apply {
+        setPadding(dp(4), dp(18), 0, dp(8))
+        letterSpacing = 0.1f
+    }
+
+    /** Une statistique : valeur domicile, libellé, valeur extérieure, puis une
+     *  barre partagée entre les deux camps quand le flux donne des nombres. */
+    private fun realStatRow(row: JSONObject): LinearLayout {
+        val block = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(7), 0, dp(7)) }
+        val home = row.optString("s1").ifBlank { "—" }
+        val away = row.optString("s2").ifBlank { "—" }
+        val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        head.addView(label(home, 13f, WHITE, bold = true), LinearLayout.LayoutParams(dp(44), -2))
+        head.addView(label(row.optString("name"), 12f, MUTED, bold = true).apply {
+            gravity = Gravity.CENTER
+            maxLines = 2
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        head.addView(label(away, 13f, WHITE, bold = true).apply { gravity = Gravity.RIGHT }, LinearLayout.LayoutParams(dp(44), -2))
+        block.addView(head, fullWidth())
+        val left = realNumber(home)
+        val right = realNumber(away)
+        if (left != null && right != null && left + right > 0) {
+            val bar = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                background = roundedFill(SOFT, 3)
+            }
+            bar.addView(View(this).apply { setBackgroundColor(REAL_ACCENT) },
+                LinearLayout.LayoutParams(0, dp(5), (left / (left + right)).toFloat().coerceAtLeast(0.001f)))
+            bar.addView(View(this).apply { setBackgroundColor(Color.rgb(154, 166, 189)) },
+                LinearLayout.LayoutParams(0, dp(5), (right / (left + right)).toFloat().coerceAtLeast(0.001f)))
+            block.addView(bar, fullWidth().also { it.topMargin = dp(5) })
+        }
+        return block
+    }
+
+    private fun realNumber(text: String): Double? =
+        text.replace("%", "").trim().replace(',', '.').toDoubleOrNull()
 
     private fun showMatchDetail(match: JSONObject) {
         val id = match.optString("I")

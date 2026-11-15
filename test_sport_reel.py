@@ -1,6 +1,7 @@
 """Le foot réel doit sortir au format exact de la carte, sans score inventé."""
 
 import unittest
+import time
 
 import sport_reel
 
@@ -107,6 +108,71 @@ class NormaliseTest(unittest.TestCase):
         for fragment in ("main-live-feed", "gr=2839", "ref=233", "selectedMs=1.1%2C2.1%2C10.1",
                          "fcountry=96", "lng=fr"):
             self.assertIn(fragment, url)
+
+
+class DetailTest(unittest.TestCase):
+    def live_game(self):
+        return game(
+            scores={
+                "scoreOpp1": 1, "scoreOpp2": 2, "fullScore": "1-2",
+                "currentPeriod": 2, "currentPeriodName": "2ème mi-temps",
+                "timer": {"timeSec": 3952, "timeRun": True},
+                "periodScores": [
+                    {"period": 1, "scoreOpp1": 1, "scoreOpp2": 0},
+                    {"period": 2, "scoreOpp1": 0, "scoreOpp2": 2},
+                ],
+                "tabloStats": {"0": [
+                    {"name": "Possession %", "s1": "39", "s2": "61"},
+                    {"name": "Tirs cadrés", "s1": "2", "s2": "4"},
+                    {"name": "Sans chiffre", "s1": "", "s2": ""},
+                ]},
+            },
+            matchInfo={
+                "tournamentStage": "Tour 21",
+                "location": "Arena Conda", "locationCity": "Chapeco",
+                "locationCountry": "Brésil", "weatherDescription": "Ensoleillé",
+                "temperature": "+23°C", "weatherWindDescription": "Vent NE, m/sec",
+                "weatherHumidity": "100", "weatherPressure": "761",
+            },
+        )
+
+    def test_detail_porte_minute_phase_et_mi_temps(self):
+        detail = sport_reel._detail(self.live_game(), live=True)
+        self.assertEqual(detail["minute"], 65)
+        self.assertEqual(detail["phase"], "2ème mi-temps")
+        self.assertEqual([(row["name"], row["s1"], row["s2"]) for row in detail["halves"]],
+                         [("1ère mi-temps", 1, 0), ("2ème mi-temps", 0, 2)])
+
+    def test_mi_temps_lues_dans_la_chaine_du_flux(self):
+        """Le flux omet un zéro : `periodScoresStr` donne les deux mi-temps."""
+        detail = sport_reel._detail(game(scores={"periodScoresStr": "0-0,0-1"}), live=True)
+        self.assertEqual([(row["s1"], row["s2"]) for row in detail["halves"]],
+                         [(0, 0), (0, 1)])
+
+    def test_detail_filtre_les_statistiques_vides(self):
+        detail = sport_reel._detail(self.live_game(), live=True)
+        self.assertEqual([row["name"] for row in detail["stats"]],
+                         ["Possession %", "Tirs cadrés"])
+
+    def test_detail_contexte_du_terrain(self):
+        detail = sport_reel._detail(self.live_game(), live=True)
+        self.assertEqual(detail["stadium"], "Arena Conda")
+        self.assertEqual(detail["city"], "Chapeco")
+        self.assertEqual(detail["weather"], "Ensoleillé")
+        self.assertEqual(detail["stage"], "Tour 21")
+
+    def test_detail_ligne_sans_chrono(self):
+        detail = sport_reel._detail(game(scores={}), live=False)
+        self.assertIsNone(detail["minute"])
+        self.assertEqual(detail["halves"], [])
+        self.assertEqual(detail["stats"], [])
+
+    def test_detail_inconnu_rend_none(self):
+        # Cache chaud et vide : aucun appel réseau depuis les tests.
+        with sport_reel._LOCK:
+            sport_reel._CACHE.update(matches=[], games={}, at=time.monotonic(),
+                                     stale=False, updated_at=None)
+        self.assertIsNone(sport_reel.fetch_real_detail(999))
 
 
 if __name__ == "__main__":

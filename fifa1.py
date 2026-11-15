@@ -782,7 +782,7 @@ def apply_shared_apple_inspired_design(response):
                   'coupon' if request.path.startswith('/coupon') else
                   'tracking' if request.path == '/suivi' else
                   'subscription' if request.path == '/subscription' else
-                  'match-detail' if request.path.startswith('/match/') else
+                  'match-detail' if request.path.startswith(('/match/', '/real/')) else
                   'notifications' if request.path.startswith('/notifications') else
                   'profile' if request.path.startswith('/profile') else
                   'home' if request.path in ('/', '/matchs-collectes') else 'site')
@@ -1204,6 +1204,299 @@ def api_real_feed():
 def render_health_check():
     """Render liveness check: keep platform health independent from 888Starz."""
     return jsonify(status="ok"), 200
+
+
+REAL_MATCH_TEMPLATE = """
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="/static/assets/oracxpred-icon-2026.png" type="image/png">
+<title>{{ team1 }} – {{ team2 }} · ORACXPRED</title>
+<style>
+  body{margin:0;padding:14px 12px 132px;background:#f5f6fa;color:#303954}
+  .rm-wrap{max-width:560px;margin:0 auto}
+  .rm-back{display:inline-flex;align-items:center;gap:6px;margin:0 0 10px;padding:7px 11px;border-radius:999px;
+    border:1px solid #e4e7f0;background:#fff;color:#657086;font-size:13px;font-weight:800;text-decoration:none}
+  .rm-panel{background:#fff;border:1px solid #e4e7f0;border-radius:16px;
+    box-shadow:0 5px 18px rgba(34,43,75,.065);padding:14px 15px}
+  .rm-head{border-left:4px solid #8ee04a;padding-left:15px}
+  .rm-league{display:flex;align-items:center;gap:7px;color:#657086;font-size:12px;font-weight:700;min-width:0}
+  .rm-league img{width:20px;height:20px;object-fit:contain;flex:none}
+  .rm-league-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .rm-pill{flex:none;margin-left:auto;padding:3px 8px;border-radius:999px;background:#eefbe3;color:#3f7d16;
+    font-size:10px;font-weight:900;letter-spacing:.06em}
+  .rm-kick{margin-top:5px;color:#8992a6;font-size:12px}
+  .rm-scoreline{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:10px;margin-top:13px}
+  .rm-team{display:flex;flex-direction:column;align-items:center;gap:7px;text-align:center;
+    font-size:13px;font-weight:800;line-height:1.25;min-width:0}
+  .rm-team span{max-width:100%;overflow-wrap:anywhere}
+  .rm-team .team-logo{display:grid;place-items:center;width:54px;height:54px;border-radius:50%;
+    background:#f3f5fa;font-size:18px;font-weight:900;color:#8992a6}
+  .rm-team .team-logo img{width:46px;height:46px;object-fit:contain}
+  .rm-mid{display:flex;flex-direction:column;align-items:center;gap:5px}
+  .rm-score{padding:6px 12px;border-radius:12px;background:#f2f4fa;font-size:25px;font-weight:900;letter-spacing:.02em}
+  .rm-state{font-size:11px;font-weight:800;color:#657086;text-align:center}
+  .rm-state.live{color:#c0392b}
+  .rm-halves{display:flex;justify-content:center;flex-wrap:wrap;gap:6px;margin-top:12px}
+  .rm-chip{padding:4px 9px;border-radius:999px;background:#f2f4fa;color:#657086;font-size:11px;font-weight:800}
+  .rm-title{margin:18px 0 8px;color:#8992a6;font-size:11px;font-weight:900;letter-spacing:.1em;text-transform:uppercase}
+  .rm-stat{padding:7px 0;border-bottom:1px solid #f0f2f7}
+  .rm-stat:last-child{border-bottom:0;padding-bottom:0}
+  .rm-stat-head{display:grid;grid-template-columns:44px 1fr 44px;align-items:center;gap:8px;font-size:12px}
+  .rm-stat-head b{font-size:13px;text-align:center;color:#303954}
+  .rm-stat-head span{text-align:center;color:#657086;font-weight:700}
+  .rm-bar{display:flex;height:5px;margin-top:5px;border-radius:999px;overflow:hidden;background:#eef0f5}
+  .rm-bar i{display:block;height:100%}
+  .rm-bar .home{background:#8ee04a}
+  .rm-bar .away{background:#9aa6bd}
+  .rm-info{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .rm-info div{padding:8px 10px;border-radius:10px;background:#f7f8fc;font-size:12px}
+  .rm-info b{display:block;margin-bottom:2px;color:#8992a6;font-size:10px;font-weight:800;
+    letter-spacing:.06em;text-transform:uppercase}
+  .rm-odds{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding:10px}
+  .rm-odd{padding:8px;border-radius:10px;background:#f7f8fc;text-align:center}
+  .rm-odd span{color:#8992a6;font-size:11px;font-weight:800}
+  .rm-odd b{display:block;margin-top:2px;font-size:16px}
+  .rm-note{margin:14px 0 0;padding:11px;border-radius:11px;background:#f1f4f9;color:#657086;
+    font-size:12px;font-weight:700;text-align:center;line-height:1.45}
+  .rm-missing{max-width:480px;margin:40px auto;text-align:center}
+  html[data-theme="dark"] body{background:#0b0f1a;color:#e6ebf5}
+  html[data-theme="dark"] .rm-back,html[data-theme="dark"] .rm-panel{background:#141a29;border-color:#26304a;color:#e6ebf5}
+  html[data-theme="dark"] .rm-league,html[data-theme="dark"] .rm-kick,html[data-theme="dark"] .rm-stat-head span{color:#94a0b6}
+  html[data-theme="dark"] .rm-pill{background:#1c2a16;color:#a8e07b}
+  html[data-theme="dark"] .rm-team .team-logo{background:#1b2338;color:#94a0b6}
+  html[data-theme="dark"] .rm-score,html[data-theme="dark"] .rm-chip{background:#1b2338;color:#c3c9f8}
+  html[data-theme="dark"] .rm-state{color:#94a0b6}
+  html[data-theme="dark"] .rm-stat{border-color:#202a42}
+  html[data-theme="dark"] .rm-stat-head b{color:#eef2fb}
+  html[data-theme="dark"] .rm-bar{background:#202a42}
+  html[data-theme="dark"] .rm-info div,html[data-theme="dark"] .rm-odd{background:#101625;color:#dbe2f0}
+  html[data-theme="dark"] .rm-note{background:#141a29;color:#94a0b6}
+</style>
+</head>
+<body>
+<main class="rm-wrap">
+  <a class="rm-back" href="{{ url_for('home', world='real') }}">← Matchs réels</a>
+  <section class="rm-panel rm-head">
+    <div class="rm-league">
+      {{ league_logo_html|safe }}
+      <span class="rm-league-name">{{ league }}</span>
+      <span class="rm-pill">RÉEL</span>
+    </div>
+    <div class="rm-kick">{{ kickoff_text }}</div>
+    <div class="rm-scoreline">
+      <div class="rm-team">{{ team1_logo_html|safe }}<span>{{ team1 }}</span></div>
+      <div class="rm-mid">
+        <span class="rm-score">{{ score_text }}</span>
+        <span class="rm-state{% if live %} live{% endif %}">{{ state_text }}</span>
+      </div>
+      <div class="rm-team">{{ team2_logo_html|safe }}<span>{{ team2 }}</span></div>
+    </div>
+    {% if halves %}
+    <div class="rm-halves">
+      {% for half in halves %}<span class="rm-chip">{{ half.name }} · {{ half.s1 }}–{{ half.s2 }}</span>{% endfor %}
+    </div>
+    {% endif %}
+  </section>
+  {% if stat_rows %}
+  <h2 class="rm-title">Statistiques</h2>
+  <section class="rm-panel">
+    {% for row in stat_rows %}
+    <div class="rm-stat">
+      <div class="rm-stat-head"><b>{{ row.s1 or '–' }}</b><span>{{ row.name }}</span><b>{{ row.s2 or '–' }}</b></div>
+      {% if row.p1 is not none %}<div class="rm-bar"><i class="home" style="width:{{ row.p1 }}%"></i><i class="away" style="width:{{ row.p2 }}%"></i></div>{% endif %}
+    </div>
+    {% endfor %}
+  </section>
+  {% endif %}
+  {% if info_rows %}
+  <h2 class="rm-title">Autour du terrain</h2>
+  <section class="rm-panel rm-info">
+    {% for item in info_rows %}<div><b>{{ item.label }}</b>{{ item.value }}</div>{% endfor %}
+  </section>
+  {% endif %}
+  <h2 class="rm-title">Marché 1X2</h2>
+  {% if has_odds %}
+  <section class="rm-panel rm-odds">
+    {% for odd in odds_rows %}
+    <div class="rm-odd"><span>{{ odd.label }}</span><b>{{ odd.value if odd.value else '—' }}</b></div>
+    {% endfor %}
+  </section>
+  {% else %}
+  <p class="rm-note">Cotes 1X2 indisponibles pour ce match.</p>
+  {% endif %}
+  <p class="rm-note">Prédictions indisponibles pour ce match — le moteur est en cours d'entraînement.</p>
+</main>
+</body>
+</html>
+"""
+
+REAL_MATCH_MISSING_TEMPLATE = """
+<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Match introuvable · ORACXPRED</title>
+<style>
+  body{margin:0;padding:40px 18px;background:#f5f6fa;color:#303954;font-family:system-ui,sans-serif}
+  main{max-width:480px;margin:0 auto;text-align:center}
+  h1{margin:0 0 8px;font-size:21px}
+  p{margin:0 0 18px;color:#657086;font-size:14px;line-height:1.5}
+  a{display:inline-block;padding:11px 16px;border-radius:11px;background:#667eea;color:#fff;
+    font-size:13px;font-weight:800;text-decoration:none}
+  html[data-theme="dark"] body{background:#0b0f1a;color:#e6ebf5}
+  html[data-theme="dark"] p{color:#94a0b6}
+</style></head>
+<body><main>
+  <h1>Ce match n'est plus dans le flux</h1>
+  <p>Le direct ne publie que les matchs en cours et à venir. Le match a peut-être pris fin, ou l'identifiant n'existe pas.</p>
+  <a href="{{ back }}">Voir les matchs réels</a>
+</main></body></html>
+"""
+
+
+def _real_stat_rows(stats):
+    """Ajoute la part de chaque camp pour dessiner les barres de statistiques."""
+    rows = []
+    for item in stats or []:
+        try:
+            home = float(str(item.get("s1", "")).replace(",", "."))
+            away = float(str(item.get("s2", "")).replace(",", "."))
+        except (TypeError, ValueError):
+            home = away = None
+        total = (home or 0) + (away or 0)
+        rows.append({
+            "name": item.get("name", ""),
+            "s1": item.get("s1", ""),
+            "s2": item.get("s2", ""),
+            "p1": round(home / total * 100, 1) if home is not None and total > 0 else None,
+            "p2": round(away / total * 100, 1) if away is not None and total > 0 else None,
+        })
+    return rows
+
+
+def _real_context_rows(detail):
+    """Contexte du terrain, sans ligne vide."""
+    rows = []
+    if detail.get("stage"):
+        rows.append({"label": "Journée", "value": detail["stage"]})
+    venue = " · ".join(part for part in (detail.get("stadium"), detail.get("city"),
+                                         detail.get("country")) if part)
+    if venue:
+        rows.append({"label": "Stade", "value": venue})
+    weather = " · ".join(part for part in (detail.get("weather"), detail.get("temperature"))
+                         if part)
+    if weather:
+        rows.append({"label": "Météo", "value": weather})
+    if detail.get("wind"):
+        rows.append({"label": "Vent", "value": detail["wind"]})
+    humid = detail.get("humidity")
+    if humid:
+        rows.append({"label": "Humidité", "value": f"{humid} %"})
+    if detail.get("pressure"):
+        rows.append({"label": "Pression", "value": f"{detail['pressure']} mmHg"})
+    return rows
+
+
+def _real_odds_rows(match):
+    """1/X/2 du match réel : type 1 domicile, 2 nul, 3 extérieur."""
+    odds = {}
+    for entry in match.get("E") or []:
+        if not isinstance(entry, dict) or entry.get("G") != 1:
+            continue
+        price = entry.get("C")
+        if price is None:
+            continue
+        odds[str(entry.get("T"))] = str(price)
+    return [{"label": "1", "value": odds.get("1")},
+            {"label": "X", "value": odds.get("2")},
+            {"label": "2", "value": odds.get("3")}]
+
+
+def _real_match_page_context(payload):
+    match = payload["match"]
+    detail = payload["detail"]
+    team1 = str(match.get("O1") or "Domicile")
+    team2 = str(match.get("O2") or "Extérieur")
+    logo_assets = {key: _same_origin_888starz_logo(value)
+                   for key, value in _match_logo_assets(match).items()}
+    score1, score2 = _feed_scoreboard(match)
+    live = bool(match.get("SC", {}).get("CPS"))
+    try:
+        kickoff_text = datetime.datetime.fromtimestamp(
+            float(match.get("S")), datetime.timezone.utc).strftime("%d/%m/%Y · %H:%M UTC")
+    except (TypeError, ValueError, OSError):
+        kickoff_text = "Horaire indisponible"
+    state_parts = []
+    if live and detail.get("phase"):
+        state_parts.append(detail["phase"])
+    if detail.get("minute") is not None:
+        state_parts.append(f"{detail['minute']}'")
+    state_text = " · ".join(state_parts) if state_parts else (
+        "Coup d'envoi" if not live else "En cours")
+    odds_rows = _real_odds_rows(match)
+    return {
+        "team1": team1,
+        "team2": team2,
+        "league": _match_competition(match),
+        "league_logo_html": _render_feed_logo(
+            logo_assets["league_logo"], _match_competition(match), None, "league-logo"),
+        "team1_logo_html": _render_feed_logo(
+            logo_assets["team1_logo"], team1, team1.strip()[:1].upper() or "?",
+            "team-logo", team1.strip()[:1].upper() or "?"),
+        "team2_logo_html": _render_feed_logo(
+            logo_assets["team2_logo"], team2, team2.strip()[:1].upper() or "?",
+            "team-logo", team2.strip()[:1].upper() or "?"),
+        "score_text": "– : –" if score1 is None or score2 is None else f"{score1} : {score2}",
+        "state_text": state_text,
+        "kickoff_text": kickoff_text,
+        "live": live,
+        "halves": detail.get("halves") or [],
+        "stat_rows": _real_stat_rows(detail.get("stats")),
+        "info_rows": _real_context_rows(detail),
+        "odds_rows": odds_rows,
+        "has_odds": any(row["value"] for row in odds_rows),
+    }
+
+
+@app.route('/api/real/match/<int:match_id>')
+@limiter.limit("60 per minute")
+def api_real_match(match_id):
+    """Fiche complète du match réel, dans le même vocabulaire que la carte."""
+    try:
+        payload = sport_reel.fetch_real_detail(match_id)
+    except requests.RequestException as feed_error:
+        response = jsonify(Success=False, Value=None, error=str(feed_error))
+        response.status_code = 503
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    if not payload:
+        return jsonify(Success=False, Value=None,
+                       error="Ce match n'est plus dans le flux"), 404
+    response = jsonify(Success=True, Value=payload)
+    response.headers["Cache-Control"] = "public, max-age=5"
+    return response
+
+
+@app.route('/real/<int:match_id>')
+@limiter.limit("30 per minute")
+def real_match_details(match_id):
+    """Fiche du match réel : chronomètre, statistiques, terrain et marché 1X2."""
+    try:
+        payload = sport_reel.fetch_real_detail(match_id)
+    except requests.RequestException:
+        payload = None
+    if not payload:
+        response = Response(render_template_string(
+            REAL_MATCH_MISSING_TEMPLATE, back=url_for('home', world='real')),
+            status=404, mimetype="text/html")
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    response = Response(render_template_string(
+        REAL_MATCH_TEMPLATE, **_real_match_page_context(payload)), mimetype="text/html")
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 def match_feed_unavailable_page(retry_url, page_name):
@@ -3043,6 +3336,7 @@ def home():
                     # La fiche détaillée n'existe que pour le monde FIFA : un
                     # match réel n'a pas de page de pronostics à ouvrir.
                     "id": match.get("I", None) if selected_world != "real" else None,
+                    "real_id": match.get("I", None) if selected_world == "real" else None,
                     "has_started": is_live or is_finished,
                     "is_live": is_live,
                     "is_finished": is_finished,
@@ -7477,7 +7771,7 @@ TEMPLATE = """<!DOCTYPE html>
         .pagination form { margin:0!important; }
         .pagination button { padding:7px 12px!important; margin:0!important; min-width:unset!important; border-radius:9px!important; background:#eef0ff!important; color:#515db3!important; font-size:12px!important; }
         .matches-content { display:flex; flex-direction:column; align-items:center; gap:10px; width:100%; margin:0 auto; padding:0; }
-        .fixture-card { box-sizing:border-box; width:min(100%,520px); margin:0 auto; padding:13px 15px 14px; border:1px solid #e4e7f0; border-radius:16px; background:#fff; box-shadow:0 5px 18px rgba(34,43,75,.065); color:#303954; }
+        .fixture-card { box-sizing:border-box; width:min(100%,520px); margin:0 auto; padding:13px 15px 14px; border:1px solid #e4e7f0; border-radius:16px; background:#fff; box-shadow:0 5px 18px rgba(34,43,75,.065); color:#303954; position:relative; }
         .fixture-top,.fixture-foot,.fixture-odds { display:flex; align-items:center; justify-content:space-between; gap:8px; }
         .fixture-league { min-width:0; display:flex; align-items:center; gap:6px; overflow:hidden; color:#657086; font-size:10px; font-weight:800; letter-spacing:.045em; line-height:1.3; text-transform:uppercase; }
         .fixture-league img { width:17px; height:17px; flex:0 0 17px; object-fit:contain; }
@@ -7499,6 +7793,8 @@ TEMPLATE = """<!DOCTYPE html>
         .fixture-detail { display:flex; justify-content:center; align-items:center; gap:7px; margin-top:10px; padding:9px 12px; border-radius:10px; background:linear-gradient(135deg,#667eea,#764ba2); color:#fff; font-size:12px; font-weight:800; text-decoration:none; }
         .fixture-detail:hover { color:#fff; filter:brightness(1.05); }
         .fixture-detail.disabled { background:#eef0f5; color:#8992a6; }
+        .fixture-open { position:absolute; inset:0; z-index:1; border-radius:16px; }
+        .fixture-open:focus-visible { outline:3px solid rgba(91,100,216,.28); outline-offset:2px; }
         @media(max-width:560px) {
             body { padding:8px; }
             .main-logo-container { padding:20px 12px; margin:-8px -8px 14px; }
@@ -8055,6 +8351,7 @@ TEMPLATE = """<!DOCTYPE html>
         {% endif %}
         {% for m in data %}
         <article class="fixture-card{% if m.is_live %} is-live{% endif %}{% if selected_world == 'real' %} world-real{% else %} world-virt{% endif %}">
+            {% if m.real_id %}<a class="fixture-open" href="/real/{{ m.real_id }}" aria-label="Voir le match {{ m.team1 }} contre {{ m.team2 }}"></a>{% endif %}
             <div class="fixture-top">
                 <span class="fixture-league">
                     {% if m.league_logo %}<img src="{{ m.league_logo }}" alt="" loading="lazy" decoding="async" onerror="this.hidden=true">{% endif %}

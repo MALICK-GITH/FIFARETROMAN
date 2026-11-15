@@ -51,7 +51,8 @@ HEADERS = {
 LOGO_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
 _LOCK = threading.Lock()
-_CACHE = {"matches": None, "at": 0.0, "source": "", "stale": False, "updated_at": None}
+_CACHE = {"matches": None, "games": {}, "at": 0.0, "source": "", "stale": False,
+          "updated_at": None}
 
 
 class RealFeedError(requests.RequestException):
@@ -184,6 +185,94 @@ def _start_seconds(game):
     return seconds if seconds and seconds > 0 else None
 
 
+def _minute(scores):
+    """Minute de jeu documentée par le chronomètre du flux, sinon `None`."""
+    timer = scores.get("timer") if isinstance(scores.get("timer"), dict) else {}
+    seconds = _as_int(timer.get("timeSec"))
+    if seconds is None or seconds <= 0:
+        return None
+    return min(seconds // 60, 120)
+
+
+def _halves(scores):
+    """Score de chaque mi-temps, seulement quand les deux camps sont chiffrés.
+
+    Le flux omet `scoreOpp1` quand la valeur vaut zéro : la chaîne
+    `periodScoresStr` (« 0-0,0-1 ») est la seule source complète.
+    """
+    rows = []
+    text = str(scores.get("periodScoresStr") or "").strip()
+    for index, segment in enumerate(part.strip() for part in text.split(",")):
+        if not segment or index > 1:
+            continue
+        left, _, right = segment.partition("-")
+        home, away = _as_int(left), _as_int(right)
+        if home is None or away is None:
+            continue
+        rows.append({
+            "name": "1ère mi-temps" if index == 0 else "2ème mi-temps",
+            "s1": home,
+            "s2": away,
+        })
+    if rows:
+        return rows
+    periods = scores.get("periodScores")
+    for period in periods if isinstance(periods, list) else []:
+        if not isinstance(period, dict):
+            continue
+        number = _as_int(period.get("period"))
+        home = _as_int(period.get("scoreOpp1"))
+        away = _as_int(period.get("scoreOpp2"))
+        if number not in (1, 2) or home is None or away is None:
+            continue
+        rows.append({
+            "name": "1ère mi-temps" if number == 1 else "2ème mi-temps",
+            "s1": home,
+            "s2": away,
+        })
+    return rows
+
+
+def _statistics(scores):
+    """Lignes de statistiques nommées par le flux (possession, tirs, cartons…)."""
+    table = scores.get("tabloStats") if isinstance(scores.get("tabloStats"), dict) else {}
+    rows = []
+    for row in table.get("0") or []:
+        if not isinstance(row, dict):
+            continue
+        name = str(row.get("name") or "").strip()
+        home = str(row.get("s1") or "").strip()
+        away = str(row.get("s2") or "").strip()
+        if name and (home or away):
+            rows.append({"name": name, "s1": home, "s2": away})
+    return rows
+
+
+def _detail(game, live):
+    """Fiche du match : chronomètre, mi-temps, statistiques et contexte."""
+    scores = game.get("scores") if isinstance(game.get("scores"), dict) else {}
+    info = game.get("matchInfo") if isinstance(game.get("matchInfo"), dict) else {}
+    phase = str(scores.get("currentPeriodName") or "").strip()
+    if not phase and live:
+        pair = _score_pair(scores)
+        phase = _live_label(scores, pair is not None)
+    return {
+        "minute": _minute(scores) if live else None,
+        "phase": phase,
+        "halves": _halves(scores),
+        "stats": _statistics(scores),
+        "stage": str(info.get("tournamentStage") or "").strip(),
+        "stadium": str(info.get("location") or "").strip(),
+        "city": str(info.get("locationCity") or "").strip(),
+        "country": str(info.get("locationCountry") or "").strip(),
+        "weather": str(info.get("weatherDescription") or "").strip(),
+        "temperature": str(info.get("temperature") or "").strip(),
+        "wind": str(info.get("weatherWindDescription") or "").strip(),
+        "humidity": str(info.get("weatherHumidity") or "").strip(),
+        "pressure": str(info.get("weatherPressure") or "").strip(),
+    }
+
+
 def normalise(game, live):
     """Réécrit un match 1xPlatform dans le schéma de la carte existante."""
     if not isinstance(game, dict):
@@ -265,19 +354,22 @@ def _download():
         except (requests.RequestException, ValueError):
             line_games = []
         matches = {}
+        games = {}
         for game in live_games:
             match = normalise(game, live=True)
             if match:
                 matches[match["I"]] = match
+                games[match["I"]] = game
         for game in line_games:
             match = normalise(game, live=False)
             if match and match["I"] not in matches:
                 matches[match["I"]] = match
+                games[match["I"]] = game
         ordered = sorted(
             matches.values(),
             key=lambda item: (0 if item.get("SC", {}).get("CPS") else 1, item.get("S") or 0),
         )
-        return ordered, f"1xPlatform · {urllib.parse.urlparse(host).hostname}"
+        return ordered, games, f"1xPlatform · {urllib.parse.urlparse(host).hostname}"
     raise RealFeedError("flux football réel injoignable : " + " | ".join(errors))
 
 
@@ -298,7 +390,7 @@ def fetch_real_matches(with_metadata=False):
         return _response(with_metadata)
 
     try:
-        matches, source = _download()
+        matches, games, source = _download()
     except (RealFeedError, ValueError) as exc:
         if has_previous:
             with _LOCK:
@@ -307,6 +399,30 @@ def fetch_real_matches(with_metadata=False):
         raise RealFeedError(str(exc)) from exc
 
     with _LOCK:
-        _CACHE.update(matches=matches, at=time.monotonic(), source=source,
-                      stale=False, updated_at=utcnow())
+        _CACHE.update(matches=matches, games=games, at=time.monotonic(),
+                      source=source, stale=False, updated_at=utcnow())
     return _response(with_metadata)
+
+
+def fetch_real_detail(match_id):
+    """Fiche complète d'un match réel, ou `None` s'il n'est plus dans le flux."""
+    wanted = _as_int(match_id)
+    if wanted is None:
+        return None
+    matches = fetch_real_matches()
+    with _LOCK:
+        game = dict(_CACHE.get("games") or {}).get(wanted)
+        stale = _CACHE["stale"]
+        updated_at = _CACHE["updated_at"]
+    if not isinstance(game, dict):
+        return None
+    match = next((item for item in matches if item.get("I") == wanted), None)
+    if match is None:
+        return None
+    live = bool(match.get("SC", {}).get("CPS"))
+    return {
+        "match": match,
+        "detail": _detail(game, live),
+        "stale": stale,
+        "updated_at": updated_at,
+    }

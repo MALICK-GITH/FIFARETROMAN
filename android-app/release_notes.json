@@ -1,4 +1,8 @@
 {
+  "1.5.55": [
+    "Dans le monde réel, toucher une carte de match ouvre enfin sa fiche : score et minute de jeu, détail des mi-temps, statistiques du flux, terrain, météo et cotes 1X2 quand elles sont publiées",
+    "La même fiche existe sur le site à l’adresse /real/<numéro du match> ; les pronostics restent absents le temps que le moteur réel s’entraîne"
+  ],
   "1.5.54": [
     "Deux nouvelles marques de code : Coldbet et Paripesa, à côté de 888starz et 1xBet, avec le même ticket et la même vérification",
     "Le code créé se relit sur la marque choisie ; si l’adresse Paripesa redirige vers un miroir, la création suit la redirection au lieu d’échouer"
