@@ -29,6 +29,7 @@ from tracking_service import (market_key_for, refresh_saved_results,
                               _settle_saved_rows, notify_match_results, notify_settled_coupons)
 from veritas import collector as feed_rules
 import sport_reel
+import fotmob
 from tracking_template import TRACKING_TEMPLATE
 from contest_template import CONTEST_TEMPLATE
 from engine_contest import EngineContestService
@@ -1261,6 +1262,47 @@ REAL_MATCH_TEMPLATE = """
   .rm-odd b{display:block;margin-top:2px;font-size:16px}
   .rm-note{margin:14px 0 0;padding:11px;border-radius:11px;background:#f1f4f9;color:#657086;
     font-size:12px;font-weight:700;text-align:center;line-height:1.45}
+  .rm-xg{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:10px;text-align:center}
+  .rm-xg b{display:block;font-size:23px;line-height:1.2}
+  .rm-xg span{color:#657086;font-size:11px;font-weight:800}
+  .rm-xg i{font-style:normal;color:#8992a6;font-size:10px;font-weight:900;letter-spacing:.1em;text-transform:uppercase}
+  .rm-sub{margin:12px 0 6px;color:#657086;font-size:12px;font-weight:900}
+  .rm-lineups summary{cursor:pointer;font-weight:900;font-size:13px;color:#303954}
+  .rm-lineup-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
+  .rm-lineup{font-size:12px;min-width:0}
+  .rm-lineup b{display:block;margin-bottom:4px;font-size:12px}
+  .rm-lineup li{list-style:none;padding:2px 0;color:#657086;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .rm-lineup li em{font-style:normal;display:inline-block;min-width:20px;color:#8992a6;font-weight:800}
+  .rm-h2h{display:flex;justify-content:space-between;gap:10px;padding:6px 0;
+    border-bottom:1px solid #f0f2f7;font-size:12px}
+  .rm-h2h:last-child{border-bottom:0;padding-bottom:0}
+  .rm-h2h-date{color:#8992a6;font-weight:800;flex:none}
+  .rm-h2h span:last-child{text-align:right}
+  .rm-legend{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 8px}
+  .rm-legend-item{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:999px;
+    background:#f2f4fa;color:#4a5568;font-size:10px;font-weight:800}
+  .rm-legend-item i{width:8px;height:8px;border-radius:50%;background:#8ee04a}
+  .rm-legend-item.away i{background:#7aa0ff}
+  .rm-pitch-wrap{perspective:1000px;margin:2px 0 0;padding:0 2px}
+  .rm-pitch{position:relative;height:380px;border-radius:16px;
+    transform:rotateX(24deg);transform-origin:50% 100%;transform-style:preserve-3d;
+    background:repeating-linear-gradient(0deg,rgba(255,255,255,.05) 0 34px,transparent 34px 68px),
+      linear-gradient(180deg,#1e8a4c 0%,#15703c 55%,#126234 100%);
+    box-shadow:0 22px 34px rgba(15,30,20,.45),inset 0 0 0 1px rgba(255,255,255,.08)}
+  .rm-pitch::before{content:"";position:absolute;inset:9px;border:2px solid rgba(255,255,255,.38);
+    border-radius:6px}
+  .rm-pitch::after{content:"";position:absolute;left:50%;top:50%;width:78px;height:78px;
+    margin:-39px 0 0 -39px;border:2px solid rgba(255,255,255,.38);border-radius:50%}
+  .rm-pitch-line{position:absolute;left:8px;right:8px;top:50%;height:2px;background:rgba(255,255,255,.38)}
+  .rm-player{position:absolute;transform:translate(-50%,-50%) translateZ(16px) rotateX(-24deg);
+    display:flex;flex-direction:column;align-items:center;gap:2px;pointer-events:none}
+  .rm-player b{display:grid;place-items:center;width:26px;height:26px;border-radius:50%;
+    background:#8ee04a;color:#0f2a12;font-size:11px;font-weight:900;box-shadow:0 3px 6px rgba(0,0,0,.4)}
+  .rm-player.away b{background:#7aa0ff;color:#101a33}
+  .rm-player i{font-style:normal;font-size:9px;font-weight:700;line-height:1.1;color:#fff;
+    max-width:66px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+    background:rgba(6,22,14,.62);padding:1px 5px;border-radius:6px}
+  html[data-theme="dark"] .rm-legend-item{background:#1b2338;color:#c3c9f8}
   .rm-missing{max-width:480px;margin:40px auto;text-align:center}
   html[data-theme="dark"] body{background:#0b0f1a;color:#e6ebf5}
   html[data-theme="dark"] .rm-back,html[data-theme="dark"] .rm-panel{background:#141a29;border-color:#26304a;color:#e6ebf5}
@@ -1274,6 +1316,11 @@ REAL_MATCH_TEMPLATE = """
   html[data-theme="dark"] .rm-bar{background:#202a42}
   html[data-theme="dark"] .rm-info div,html[data-theme="dark"] .rm-odd{background:#101625;color:#dbe2f0}
   html[data-theme="dark"] .rm-note{background:#141a29;color:#94a0b6}
+  html[data-theme="dark"] .rm-xg span,html[data-theme="dark"] .rm-sub,
+  html[data-theme="dark"] .rm-lineup li{color:#94a0b6}
+  html[data-theme="dark"] .rm-lineup li em,html[data-theme="dark"] .rm-h2h-date{color:#7c88a0}
+  html[data-theme="dark"] .rm-lineups summary{color:#eef2fb}
+  html[data-theme="dark"] .rm-h2h{border-color:#202a42}
 </style>
 </head>
 <body>
@@ -1316,6 +1363,70 @@ REAL_MATCH_TEMPLATE = """
   <section class="rm-panel rm-info">
     {% for item in info_rows %}<div><b>{{ item.label }}</b>{{ item.value }}</div>{% endfor %}
   </section>
+  {% endif %}
+  {% if fotmob %}
+  <h2 class="rm-title">Complément FotMob</h2>
+  {% if fotmob.xg %}
+  <section class="rm-panel rm-xg">
+    <div><span>{{ team1 }}</span><b>{{ '%.2f'|format(fotmob.xg.home) }}</b></div>
+    <i>xG</i>
+    <div><span>{{ team2 }}</span><b>{{ '%.2f'|format(fotmob.xg.away) }}</b></div>
+  </section>
+  {% endif %}
+  {% for group in fotmob.groups %}
+  <h3 class="rm-sub">{{ group.title }}</h3>
+  <section class="rm-panel">
+    {% for row in group.rows %}
+    <div class="rm-stat">
+      <div class="rm-stat-head"><b>{{ row.s1 or '–' }}</b><span>{{ row.name }}</span><b>{{ row.s2 or '–' }}</b></div>
+      {% if row.p1 is not none %}<div class="rm-bar"><i class="home" style="width:{{ row.p1 }}%"></i><i class="away" style="width:{{ row.p2 }}%"></i></div>{% endif %}
+    </div>
+    {% endfor %}
+  </section>
+  {% endfor %}
+  {% if fotmob.lineups %}
+  <h3 class="rm-sub">Compositions</h3>
+  <div class="rm-legend">
+    {% for team in fotmob.lineups %}
+    <span class="rm-legend-item {{ team.side }}"><i></i>{{ team.team }} · {{ team.formation }}</span>
+    {% endfor %}
+  </div>
+  {% if fotmob.pitch %}
+  <section class="rm-pitch-wrap">
+    <div class="rm-pitch">
+      <span class="rm-pitch-line"></span>
+      {% for team in fotmob.lineups %}
+        {% for player in team.players %}
+        <span class="rm-player {{ team.side }}" style="left:{{ player.px }}%;top:{{ player.py }}%">
+          <b>{{ player.number }}</b><i>{{ player.short }}</i>
+        </span>
+        {% endfor %}
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
+  <details class="rm-panel rm-lineups">
+    <summary>Liste des joueurs</summary>
+    <div class="rm-lineup-grid">
+      {% for team in fotmob.lineups %}
+      <div class="rm-lineup">
+        <b>{{ team.team }}{% if team.formation %} · {{ team.formation }}{% endif %}</b>
+        <ul style="margin:0;padding:0">
+          {% for player in team.players %}<li><em>{{ player.number }}</em>{{ player.name }}</li>{% endfor %}
+        </ul>
+      </div>
+      {% endfor %}
+    </div>
+  </details>
+  {% endif %}
+  {% if fotmob.h2h %}
+  <h3 class="rm-sub">Confrontations</h3>
+  <section class="rm-panel">
+    {% for game in fotmob.h2h %}
+    <div class="rm-h2h"><span class="rm-h2h-date">{{ game.date }}</span><span>{{ game.home }} <b>{{ game.score }}</b> {{ game.away }}</span></div>
+    {% endfor %}
+  </section>
+  {% endif %}
   {% endif %}
   <h2 class="rm-title">Marché 1X2</h2>
   {% if has_odds %}
@@ -1414,6 +1525,76 @@ def _real_odds_rows(match):
             {"label": "2", "value": odds.get("3")}]
 
 
+def _real_fotmob_context(match, detail):
+    """Complément FotMob : xG, statistiques, compositions et confrontations.
+
+    Renvoie None si FotMob ne connaît pas le match ; la fiche garde alors
+    exactement son contenu d'avant. Les statistiques ne sont reprises que
+    si le flux 1xPlatform n'en fournit pas déjà pour éviter les doublons.
+    """
+    try:
+        block = fotmob.enrich(match.get("O1E") or match.get("O1"),
+                              match.get("O2E") or match.get("O2"),
+                              match.get("S"))
+    except Exception:
+        block = None
+    if not block:
+        return None
+    groups = []
+    if not detail.get("stats"):
+        for group in block.get("stats") or []:
+            rows = [{"name": row.get("label", ""),
+                     "s1": row.get("home", ""),
+                     "s2": row.get("away", "")}
+                    for row in group.get("rows") or []]
+            groups.append({"title": group.get("title") or "Statistiques",
+                           "rows": _real_stat_rows(rows)})
+    lineups = []
+    pitch_ready = True
+    for side in ("home", "away"):
+        team = (block.get("lineups") or {}).get(side)
+        if not team:
+            continue
+        players = []
+        for player in team.get("starters") or []:
+            pos_x, pos_y = player.get("x"), player.get("y")
+            try:
+                # Marge intérieure : un joueur ne doit jamais toucher le bord.
+                pitch_x = round(8 + float(pos_x) * 84, 1)
+                pitch_y = (round(8 + float(pos_y) * 38, 1) if side == "away"
+                           else round(92 - float(pos_y) * 38, 1))
+            except (TypeError, ValueError):
+                pitch_x = pitch_y = None
+                pitch_ready = False
+            full_name = player.get("name") or ""
+            players.append({
+                "name": full_name,
+                "short": full_name.split()[-1] if " " in full_name else full_name,
+                "number": player.get("number") or "",
+                "rating": player.get("rating"),
+                "px": pitch_x,
+                "py": pitch_y,
+            })
+        lineups.append({"side": side,
+                        "team": team.get("team") or "",
+                        "formation": team.get("formation") or "",
+                        "players": players})
+    if len(lineups) < 2:
+        pitch_ready = False
+    feed_names = {str(item.get("name") or "").strip().lower()
+                  for item in detail.get("stats") or []}
+    return {
+        # Le flux publie déjà un xG en direct : on ne l'affiche pas deux fois.
+        "xg": None if {"xg", "xgo"} & feed_names else block.get("xg"),
+        "groups": groups,
+        "lineups": lineups,
+        "pitch": bool(pitch_ready),
+        "h2h": block.get("h2h") or [],
+        "confidence": block.get("confidence"),
+        "league": block.get("league") or "",
+    }
+
+
 def _real_match_page_context(payload):
     match = payload["match"]
     detail = payload["detail"]
@@ -1457,6 +1638,7 @@ def _real_match_page_context(payload):
         "info_rows": _real_context_rows(detail),
         "odds_rows": odds_rows,
         "has_odds": any(row["value"] for row in odds_rows),
+        "fotmob": _real_fotmob_context(match, detail),
     }
 
 
@@ -1474,6 +1656,14 @@ def api_real_match(match_id):
     if not payload:
         return jsonify(Success=False, Value=None,
                        error="Ce match n'est plus dans le flux"), 404
+    # Le complément FotMob (xG, compositions, confrontations) suit la même
+    # règle que la page web : absent si le match n'est pas retrouvé, jamais
+    # bloquant pour la fiche elle-même.
+    try:
+        payload["fotmob"] = _real_fotmob_context(payload.get("match") or {},
+                                                 payload.get("detail") or {})
+    except Exception:
+        payload["fotmob"] = None
     response = jsonify(Success=True, Value=payload)
     response.headers["Cache-Control"] = "public, max-age=5"
     return response

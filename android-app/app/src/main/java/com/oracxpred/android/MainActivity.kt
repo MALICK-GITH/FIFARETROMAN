@@ -2308,6 +2308,12 @@ class MainActivity : Activity() {
             content.addView(card, fullWidth().also { it.bottomMargin = dp(4) })
         }
 
+        // Complément FotMob : compositions, xG, statistiques absentes du flux
+        // et confrontations. Absent chez les matchs que FotMob ne publie pas.
+        payload.optJSONObject("fotmob")?.let { fotmob ->
+            renderFotmobComplement(fotmob, home, away, feedHasStats = stats.length() > 0)
+        }
+
         // Marché 1X2 du flux, quand il le publie.
         val odds = oddsMap(match)
         if (odds.isNotEmpty()) {
@@ -2375,6 +2381,322 @@ class MainActivity : Activity() {
 
     private fun realNumber(text: String): Double? =
         text.replace("%", "").trim().replace(',', '.').toDoubleOrNull()
+
+    /* ---------------------------------------------------------------------
+     * Complément FotMob de la fiche réelle.
+     * Chaque bloc est autonome : une composition absente n'empêche pas les
+     * confrontations, et un match inconnu de FotMob ne change rien à l'écran.
+     * ------------------------------------------------------------------ */
+
+    private fun renderFotmobComplement(block: JSONObject, home: String, away: String, feedHasStats: Boolean) {
+        var rendered = false
+
+        block.optJSONObject("xg")?.let { xg ->
+            val left = xg.optDouble("home", Double.NaN)
+            val right = xg.optDouble("away", Double.NaN)
+            if (!left.isNaN() && !right.isNaN()) {
+                content.addView(realSectionTitle("Buts attendus"))
+                content.addView(fotmobXgCard(home, away, left, right),
+                    fullWidth().also { it.bottomMargin = dp(4) })
+                rendered = true
+            }
+        }
+
+        // Les groupes n'arrivent que si le flux 1xPlatform ne publie pas déjà
+        // ses propres statistiques : on ne montre jamais deux fois la même chose.
+        if (!feedHasStats) {
+            val groups = block.optJSONArray("groups") ?: JSONArray()
+            if (groups.length() > 0) {
+                content.addView(realSectionTitle("Statistiques"))
+                val card = cardColumn()
+                var first = true
+                for (index in 0 until groups.length()) {
+                    val group = groups.optJSONObject(index) ?: continue
+                    val rows = group.optJSONArray("rows") ?: continue
+                    if (rows.length() == 0) continue
+                    group.optString("title").trim().takeIf(String::isNotEmpty)?.let { title ->
+                        card.addView(label(title, 10f, MUTED, bold = true).apply {
+                            setPadding(0, if (first) 0 else dp(13), 0, dp(4))
+                            letterSpacing = 0.06f
+                        }, fullWidth())
+                    }
+                    for (rowIndex in 0 until rows.length()) {
+                        rows.optJSONObject(rowIndex)?.let { card.addView(realStatRow(it), fullWidth()) }
+                    }
+                    first = false
+                }
+                content.addView(card, fullWidth().also { it.bottomMargin = dp(4) })
+                rendered = true
+            }
+        }
+
+        val lineups = block.optJSONArray("lineups") ?: JSONArray()
+        if (lineups.length() >= 2) {
+            renderFotmobLineups(block, lineups)
+            rendered = true
+        }
+
+        val h2h = block.optJSONArray("h2h") ?: JSONArray()
+        if (h2h.length() > 0) {
+            renderFotmobH2h(h2h)
+            rendered = true
+        }
+
+        if (rendered) {
+            content.addView(label("Complément FotMob · données indicatives", 10f, MUTED).apply {
+                gravity = Gravity.CENTER
+            }, fullWidth().also { it.topMargin = dp(5) })
+        }
+    }
+
+    /** xG face à face : deux valeurs, puis une barre partagée. */
+    private fun fotmobXgCard(home: String, away: String, left: Double, right: Double): View {
+        val card = cardColumn()
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        fun side(name: String, value: Double): LinearLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            addView(label(name, 10f, MUTED, bold = true).apply {
+                gravity = Gravity.CENTER
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }, fullWidth())
+            addView(label(String.format(java.util.Locale.US, "%.2f", value), 24f, WHITE, bold = true), fullWidth())
+        }
+        row.addView(side(home, left), LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(label("xG", 10f, MUTED, bold = true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(10), 0, dp(10), 0)
+            letterSpacing = 0.1f
+        }, LinearLayout.LayoutParams(-2, -2))
+        row.addView(side(away, right), LinearLayout.LayoutParams(0, -2, 1f))
+        card.addView(row, fullWidth())
+
+        val total = (left + right).coerceAtLeast(0.0001)
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = roundedFill(SOFT, 3)
+        }
+        bar.addView(View(this).apply { setBackgroundColor(REAL_ACCENT) },
+            LinearLayout.LayoutParams(0, dp(5), (left / total).toFloat().coerceAtLeast(0.001f)))
+        bar.addView(View(this).apply { setBackgroundColor(Color.rgb(154, 166, 189)) },
+            LinearLayout.LayoutParams(0, dp(5), (right / total).toFloat().coerceAtLeast(0.001f)))
+        card.addView(bar, fullWidth().also { it.topMargin = dp(8) })
+        return card
+    }
+
+    /** Légende des deux camps, terrain en perspective, puis liste dépliable. */
+    private fun renderFotmobLineups(block: JSONObject, lineups: JSONArray) {
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(18), 0, dp(8))
+        }
+        header.addView(label("COMPOSITIONS", 11f, MUTED, bold = true).apply { letterSpacing = 0.1f },
+            LinearLayout.LayoutParams(0, -2, 1f))
+        header.addView(label("FOTMOB", 8f, REAL_INK, bold = true).apply {
+            setPadding(dp(5), dp(2), dp(5), dp(2))
+            background = roundedFill(REAL_ACCENT, 5)
+            letterSpacing = 0.06f
+        })
+        content.addView(header)
+
+        val card = cardColumn()
+        val legend = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        var legendCount = 0
+        for (index in 0 until lineups.length()) {
+            val team = lineups.optJSONObject(index) ?: continue
+            val text = listOf(team.optString("team").trim(), team.optString("formation").trim())
+                .filter(String::isNotEmpty).joinToString(" · ")
+            if (text.isEmpty()) continue
+            val chip = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(8), dp(4), dp(8), dp(4))
+                background = roundedFill(SOFT, 999)
+            }
+            chip.addView(View(this).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(if (team.optString("side") == "away") Color.rgb(122, 160, 255) else REAL_ACCENT)
+                }
+            }, LinearLayout.LayoutParams(dp(7), dp(7)).apply { rightMargin = dp(5) })
+            chip.addView(label(text, 10f, MUTED, bold = true).apply {
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            legend.addView(chip, LinearLayout.LayoutParams(0, -2, 1f).apply { if (legendCount > 0) leftMargin = dp(6) })
+            legendCount++
+        }
+        if (legendCount > 0) card.addView(legend, fullWidth())
+
+        val homePitch = fotmobPitchTeam(lineups, "home")
+        val awayPitch = fotmobPitchTeam(lineups, "away")
+        if (block.optBoolean("pitch") && homePitch != null && awayPitch != null) {
+            val pitch = RealPitchView(this).apply {
+                homeTeam = homePitch
+                awayTeam = awayPitch
+            }
+            card.addView(pitch, fullWidth().also { it.topMargin = dp(10) })
+        }
+
+        val list = fotmobLineupList(lineups).apply { visibility = View.GONE }
+        val toggleText = label("Liste des joueurs", 12f, WHITE, bold = true)
+        val chevron = label("▾", 13f, MUTED, bold = true)
+        val toggle = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(11), dp(12), dp(11))
+            background = softBox(12)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                val open = list.visibility != View.VISIBLE
+                list.visibility = if (open) View.VISIBLE else View.GONE
+                toggleText.text = if (open) "Masquer les joueurs" else "Liste des joueurs"
+                chevron.text = if (open) "▴" else "▾"
+            }
+        }
+        toggle.addView(toggleText, LinearLayout.LayoutParams(0, -2, 1f))
+        toggle.addView(chevron)
+        card.addView(toggle, fullWidth().also { it.topMargin = dp(12) })
+        card.addView(list, fullWidth())
+        content.addView(card, fullWidth().also { it.bottomMargin = dp(4) })
+    }
+
+    private fun fotmobPitchTeam(lineups: JSONArray, side: String): RealPitchView.Team? {
+        for (index in 0 until lineups.length()) {
+            val team = lineups.optJSONObject(index) ?: continue
+            if (team.optString("side") != side) continue
+            val playersJson = team.optJSONArray("players") ?: return null
+            val players = ArrayList<RealPitchView.Player>(playersJson.length())
+            for (playerIndex in 0 until playersJson.length()) {
+                val player = playersJson.optJSONObject(playerIndex) ?: continue
+                val x = player.optDouble("px", Double.NaN)
+                val y = player.optDouble("py", Double.NaN)
+                if (x.isNaN() || y.isNaN()) return null
+                players.add(RealPitchView.Player(
+                    number = player.optString("number").trim(),
+                    name = player.optString("name").trim(),
+                    short = player.optString("short").trim(),
+                    x = x.toFloat(),
+                    y = y.toFloat(),
+                    rating = fotmobRating(player)
+                ))
+            }
+            if (players.isEmpty()) return null
+            return RealPitchView.Team(
+                side = side,
+                name = team.optString("team").trim(),
+                formation = team.optString("formation").trim(),
+                players = players
+            )
+        }
+        return null
+    }
+
+    private fun fotmobRating(player: JSONObject): String? = when (val value = player.opt("rating")) {
+        is Number -> String.format(java.util.Locale.US, "%.1f", value.toDouble())
+        is String -> value.trim().takeIf { it.isNotEmpty() && it != "null" }
+        else -> null
+    }
+
+    private fun fotmobLineupList(lineups: JSONArray): View {
+        val grid = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(8), 0, dp(2))
+        }
+        var columns = 0
+        for (index in 0 until lineups.length()) {
+            val team = lineups.optJSONObject(index) ?: continue
+            val players = team.optJSONArray("players") ?: continue
+            val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            val title = listOf(team.optString("team").trim(), team.optString("formation").trim())
+                .filter(String::isNotEmpty).joinToString(" · ")
+            column.addView(label(title, 11f, WHITE, bold = true).apply {
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }, fullWidth())
+            for (playerIndex in 0 until players.length()) {
+                val player = players.optJSONObject(playerIndex) ?: continue
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, dp(3), 0, 0)
+                }
+                row.addView(label(player.optString("number").trim(), 10f, MUTED, bold = true),
+                    LinearLayout.LayoutParams(dp(20), -2))
+                row.addView(label(player.optString("name").trim(), 10f, MUTED).apply {
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+                fotmobRating(player)?.let { rating ->
+                    row.addView(label(rating, 9f, Color.rgb(245, 181, 68), bold = true).apply {
+                        setPadding(dp(4), 0, 0, 0)
+                    })
+                }
+                column.addView(row, fullWidth())
+            }
+            grid.addView(column, LinearLayout.LayoutParams(0, -2, 1f).apply { if (columns > 0) leftMargin = dp(12) })
+            columns++
+        }
+        return grid
+    }
+
+    private fun renderFotmobH2h(history: JSONArray) {
+        content.addView(realSectionTitle("Confrontations"))
+        val card = cardColumn()
+        for (index in 0 until history.length()) {
+            val game = history.optJSONObject(index) ?: continue
+            if (index > 0) {
+                card.addView(View(this).apply { setBackgroundColor(LINE) },
+                    LinearLayout.LayoutParams(-1, dp(1)).apply { topMargin = dp(9); bottomMargin = dp(9) })
+            }
+            val meta = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            meta.addView(label(fotmobDate(game.optString("date")), 10f, MUTED, bold = true),
+                LinearLayout.LayoutParams(0, -2, 1f))
+            game.optString("league").trim().takeIf(String::isNotEmpty)?.let { league ->
+                meta.addView(label(league, 9f, MUTED).apply {
+                    gravity = Gravity.RIGHT
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+            }
+            card.addView(meta, fullWidth())
+
+            val line = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            line.addView(label(game.optString("home").trim(), 11f, WHITE, bold = true).apply {
+                gravity = Gravity.RIGHT
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            line.addView(label(game.optString("score").trim().ifBlank { "—" }, 11f, ACCENT_DARK, bold = true).apply {
+                gravity = Gravity.CENTER
+                setPadding(dp(8), dp(3), dp(8), dp(3))
+                background = roundedFill(SOFT_PURPLE, 8)
+            }, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(8); rightMargin = dp(8) })
+            line.addView(label(game.optString("away").trim(), 11f, WHITE, bold = true).apply {
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            card.addView(line, fullWidth().also { it.topMargin = dp(3) })
+        }
+        content.addView(card, fullWidth().also { it.bottomMargin = dp(4) })
+    }
+
+    private fun fotmobDate(raw: String): String {
+        val parts = raw.trim().split("-")
+        return if (parts.size == 3 && parts[0].length == 4) "${parts[2]}/${parts[1]}/${parts[0]}" else raw.trim()
+    }
 
     private fun showMatchDetail(match: JSONObject) {
         val id = match.optString("I")
@@ -3851,7 +4173,17 @@ class MainActivity : Activity() {
         val inner = feedStatusWord(sc?.optString("I", ""))
         val finished = match.optBoolean("F", false) ||
             cps in FEED_FINISH_WORDS || inner in FEED_FINISH_WORDS
-        val live = cps in FEED_LIVE_WORDS
+        // Filet pour les ligues qui omettent CPS (Rush, Penalty) : du jeu
+        // documenté — un but dans SC.FS ou des périodes SC.PS — prouve le
+        // coup d'envoi. Sans ça ces matchs restent figés « À venir ». Une
+        // ligne qui annonce encore « Début dans … » / « Paris avant… » porte
+        // éventuellement le score d'un tour précédent : jamais du direct.
+        val sls = feedStatusWord(sc?.optString("SLS", ""))
+        val fs = sc?.optJSONObject("FS")
+        val hasScore = fs != null && fs.length() > 0
+        val hasPeriods = sc?.optJSONArray("PS")?.length()?.let { it > 0 } == true
+        val preStart = sls.startsWith("debut dans") || inner.contains("avant")
+        val live = cps in FEED_LIVE_WORDS || ((hasScore || hasPeriods) && !preStart)
         return when {
             finished -> "Terminé"
             start > now -> "À venir"

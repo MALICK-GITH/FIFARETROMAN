@@ -1,4 +1,12 @@
 {
+  "1.5.57": [
+    "Les matchs des ligues sans phase affichée (Superligue Rush, tirs au but) passent enfin « En direct » au coup d'envoi : le score réel s'affiche et bouge pendant le match",
+    "Règle inchangée par ailleurs : un match n'est déclaré commencé que sur preuve du flux — jamais sur l'heure théorique — et un score affiché avant le coup d'envoi reste ignoré"
+  ],
+  "1.5.56": [
+    "La fiche d’un match réel affiche désormais les compositions sur un terrain en perspective : numéro, nom et note de chaque titulaire, avec la liste complète repliée dessous",
+    "Le complément FotMob ajoute les buts attendus (xG), les statistiques absentes du flux et les cinq dernières confrontations, sans jamais doubler les chiffres déjà publiés"
+  ],
   "1.5.55": [
     "Dans le monde réel, toucher une carte de match ouvre enfin sa fiche : score et minute de jeu, détail des mi-temps, statistiques du flux, terrain, météo et cotes 1X2 quand elles sont publiées",
     "La même fiche existe sur le site à l’adresse /real/<numéro du match> ; les pronostics restent absents le temps que le moteur réel s’entraîne"

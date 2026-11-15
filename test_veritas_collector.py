@@ -31,13 +31,13 @@ def match(**overrides):
     return merged
 
 
-def with_score(home=None, away=None, periods=None, **overrides):
+def with_score(home=None, away=None, periods=None, inner=None, **overrides):
     fs = {}
     if home is not None:
         fs["S1"] = home
     if away is not None:
         fs["S2"] = away
-    sc = {"FS": fs, "PS": periods or [], "CPS": "", "I": "", "SLS": "", "TS": 0}
+    sc = {"FS": fs, "PS": periods or [], "CPS": "", "I": inner or "", "SLS": "", "TS": 0}
     return match(SC=sc, **overrides)
 
 
@@ -55,11 +55,29 @@ class TestEtat(unittest.TestCase):
         self.assertFalse(is_started(with_score(TS=867)))
 
     def test_score_du_tour_precedent_rejete(self):
-        observation = extract(with_score(home=1, away=1, SLS="<1 minutes"))
+        observation = extract(with_score(home=1, away=1, SLS="Début dans 2 minutes", inner="Paris avant le début du jeu"))
         self.assertFalse(observation.started)
         self.assertIsNone(observation.home_score)
         self.assertIsNone(observation.away_score)
         self.assertIn("score antérieur au coup d'envoi ignoré", observation.warnings)
+
+    def test_direct_sans_cps_mais_avec_score_documente(self):
+        # Ligues Rush/Penalty : CPS absent pendant tout le match, mais le jeu
+        # est documenté (score ou périodes) sans signal de pré-coup d'envoi.
+        observation = extract(with_score(home=4, away=3, SLS="5 minutes"))
+        self.assertTrue(observation.started)
+        self.assertEqual((observation.home_score, observation.away_score), (4, 3))
+        self.assertTrue(observation.scores_ready)
+
+    def test_periodes_jouees_prouvent_le_direct_sans_cps(self):
+        observation = extract(with_score(periods=[{"Value": {"S1": 0, "S2": 1}}], SLS="90 minutes"))
+        self.assertTrue(observation.started)
+
+    def test_avant_match_explicite_meme_heure_passée(self):
+        # Le flux garde « Début dans … » même quand l'heure théorique est passée.
+        observation = extract(with_score(SLS="Début dans 2 minutes", inner="Paris d'avant-match", S=1793396100))
+        self.assertFalse(observation.started)
+        self.assertFalse(observation.finished)
 
     def test_en_cours(self):
         observation = extract(with_score(home=5, away=4, CPS="1ère mi-temps", SLS="3 minutes"))

@@ -140,16 +140,48 @@ def finish_evidence(match) -> tuple:
     return tuple(evidence)
 
 
-def is_started(match) -> bool:
-    """Un match n'est « commencé » que si la phase de jeu l'affirme.
+def _is_pre_start(sc) -> bool:
+    """Le flux annonce explicitement un match pas encore commencé.
 
+    `SC.SLS` prend la forme « Début dans … » et `SC.I` « Paris avant… » tant
+    que le coup d'envoi n'a pas eu lieu — y compris quand l'heure théorique
+    est déjà passée. Un score présent sur une telle ligne est celui d'un tour
+    précédent, pas du match à venir : il ne faut jamais le lire comme du direct.
+    """
+    sls = normalise_name(sc.get("SLS"))
+    inner = normalise_name(sc.get("I"))
+    return sls.startswith("debut dans") or "avant" in inner
+
+
+def is_started(match) -> bool:
+    """Un match n'est « commencé » que si le flux le documente.
+
+    Preuves retenues, par ordre de fiabilité :
+    - `F=True` ou un libellé de phase `SC.CPS` vivant/terminé ;
+    - du jeu documenté : un `SC.FS` non vide (un but marqué prouve le coup
+      d'envoi) ou des périodes `SC.PS` jouées — sauf si la ligne dit
+      explicitement « pas encore commencé » (score d'un tour précédent).
+
+    Certaines ligues (Rush, Penalty) omettent `SC.CPS` pendant tout le match :
+    sans ce filet, elles restaient figées « à venir » avec leur score caché.
     `SC.TS` ressemble à un temps de jeu mais c'est un compte à rebours : il est
     non nul avant le coup d'envoi. Il ne sert donc jamais de preuve.
     """
     status = _status_parts(match)
     if status["F"] is True:
         return True
-    return normalise_name(status["CPS"]) in LIVE_PERIODS | FINISH_STATUS
+    if normalise_name(status["CPS"]) in LIVE_PERIODS | FINISH_STATUS:
+        return True
+    sc = match.get("SC") if isinstance(match.get("SC"), dict) else {}
+    if _is_pre_start(sc):
+        return False
+    full = sc.get("FS")
+    if isinstance(full, dict) and full:
+        return True
+    periods = sc.get("PS")
+    if isinstance(periods, list) and periods:
+        return True
+    return False
 
 
 def _scores(match, trusted_started, warnings, periods=None, finished=False):
