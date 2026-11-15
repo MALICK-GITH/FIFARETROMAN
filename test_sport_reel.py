@@ -55,13 +55,24 @@ class NormaliseTest(unittest.TestCase):
             {"G": 1, "T": 3, "C": 2.2},
         ])
 
-    def test_logos_passent_par_le_relais_connu_de_l_app(self):
+    def test_logos_portent_le_nom_de_fichier_attendu_par_le_relais(self):
+        """Même schéma que le virtuel : le site et l'app bâtissent l'URL eux-mêmes."""
         match = sport_reel.normalise(game(), live=True)
-        self.assertTrue(match["O1IMG"].startswith(
-            "https://logo-shield-buddy.lovable.app/api/logo/team?"))
-        self.assertIn("id=11705", match["O1IMG"])
-        self.assertTrue(match["CHIMG"].startswith(
-            "https://logo-shield-buddy.lovable.app/api/logo/championship?"))
+        self.assertEqual(match["O1IMG"], "banfield.png")
+        self.assertEqual(match["O2IMG"], "boca.png")
+        self.assertEqual(match["CHIMG"], "ar.png")
+        self.assertEqual(match["O1I"], "11705")
+
+    def test_logo_retire_le_chemin_du_flux(self):
+        """Le relais ne sert l'écusson qu'avec un nom de fichier, pas un chemin."""
+        match = sport_reel.normalise(game(
+            opponent1={"fullName": "Banfield",
+                       "opps": [{"id": 11705, "image": "/sfiles/logo_teams/banfield.png"}]},
+            liga={"id": 119577, "name": "Coupe",
+                  "countryImage": "/sfiles/logo-flag/ar.png"},
+        ), live=True)
+        self.assertEqual(match["O1IMG"], "banfield.png")
+        self.assertEqual(match["CHIMG"], "ar.png")
 
     def test_score_absent_du_flux_reste_absent(self):
         match = sport_reel.normalise(game(scores={"currentPeriod": 1}), live=True)

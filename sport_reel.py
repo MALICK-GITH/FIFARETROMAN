@@ -16,6 +16,7 @@ Règles de statut, identiques à VERITAS :
 """
 
 import datetime as dt
+import re
 import threading
 import time
 import urllib.parse
@@ -47,7 +48,7 @@ HEADERS = {
     "Referer": "https://888starz.bet/",
 }
 
-LOGO_RELAY = "https://logo-shield-buddy.lovable.app/api/logo"
+LOGO_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
 _LOCK = threading.Lock()
 _CACHE = {"matches": None, "at": 0.0, "source": "", "stale": False, "updated_at": None}
@@ -75,14 +76,15 @@ def feed_url(host, path, group, ref, count=40):
     return f"{host}{path}?{urllib.parse.urlencode(params)}"
 
 
-def _logo(kind, image_id=None, image_file=None, name="", size="small"):
-    """URL du relais de logos déjà utilisé par le site et l'application."""
-    params = {"id": image_id or "", "img": image_file or "", "name": name or ""}
-    if kind == "team":
-        params["size"] = size
-    if not any(str(value or "").strip() for value in params.values()):
-        return ""
-    return f"{LOGO_RELAY}/{kind}?{urllib.parse.urlencode(params)}"
+def _logo_file(image):
+    """Nom de fichier seul, comme le flux virtuel le publie (ex. `254513.png`).
+
+    Le site et l'application construisent eux-mêmes l'URL du relais à partir
+    de ce nom (même flux que les matchs virtuels) ; y mettre une URL complète
+    les empêcherait de retrouver l'écusson.
+    """
+    filename = str(image or "").strip().replace("\\", "/").rsplit("/", 1)[-1]
+    return filename if LOGO_FILE.fullmatch(filename) else ""
 
 
 def _as_int(value):
@@ -218,12 +220,12 @@ def normalise(game, live):
         "O2E": away["name_en"] or away["name"],
         "O1I": home["id"],
         "O2I": away["id"],
-        "O1IMG": _logo("team", home["id"], home["image"], home["name"]),
-        "O2IMG": _logo("team", away["id"], away["image"], away["name"]),
+        "O1IMG": _logo_file(home["image"]),
+        "O2IMG": _logo_file(away["image"]),
         "L": competition["name"],
         "LE": competition["name_en"],
         "LI": competition["id"],
-        "CHIMG": _logo("championship", competition["id"], competition["image"], competition["name"]),
+        "CHIMG": _logo_file(competition["image"]),
         "S": _start_seconds(game),
         "SC": sc,
         "E": _odds(game),
