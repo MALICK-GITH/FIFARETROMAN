@@ -50,12 +50,15 @@ import android.webkit.WebView as AndroidWebView
 import android.graphics.BitmapFactory
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.ColorFilter
 import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
 import java.io.File
 import java.io.FileOutputStream
 import org.json.JSONArray
@@ -499,6 +502,13 @@ private val AWAY_SIDE: Int get() = palette.awaySide
 private val DRAW_SIDE: Int get() = palette.drawSide
 private val LIVE_BG: Int get() = palette.liveBg
 private val LIVE_TEXT: Int get() = palette.liveText
+// Signature des deux mondes : lime pour le football réel, violet pour le FIFA
+// virtuel. Elle ne sert qu'au filet de la carte et à la pastille, jamais à
+// redessiner la carte elle-même.
+private val REAL_ACCENT: Int get() = Color.rgb(142, 224, 74)
+private val REAL_INK: Int get() = Color.rgb(31, 52, 14)
+private val VIRTUAL_ACCENT: Int get() = Color.rgb(139, 108, 245)
+private val VIRTUAL_INK: Int get() = Color.WHITE
 
 // États du flux lus en texte exact, comme le collecteur VERITAS : HS et l'heure
 // théorique ne prouvent ni un direct ni une fin.
@@ -546,6 +556,9 @@ class MainActivity : Activity() {
     private var feedCache: JSONArray? = null
     private var feedCacheAt = 0L
     private var feedCacheStale = false
+    // Deux mondes séparés : « real » (football réel) et « fifa » (virtuel).
+    // Chacun a son flux, son cache et ses filtres ; ils ne se mélangent jamais.
+    private var feedWorld = "real"
     private var accountSummaryBody: String? = null
     private var accountSummaryAt = 0L
     private var profileCacheBody: String? = null
@@ -1096,6 +1109,67 @@ class MainActivity : Activity() {
         restorePreviousScreen()
     }
 
+    /** Adresse du flux du monde actif : réel et virtuel ont chacun la leur. */
+    private fun feedEndpoint(): String = if (feedWorld == "real") "/api/feed/real" else "/api/feed"
+
+    /** Le cache disque est propre à chaque monde : jamais de liste mixte. */
+    private fun feedCacheFile(): File =
+        File(filesDir, if (feedWorld == "real") "feed_cache_real.json" else FEED_DISK_CACHE_FILE)
+
+    /** Bascule de monde : caches et filtres repartent de zéro, puis rechargement. */
+    private fun switchFeedWorld(world: String) {
+        if (feedWorld == world) return
+        feedWorld = world
+        feedCache = null
+        feedCacheAt = 0L
+        feedCacheStale = false
+        feedSportFilter = null
+        feedLeagueFilter = emptySet()
+        feedStatusFilter = 0
+        feedChunks = 1
+        showMatches(load = true, force = true)
+    }
+
+    private fun feedWorldSubtitle(): String =
+        if (feedWorld == "real") "Football réel · cotes 1X2" else "FIFA virtuel · cotes 1X2"
+
+    private fun addWorldSwitch() {
+        content.addView(worldSwitch(), fullWidth().also { it.topMargin = dp(2); it.bottomMargin = dp(12) })
+    }
+
+    /** Sélecteur des deux mondes : la liste, elle, garde sa carte habituelle. */
+    private fun worldSwitch(): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            background = softBox(999)
+        }
+        row.addView(worldChip("Football réel", "real", REAL_ACCENT, REAL_INK),
+            LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(worldChip("FIFA virtuel", "fifa", VIRTUAL_ACCENT, VIRTUAL_INK),
+            LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(4) })
+        return row
+    }
+
+    private fun worldChip(text: String, world: String, accent: Int, ink: Int): LinearLayout {
+        val selected = feedWorld == world
+        val chip = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(dp(8), dp(9), dp(8), dp(9))
+            background = if (selected) roundedFill(accent, 999) else GradientDrawable()
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Afficher $text"
+            setOnClickListener { switchFeedWorld(world) }
+            tactile(0.97f)
+        }
+        chip.addView(View(this).apply { background = roundedFill(accent, 999) },
+            LinearLayout.LayoutParams(dp(8), dp(8)).apply { rightMargin = dp(7) })
+        chip.addView(label(text, 13f, if (selected) ink else MUTED, bold = true))
+        return chip
+    }
+
     private fun showMatches(load: Boolean, force: Boolean = false, silent: Boolean = false) {
         updateNavActive("home")
         if (!silent) {
@@ -1127,15 +1201,17 @@ class MainActivity : Activity() {
             refreshFeedSilently()
             return
         }
-        sectionTitle("Matchs en direct", "Flux de matchs de la plateforme")
+        sectionTitle("Matchs en direct", feedWorldSubtitle())
+        addWorldSwitch()
         content.addView(label("Chargement du flux…", 14f, MUTED).withMargin(top = 14))
         val generation = contentGeneration
-        request("Chargement des matchs…", { api.get("/api/feed") }) { result ->
+        request("Chargement des matchs…", { api.get(feedEndpoint()) }) { result ->
             if (generation != contentGeneration) return@request
             val json = result.jsonOrNull()
             if (!result.ok || json == null || !json.optBoolean("Success")) {
                 clearContent()
-                sectionTitle("Matchs en direct", "Flux de matchs de la plateforme")
+                sectionTitle("Matchs en direct", feedWorldSubtitle())
+                addWorldSwitch()
                 content.addView(messageCard(result.errorMessage("Le flux de matchs est indisponible.")))
                 content.addView(secondaryButton("Réessayer") { showMatches(true, force = true) }, fullWidth().also { it.topMargin = dp(10) })
                 return@request
@@ -1155,14 +1231,14 @@ class MainActivity : Activity() {
         val payload = matches.toString()
         executor.execute {
             runCatching {
-                File(filesDir, FEED_DISK_CACHE_FILE)
+                feedCacheFile()
                     .writeText(at.toString() + "\n" + payload)
             }
         }
     }
 
     private fun readFeedDiskCache(): Pair<JSONArray, Long>? = runCatching {
-        val file = File(filesDir, FEED_DISK_CACHE_FILE)
+        val file = feedCacheFile()
         if (!file.exists()) return null
         val text = file.readText()
         val split = text.indexOf('\n')
@@ -1186,7 +1262,7 @@ class MainActivity : Activity() {
         feedStatusLabel?.text = "Actualisation…"
         val generation = contentGeneration
         executor.execute {
-            val result = runCatching { api.get("/api/feed") }
+            val result = runCatching { api.get(feedEndpoint()) }
                 .getOrElse { ApiResult(false, 0, "", it.message ?: "Erreur réseau") }
             mainHandler.post {
                 feedSilentInFlight = false
@@ -1339,7 +1415,8 @@ class MainActivity : Activity() {
         // le ScrollView conserver un décalage hérité du contenu précédent.
         feedScroll?.scrollTo(0, 0)
         feedAtTop = true
-        tutorialAnchors["feed.title"] = sectionTitle("Matchs en direct", "Flux de matchs de la plateforme")
+        tutorialAnchors["feed.title"] = sectionTitle("Matchs en direct", feedWorldSubtitle())
+        addWorldSwitch()
         currentMatches = matches
         preloadVisibleLogos(matches)
         val toolbar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -1799,7 +1876,12 @@ class MainActivity : Activity() {
     }
 
     private fun matchCard(match: JSONObject): View {
-        val card = cardColumn()
+        // La carte garde exactement son dessin ; seuls le filet de gauche et la
+        // pastille RÉEL / VIRTUEL rappellent le monde dont vient le match.
+        val realWorld = match.optBoolean("REAL")
+        val card = cardColumn().apply {
+            background = worldCardBackground(if (realWorld) REAL_ACCENT else VIRTUAL_ACCENT)
+        }
         val league = leagueOf(match)
         val home = match.optString("O1", "Domicile")
         val away = match.optString("O2", "Extérieur")
@@ -1814,6 +1896,7 @@ class MainActivity : Activity() {
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
         }, LinearLayout.LayoutParams(0, -2, 1f))
+        leagueRow.addView(worldPill(realWorld), LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
         leagueRow.addView(statusPill(status), LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
         card.addView(leagueRow)
         card.addView(label(kickoff(match.optLong("S", 0)), 10f, MUTED).withMargin(top = 3))
@@ -1862,15 +1945,30 @@ class MainActivity : Activity() {
             card.addView(oddsRow, fullWidth())
         }
 
-        val cardActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        cardActions.addView(actionButton("Analyser ce match") { requestMatchAnalysis(match) }, LinearLayout.LayoutParams(0, dp(48), 1f))
-        cardActions.addView(secondaryButton("Détails") { showMatchDetail(match) }, LinearLayout.LayoutParams(-2, dp(48)).apply { leftMargin = dp(8) })
-        card.addView(cardActions, fullWidth().also { it.topMargin = dp(11) })
-        // Toute la carte reste cliquable, comme les cartes de match du site.
-        card.isClickable = true
-        card.isFocusable = true
-        card.contentDescription = "Match $home contre $away, $league, $status. Analyser ou ouvrir le détail."
-        card.setOnClickListener { showMatchDetail(match) }
+        if (realWorld) {
+            // Le moteur réel s'entraîne : à la place des deux actions, un repère
+            // unique, non cliquable, à la même place et de la même hauteur.
+            card.addView(label("Moteur de prédiction en cours d'entraînement", 12f, MUTED, bold = true).apply {
+                gravity = Gravity.CENTER
+                setPadding(dp(12), dp(13), dp(12), dp(13))
+                background = softBox(10)
+            }, fullWidth().also { it.topMargin = dp(11) })
+        } else {
+            val cardActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            cardActions.addView(actionButton("Analyser ce match") { requestMatchAnalysis(match) },
+                LinearLayout.LayoutParams(0, dp(48), 1f))
+            cardActions.addView(secondaryButton("Détails") { showMatchDetail(match) },
+                LinearLayout.LayoutParams(-2, dp(48)).apply { leftMargin = dp(8) })
+            card.addView(cardActions, fullWidth().also { it.topMargin = dp(11) })
+        }
+        // Toute la carte reste cliquable, comme les cartes de match du site —
+        // sauf celle du monde réel, qui n'a encore aucune fiche à ouvrir.
+        card.isClickable = !realWorld
+        card.isFocusable = !realWorld
+        card.contentDescription = "Match $home contre $away, $league, $status, " +
+            (if (realWorld) "football réel, moteur de prédiction en cours d'entraînement."
+            else "FIFA virtuel. Analyser ou ouvrir le détail.")
+        if (!realWorld) card.setOnClickListener { showMatchDetail(match) }
         card.tactile(0.985f)
         return card
     }
@@ -1903,6 +2001,51 @@ class MainActivity : Activity() {
         return label(status.uppercase(java.util.Locale.FRENCH), 9f, foreground, bold = true).apply {
             setPadding(dp(8), dp(4), dp(8), dp(4))
             this.background = pillBackground(background)
+        }
+    }
+
+    /** Pastille du monde, à côté du statut : lime pour le réel, violet pour le virtuel. */
+    private fun worldPill(realWorld: Boolean): TextView =
+        label(if (realWorld) "RÉEL" else "VIRTUEL", 9f,
+            if (realWorld) REAL_INK else palette.accentPillText, bold = true).apply {
+            setPadding(dp(7), dp(4), dp(7), dp(4))
+            background = pillBackground(if (realWorld) REAL_ACCENT else SOFT_PURPLE)
+        }
+
+    /** Fond de la carte habituel, avec le filet de 4 dp collé au bord gauche. */
+    private fun worldCardBackground(accent: Int): Drawable {
+        val radius = dp(18).toFloat()
+        val bar = dp(4).toFloat()
+        val stroke = dp(1).toFloat()
+        return object : Drawable() {
+            private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            private val card = RectF()
+            private val edge = RectF()
+            private val clip = Path()
+            override fun draw(canvas: Canvas) {
+                card.set(stroke / 2, stroke / 2, bounds.width() - stroke / 2, bounds.height() - stroke / 2)
+                paint.style = Paint.Style.FILL
+                paint.color = PANEL
+                canvas.drawRoundRect(card, radius, radius, paint)
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = stroke
+                paint.color = LINE
+                canvas.drawRoundRect(card, radius, radius, paint)
+                paint.style = Paint.Style.FILL
+                paint.color = accent
+                clip.reset()
+                clip.addRoundRect(RectF(0f, 0f, bounds.width().toFloat(), bounds.height().toFloat()),
+                    radius, radius, Path.Direction.CW)
+                canvas.save()
+                canvas.clipPath(clip)
+                edge.set(-radius, 0f, bar, bounds.height().toFloat())
+                canvas.drawRoundRect(edge, radius, radius, paint)
+                canvas.restore()
+            }
+            override fun setAlpha(alpha: Int) { paint.alpha = alpha }
+            override fun setColorFilter(colorFilter: ColorFilter?) { paint.colorFilter = colorFilter }
+            @Suppress("DEPRECATION")
+            override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
         }
     }
 

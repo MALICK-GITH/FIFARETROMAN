@@ -28,6 +28,7 @@ from tracking_service import (market_key_for, refresh_saved_results,
                               followed_matches_data, announce_coupon_created,
                               _settle_saved_rows, notify_match_results, notify_settled_coupons)
 from veritas import collector as feed_rules
+import sport_reel
 from tracking_template import TRACKING_TEMPLATE
 from contest_template import CONTEST_TEMPLATE
 from engine_contest import EngineContestService
@@ -1162,6 +1163,41 @@ def api_live_feed():
         response.headers["Cache-Control"] = "no-store"
         response.headers["Retry-After"] = str(int(MATCH_FEED_MIN_INTERVAL.total_seconds()))
         return response
+
+
+def fetch_world_matches(world):
+    """Flux du monde demandé : « real » (football réel) ou « fifa » (virtuel).
+
+    Le foot réel est déjà réécrit au schéma de la carte par `sport_reel`, pour
+    que l'accueil, l'API et l'application lisent exactement les mêmes champs.
+    """
+    if world == "real":
+        return sport_reel.fetch_real_matches(with_metadata=True)
+    return fetch_live_matches(with_metadata=True)
+
+
+@app.route("/api/feed/real")
+def api_real_feed():
+    """Matchs de football réel dans le schéma compact de la carte."""
+    try:
+        matches, is_stale, updated_at, source = sport_reel.fetch_real_matches(with_metadata=True)
+    except requests.RequestException as feed_error:
+        response = jsonify(Success=False, Value=[], error=str(feed_error))
+        response.status_code = 503
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Retry-After"] = "5"
+        return response
+    response = jsonify(
+        Success=True,
+        Value=matches,
+        world="real",
+        source=source,
+        stale=is_stale,
+        updated_at=updated_at.isoformat() if updated_at else None,
+    )
+    response.headers["Cache-Control"] = "public, max-age=5"
+    response.headers["X-Match-Feed-Source"] = sport_reel.SOURCES[0][0]
+    return response
 
 
 @app.route("/healthz", methods=["GET", "HEAD"])
@@ -2846,10 +2882,25 @@ def home():
         selected_sport = request.args.get("sport", "").strip()
         selected_league = request.args.get("league", "").strip()
         selected_status = request.args.get("status", "").strip()
+        # Deux mondes séparés : football réel (1xPlatform) et FIFA virtuel
+        # (888Starz). Le réel est le monde par défaut ; si son flux tombe, on
+        # retombe sur le virtuel en le disant, jamais en mélangeant les deux.
+        selected_world = request.args.get("world", "").strip().lower()
+        if selected_world not in ("real", "fifa"):
+            selected_world = "real"
+        world_fallback = False
 
         feed_unavailable = False
         try:
-            matches, feed_is_stale, feed_updated_at, feed_source = fetch_live_matches(with_metadata=True)
+            try:
+                matches, feed_is_stale, feed_updated_at, feed_source = fetch_world_matches(selected_world)
+            except requests.RequestException as world_error:
+                if selected_world != "real":
+                    raise
+                app.logger.warning("Football réel indisponible, repli FIFA: %s", world_error)
+                world_fallback = True
+                selected_world = "fifa"
+                matches, feed_is_stale, feed_updated_at, feed_source = fetch_live_matches(with_metadata=True)
         except requests.RequestException as feed_error:
             # Render should keep serving the site even when the external feed is down.
             app.logger.warning("Accueil affiché sans flux 888Starz: %s", feed_error)
@@ -2875,6 +2926,11 @@ def home():
                 # d'intégration directe du CDN dans le navigateur.
                 logo_assets = {key: _same_origin_888starz_logo(value)
                                for key, value in logo_assets.items()}
+                if selected_world == "real":
+                    # Les identifiants réels ne sont pas des fichiers 888Starz :
+                    # un repli `/api/888starz-logo/...` ne ferait que des 404.
+                    logo_assets["team1_logo_fallback"] = ""
+                    logo_assets["team2_logo_fallback"] = ""
                 sport = detect_sport(league).strip()
                 sports_detected.add(sport)
                 leagues_detected.add(league)
@@ -2984,7 +3040,9 @@ def home():
                     "odds": formatted_odds,
                     "odds_by_type": odds_by_type,
                     "prediction": prediction,
-                    "id": match.get("I", None),
+                    # La fiche détaillée n'existe que pour le monde FIFA : un
+                    # match réel n'a pas de page de pronostics à ouvrir.
+                    "id": match.get("I", None) if selected_world != "real" else None,
                     "has_started": is_live or is_finished,
                     "is_live": is_live,
                     "is_finished": is_finished,
@@ -3015,6 +3073,8 @@ def home():
             selected_sport=selected_sport or "Tous",
             selected_league=selected_league or "Toutes",
             selected_status=selected_status or "Tous",
+            selected_world=selected_world,
+            world_fallback=world_fallback,
             page=page,
             total_pages=total_pages,
             current_user=current_user,
@@ -7393,6 +7453,26 @@ TEMPLATE = """<!DOCTYPE html>
         .match-filters label { margin:0 2px 0 6px; color:#657086; font-size:12px; }
         .match-filters select { width:auto; min-width:120px; max-width:220px; margin:0; padding:8px 30px 8px 10px; border:1px solid #e1e4ee; border-radius:9px; background:#f8f9fc; color:#303954; font-size:13px; }
         .matches-heading { margin:10px auto 12px; color:#303954; font-size:22px; }
+        .world-switch { display:flex; gap:6px; max-width:520px; margin:0 auto 10px; padding:4px; border:1px solid #e7e9f2; border-radius:999px; background:#fff; box-shadow:0 5px 18px rgba(35,43,75,.06); }
+        .world-switch a { flex:1 1 0; display:flex; justify-content:center; align-items:center; gap:7px; padding:9px 12px; border-radius:999px; color:#657086; font-size:13px; font-weight:800; text-decoration:none; }
+        .world-switch a .dot { width:8px; height:8px; border-radius:50%; }
+        .world-switch a.real .dot { background:#8ee04a; }
+        .world-switch a.virt .dot { background:#8b6cf5; }
+        .world-switch a.active.real { background:#eefbe3; color:#3f7d16; }
+        .world-switch a.active.virt { background:#efe9ff; color:#5a3fb8; }
+        .fixture-card.world-real, .fixture-card.world-virt { position:relative; overflow:hidden; }
+        .fixture-card.world-real::before, .fixture-card.world-virt::before { content:""; position:absolute; left:0; top:0; bottom:0; width:4px; }
+        .fixture-card.world-real::before { background:#8ee04a; }
+        .fixture-card.world-virt::before { background:#8b6cf5; }
+        .fixture-world { flex:none; padding:4px 7px; border-radius:999px; font-size:9px; font-weight:800; letter-spacing:.05em; }
+        .fixture-card.world-real .fixture-world { background:#eefbe3; color:#3f7d16; }
+        .fixture-card.world-virt .fixture-world { background:#efe9ff; color:#5a3fb8; }
+        html[data-theme="dark"] .world-switch { background:#141a29; border-color:#26304a; box-shadow:none; }
+        html[data-theme="dark"] .world-switch a { color:#94a0b6; }
+        html[data-theme="dark"] .world-switch a.active.real { background:#1c2a16; color:#a8e07b; }
+        html[data-theme="dark"] .world-switch a.active.virt { background:#232044; color:#c3b8f5; }
+        html[data-theme="dark"] .fixture-card.world-real .fixture-world { background:#1c2a16; color:#a8e07b; }
+        html[data-theme="dark"] .fixture-card.world-virt .fixture-world { background:#232044; color:#c3b8f5; }
         .pagination { display:flex; justify-content:center; align-items:center; gap:10px; margin:12px auto 14px; color:#657086; font-size:12px; }
         .pagination form { margin:0!important; }
         .pagination button { padding:7px 12px!important; margin:0!important; min-width:unset!important; border-radius:9px!important; background:#eef0ff!important; color:#515db3!important; font-size:12px!important; }
@@ -7912,9 +7992,20 @@ TEMPLATE = """<!DOCTYPE html>
     </div>
     {% endif %}
     
-    <h2 class="matches-heading" id="matches-list">📊 Matchs en direct <span>· {{ selected_sport }} / {{ selected_league }} / {{ selected_status }}</span></h2>
+    <h2 class="matches-heading" id="matches-list">📊 Matchs en direct <span>· {{ 'Football réel' if selected_world == 'real' else 'FIFA virtuel' }} / {{ selected_sport }} / {{ selected_league }} / {{ selected_status }}</span></h2>
+
+    <nav class="world-switch" aria-label="Monde de compétition">
+        <a class="real{% if selected_world == 'real' %} active{% endif %}" href="{{ url_for('home', world='real') }}"><span class="dot" aria-hidden="true"></span>Football réel</a>
+        <a class="virt{% if selected_world == 'fifa' %} active{% endif %}" href="{{ url_for('home', world='fifa') }}"><span class="dot" aria-hidden="true"></span>FIFA virtuel</a>
+    </nav>
+    {% if world_fallback %}
+    <div role="status" style="max-width:520px;margin:0 auto 10px;padding:9px 12px;border:1px solid #f0d9b5;border-radius:10px;background:#fff8ec;color:#8a5a12;font-size:12px;">
+        Le football réel est momentanément indisponible : le FIFA virtuel est affiché à la place.
+    </div>
+    {% endif %}
 
     <form method="get" class="match-filters" aria-label="Filtres de matchs">
+        <input type="hidden" name="world" value="{{ selected_world }}">
         <label for="sport-select">Sport :</label>
         <select id="sport-select" name="sport" onchange="this.form.submit()" aria-label="Filtrer par sport">
             <option value="">Tous</option>
@@ -7940,6 +8031,7 @@ TEMPLATE = """<!DOCTYPE html>
 
     <div class="pagination">
         <form method="get" style="display:inline;" aria-label="Page précédente">
+            <input type="hidden" name="world" value="{{ selected_world }}">
             <input type="hidden" name="sport" value="{{ selected_sport if selected_sport != 'Tous' else '' }}">
             <input type="hidden" name="league" value="{{ selected_league if selected_league != 'Toutes' else '' }}">
             <input type="hidden" name="status" value="{{ selected_status if selected_status != 'Tous' else '' }}">
@@ -7947,6 +8039,7 @@ TEMPLATE = """<!DOCTYPE html>
         </form>
         <span aria-live="polite">Page {{ page }} / {{ total_pages }}</span>
         <form method="get" style="display:inline;" aria-label="Page suivante">
+            <input type="hidden" name="world" value="{{ selected_world }}">
             <input type="hidden" name="sport" value="{{ selected_sport if selected_sport != 'Tous' else '' }}">
             <input type="hidden" name="league" value="{{ selected_league if selected_league != 'Toutes' else '' }}">
             <input type="hidden" name="status" value="{{ selected_status if selected_status != 'Tous' else '' }}">
@@ -7957,17 +8050,18 @@ TEMPLATE = """<!DOCTYPE html>
     <section class="matches-content" aria-label="Liste des matchs">
         {% if not data %}
         <div role="status" style="grid-column:1/-1;padding:22px;text-align:center;color:#657086;">
-            {% if feed_unavailable %}Les matchs réapparaîtront dès que le flux 888Starz sera joignable.{% else %}Aucun match ne correspond aux filtres sélectionnés.{% endif %}
+            {% if feed_unavailable %}Les matchs réapparaîtront dès que le flux sera joignable.{% else %}Aucun match ne correspond aux filtres sélectionnés.{% endif %}
         </div>
         {% endif %}
         {% for m in data %}
-        <article class="fixture-card{% if m.is_live %} is-live{% endif %}">
+        <article class="fixture-card{% if m.is_live %} is-live{% endif %}{% if selected_world == 'real' %} world-real{% else %} world-virt{% endif %}">
             <div class="fixture-top">
                 <span class="fixture-league">
                     {% if m.league_logo %}<img src="{{ m.league_logo }}" alt="" loading="lazy" decoding="async" onerror="this.hidden=true">{% endif %}
                     {% if m.sport_logo %}<img src="{{ m.sport_logo }}" alt="" loading="lazy" decoding="async" onerror="this.hidden=true">{% endif %}
                     <span>{{ m.league }} · {{ m.sport }}</span>
                 </span>
+                <span class="fixture-world">{{ 'RÉEL' if selected_world == 'real' else 'VIRTUEL' }}</span>
                 <span class="fixture-status">{{ m.status }}</span>
             </div>
             <div class="fixture-time">{{ m.datetime }}</div>
@@ -7990,6 +8084,7 @@ TEMPLATE = """<!DOCTYPE html>
                 <div class="fixture-odd"><span>2</span><b>{{ m.odds_by_type['2'] or '—' }}</b></div>
             </div>
             {% if m.id %}<a class="fixture-detail" href="/match/{{ m.id }}">PRÉDICTIONS <span aria-hidden="true">→</span></a>
+            {% elif selected_world == 'real' %}<span class="fixture-detail disabled">Moteur de prédiction en cours d'entraînement</span>
             {% else %}<span class="fixture-detail disabled">Détails indisponibles</span>{% endif %}
         </article>
         {% endfor %}
@@ -8016,13 +8111,14 @@ TEMPLATE = """<!DOCTYPE html>
             try {
                 // Récupérer les paramètres actuels
                 const urlParams = new URLSearchParams(window.location.search);
+                const currentWorld = urlParams.get('world') || 'real';
                 const currentPage = urlParams.get('page') || '1';
                 const currentSport = urlParams.get('sport') || '';
                 const currentLeague = urlParams.get('league') || '';
                 const currentStatus = urlParams.get('status') || '';
 
                 // Construire l'URL de rafraîchissement
-                const refreshUrl = `/?page=${currentPage}&sport=${currentSport}&league=${currentLeague}&status=${currentStatus}`;
+                const refreshUrl = `/?world=${currentWorld}&page=${currentPage}&sport=${currentSport}&league=${currentLeague}&status=${currentStatus}`;
 
                 // Faire la requête AJAX optimisée
                 const response = await fetch(refreshUrl, {
