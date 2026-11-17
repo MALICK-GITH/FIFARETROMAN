@@ -775,8 +775,9 @@ def render_match_section(analysis, home, away, match_id=None):
 
     consensus_candidates = [p for p in recommendations if p.get("provider_count", 0) >= 2]
     top = max(consensus_candidates, key=lambda p: (p.get("provider_count", 0), pct(p))) if consensus_candidates else None
-    if top is None and single_engine and recommendations:
-        top = max(recommendations, key=pct)
+    if top is None and single_engine:
+        primary = analysis.get("primary_pick")
+        top = primary if isinstance(primary, dict) else (max(recommendations, key=pct) if recommendations else None)
     if top:
         fair = top.get("fair_odds")
         fair_label = f"{float(fair):.2f}" if fair is not None else "—"

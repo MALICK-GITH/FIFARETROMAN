@@ -2177,7 +2177,8 @@ class MainActivity : Activity() {
         val id = match.optString("I")
         if (id.isBlank()) return
         noteScreen("real:$id:${if (includePrediction) "prediction" else "details"}") { showRealMatchDetail(match, includePrediction) }
-        request("Chargement du direct…", task = { api.get("/api/real/match/$id") }) { result ->
+        request(if (includePrediction) "Démarrage de l’analyse CALIBRE…" else "Chargement du direct…",
+            task = { api.get("/api/real/match/$id") }) { result ->
             val payload = result.jsonOrNull()?.optJSONObject("Value")
             if (!result.ok || payload == null) {
                 clearContent()
@@ -2353,6 +2354,7 @@ class MainActivity : Activity() {
             }
             val model = prediction.optJSONObject("model") ?: JSONObject()
             val reliability = prediction.optJSONObject("fiabilite") ?: JSONObject()
+            val markets = prediction.optJSONObject("marches") ?: JSONObject()
             val summary = cardColumn().apply { background = worldCardBackground(REAL_ACCENT) }
             summary.addView(label(
                 "Fiabilité ${reliability.optString("niveau", "—")} · ${reliability.optString("score", "—")}/100",
@@ -2367,7 +2369,29 @@ class MainActivity : Activity() {
                     12f, WHITE).withMargin(top = 5))
             }
             content.addView(summary, fullWidth().also { it.bottomMargin = dp(7) })
-            val markets = prediction.optJSONObject("marches") ?: JSONObject()
+            val auto = prediction.optJSONObject("auto")?.optJSONObject("selection")
+            val primary = auto ?: markets.optJSONObject("1x2")?.optJSONArray("selections")?.let { rows ->
+                (0 until rows.length()).mapNotNull { rows.optJSONObject(it) }
+                    .maxByOrNull { it.optDouble("probabilite", 0.0) }
+            }
+            if (primary != null) {
+                val marketId = primary.optString("marche", if (auto == null) "1x2" else "")
+                val marketName = markets.optJSONObject(marketId)?.optString("nom")
+                    ?.takeIf { it.isNotBlank() && it != "null" } ?: marketId.replace('_', ' ')
+                val choice = primary.optString("choix", primary.optString("cle", "—"))
+                val probability = primary.optDouble("probabilite", Double.NaN)
+                val chance = if (probability.isNaN()) "—" else
+                    "${String.format(java.util.Locale.US, "%.1f", probability * 100)} %"
+                val fair = primary.optDouble("cote_juste", Double.NaN)
+                val line = if (primary.isNull("ligne")) "" else " · ligne ${primary.optString("ligne")}"
+                val mainPick = cardColumn().apply { background = worldCardBackground(LIME) }
+                mainPick.addView(label("PRONOSTIC PRINCIPAL · CALIBRE", 10f, LIME, bold = true))
+                mainPick.addView(label(choice, 18f, WHITE, bold = true).withMargin(top = 5))
+                mainPick.addView(label("$marketName$line · $chance", 12f, WHITE).withMargin(top = 3))
+                if (!fair.isNaN()) mainPick.addView(label(
+                    "Cote juste ${"%.2f".format(java.util.Locale.US, fair)}", 10f, MUTED).withMargin(top = 3))
+                content.addView(mainPick, fullWidth().also { it.bottomMargin = dp(8) })
+            }
             val order = listOf("1x2", "double_chance", "total_buts", "total_equipe_domicile",
                 "total_equipe_exterieure", "les_deux_equipes_marquent", "handicap", "pair_impair", "score_exact")
             var count = 0

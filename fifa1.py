@@ -1744,6 +1744,10 @@ def api_real_match_prediction(match_id):
                        "explanation": (prediction.get("fiabilite") or {}).get("explication"),
                        "picks": recommendations}],
         "recommendations": recommendations, "market_probabilities": recommendations,
+        "primary_pick": next((row for row in recommendations
+                               if row.get("calibre_key") == ((prediction.get("auto") or {}).get("selection") or {}).get("cle")
+                               and row.get("calibre_market") == ((prediction.get("auto") or {}).get("selection") or {}).get("marche")
+                               and row.get("line") == ((prediction.get("auto") or {}).get("selection") or {}).get("ligne")), None),
         "expected_goals": expected_goals,
         "provenance": {"source": "Flux de matchs réels", "calculated_at": prediction.get("generated_at"),
                        "feed": {"source": "Football réel", "updated_at": prediction.get("generated_at")},
