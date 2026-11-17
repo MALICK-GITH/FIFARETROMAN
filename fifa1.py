@@ -5,6 +5,7 @@ import requests
 import os
 import sys
 import datetime
+import time
 import csv
 import io
 import math
@@ -1280,6 +1281,8 @@ REAL_MATCH_TEMPLATE = """
   .rm-calibre-row b{font-size:12px}
   .rm-calibre-note{font-size:11px;color:#657086;line-height:1.45;margin:8px 0 0}
   .rm-calibre-error{color:#9d3b45}
+  .rm-calibre-confirm{display:block;width:100%;margin:10px 0 0;padding:12px;border:0;border-radius:10px;background:#5968ce;color:#fff;font-size:12px;font-weight:900;cursor:pointer}
+  .rm-calibre-confirm:disabled{opacity:.65;cursor:wait}
   .rm-xg{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:10px;text-align:center}
   .rm-xg b{display:block;font-size:23px;line-height:1.2}
   .rm-xg span{color:#657086;font-size:11px;font-weight:800}
@@ -1473,9 +1476,16 @@ REAL_MATCH_TEMPLATE = """
   const root=document.getElementById('calibre-prediction');
   const text=(tag,value,className)=>{const node=document.createElement(tag);if(className)node.className=className;node.textContent=value==null?'—':String(value);return node};
   const mountPrediction=html=>{root.innerHTML=html||'';root.querySelectorAll('script').forEach(old=>{const script=document.createElement('script');script.textContent=old.textContent;old.replaceWith(script)})};
+  const fetchPrediction=async(method='GET',body=null)=>{const response=await fetch('/api/real/match/'+encodeURIComponent(matchId)+'/prediction',{method,headers:{Accept:'application/json','Content-Type':'application/json'},body:body?JSON.stringify(body):undefined,cache:'no-store'});return {ok:response.ok,data:await response.json()}};
   fetch('/api/real/match/'+encodeURIComponent(matchId)+'/prediction',{headers:{Accept:'application/json'},cache:'no-store'})
     .then(async response=>({ok:response.ok,data:await response.json()}))
     .then(({ok,data})=>{
+      if(ok&&data.confirmation_required){
+        root.replaceChildren();root.append(text('p',data.message,'rm-note'));
+        const button=text('button',data.trial_prediction?'Confirmer l’essai gratuit':'Confirmer et utiliser 1 crédit','rm-calibre-confirm');button.type='button';
+        button.addEventListener('click',async()=>{button.disabled=true;button.textContent='Analyse CALIBRE en cours…';try{const result=await fetchPrediction('POST',{confirmation_token:data.confirmation_token});if(!result.ok||!result.data.success)throw new Error(result.data.error||'Analyse indisponible.');mountPrediction(result.data.prediction_html)}catch(error){root.replaceChildren(text('p',error.message||'Analyse indisponible.','rm-note rm-calibre-error'))}});
+        root.append(button);return;
+      }
       if(!ok||!data.success){root.append(text('p',data.error||'Prédiction indisponible.', 'rm-note rm-calibre-error'));return;}
       mountPrediction(data.prediction_html);
     }).catch(()=>{root.replaceChildren(text('p','CALIBRE est momentanément indisponible. Réessayez plus tard.','rm-note rm-calibre-error'))});
@@ -1711,10 +1721,53 @@ def api_real_match(match_id):
     return response
 
 
-@app.route('/api/real/match/<int:match_id>/prediction')
+@app.route('/api/real/match/<int:match_id>/prediction', methods=['GET', 'POST'])
 @limiter.limit("20 per minute")
 def api_real_match_prediction(match_id):
-    """CALIBRE analysis, guarded by the live feed's exact league/team identity."""
+    """Paid single-match CALIBRE analysis, charged only after user confirmation."""
+    user = get_current_user()
+    if not user or not user.is_active:
+        return jsonify(success=False, error="Connectez-vous pour consulter cette prédiction."), 401
+    access = prediction_access_for(user, str(match_id))
+    if access == "disabled":
+        return jsonify(success=False, error="Ce compte est désactivé. Contactez l’administrateur."), 403
+    if access == "no_credits":
+        return jsonify(success=False,
+                       error="Aucun crédit de prédiction disponible. Contactez l’administrateur pour recharger votre solde.",
+                       credits_remaining=prediction_credit_balance(user.id)), 403
+
+    confirmation_key = f"real_prediction_confirmation_{match_id}"
+    if access in ("trial", "credit") and request.method == "GET":
+        token = secrets.token_urlsafe(32)
+        session[confirmation_key] = {
+            "token": token, "user_id": user.id,
+            "access": access, "created_at": time.time(),
+        }
+        if access == "trial":
+            message = "Cette première analyse de match réel utilise votre prédiction d’essai gratuite. Confirmer pour lancer CALIBRE ?"
+        else:
+            message = ("Lancer l’analyse CALIBRE de ce match réel utilisera 1 crédit de prédiction. "
+                       f"Solde actuel : {prediction_credit_balance(user.id)}. Aucun crédit ne sera débité avant confirmation.")
+        return jsonify(success=True, confirmation_required=True, confirmation_token=token,
+                       trial_prediction=access == "trial", credits_to_use=0 if access == "trial" else 1,
+                       credits_remaining=prediction_credit_balance(user.id), message=message)
+
+    if access in ("trial", "credit"):
+        body = request.get_json(silent=True) or {}
+        pending = session.get(confirmation_key) or {}
+        token = str(body.get("confirmation_token") or "")
+        token_valid = bool(
+            token and pending.get("token") == token
+            and str(pending.get("user_id")) == str(user.id)
+            and pending.get("access") == access
+            and time.time() - float(pending.get("created_at") or 0) <= 900
+        )
+        if not token_valid:
+            session.pop(confirmation_key, None)
+            return jsonify(success=False,
+                           error="Cette confirmation a expiré. Relancez l’analyse du match réel."), 409
+        session.pop(confirmation_key, None)
+
     try:
         payload = sport_reel.fetch_real_detail(match_id)
     except requests.RequestException:
@@ -1729,6 +1782,9 @@ def api_real_match_prediction(match_id):
         app.logger.info("CALIBRE refuse match réel %s: %s", match_id, exc)
         return jsonify(success=False, error=str(exc)), 422
     recommendations = calibre_api.recommendations(prediction)
+    if not recommendations:
+        return jsonify(success=False,
+                       error="CALIBRE n’a publié aucune sélection exploitable. Aucun crédit n’a été débité."), 503
     match = payload.get("match") or {}
     try:
         expected_goals = [[float((prediction.get("buts_attendus") or {}).get("domicile")),
@@ -1758,8 +1814,19 @@ def api_real_match_prediction(match_id):
     prediction_html = render_match_section(
         calibre_layout, match.get("O1E") or match.get("O1") or "Domicile",
         match.get("O2E") or match.get("O2") or "Extérieur")
+    charged = True
+    if access == "trial":
+        charged = record_free_prediction(user, str(match_id))
+    elif access == "credit":
+        charged = consume_prediction_credit(user, str(match_id))
+    if not charged:
+        return jsonify(success=False,
+                       error="Le crédit ou l’essai n’a pas pu être confirmé. Aucun crédit n’a été débité."), 409
+    record_prediction_consultations(user.id, [str(match_id)])
     response = jsonify(success=True, prediction=prediction, recommendations=recommendations,
-                       prediction_html=prediction_html)
+                       prediction_html=prediction_html,
+                       credit_charged=access == "credit", trial_prediction=access == "trial",
+                       credits_remaining=prediction_credit_balance(user.id))
     response.headers["Cache-Control"] = "private, max-age=60"
     return response
 

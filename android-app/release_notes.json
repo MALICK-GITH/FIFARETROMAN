@@ -1,4 +1,8 @@
 {
+  "1.5.61": [
+    "Une prédiction CALIBRE individuelle demande confirmation avant le premier essai ou le débit d’un crédit",
+    "Le crédit est débité une seule fois après une analyse CALIBRE réussie; les consultations déjà autorisées ne sont pas refacturées"
+  ],
   "1.5.60": [
     "L’analyse CALIBRE affiche immédiatement son indicateur de démarrage, puis le pronostic principal et les neuf marchés",
     "Les boutons Analyser ce match et Détails ouvrent chacun le bon écran pour les matchs réels"

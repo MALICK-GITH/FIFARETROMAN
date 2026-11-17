@@ -2344,13 +2344,34 @@ class MainActivity : Activity() {
             api.get("/api/real/match/$matchId/prediction")
         }) { result ->
             val response = result.jsonOrNull()
+            if (result.ok && response?.optBoolean("confirmation_required") == true) {
+                val trial = response.optBoolean("trial_prediction")
+                AlertDialog.Builder(this)
+                    .setTitle(if (trial) "🎁 Confirmer la prédiction d’essai" else "Confirmer l’analyse CALIBRE")
+                    .setMessage(response.optString("message"))
+                    .setNegativeButton("Annuler", null)
+                    .setPositiveButton(if (trial) "Confirmer l’essai" else "Confirmer et utiliser 1 crédit") { _, _ ->
+                        request("Analyse du match réel avec CALIBRE…", showImmediately = true, task = {
+                            api.post("/api/real/match/$matchId/prediction",
+                                JSONObject().put("confirmation_token", response.optString("confirmation_token")))
+                        }) { confirmed -> renderCalibrePrediction(confirmed) }
+                    }
+                    .show()
+                return@request
+            }
+            renderCalibrePrediction(result)
+        }
+    }
+
+    private fun renderCalibrePrediction(result: ApiResult) {
+            val response = result.jsonOrNull()
             val prediction = response?.optJSONObject("prediction")
             content.addView(realSectionTitle("Analyse CALIBRE · 9 marchés"))
             if (!result.ok || response?.optBoolean("success") != true || prediction == null) {
                 val reason = response?.optString("error")?.takeIf { it.isNotBlank() && it != "null" }
                     ?: result.errorMessage("Prédiction CALIBRE momentanément indisponible.")
                 content.addView(messageCard(reason), fullWidth().also { it.bottomMargin = dp(8) })
-                return@request
+                return
             }
             val model = prediction.optJSONObject("model") ?: JSONObject()
             val reliability = prediction.optJSONObject("fiabilite") ?: JSONObject()
@@ -2361,6 +2382,15 @@ class MainActivity : Activity() {
                 13f, WHITE, bold = true))
             summary.addView(label("Modèle ${model.optString("model_version", "—")} · données ${model.optString("data_updated_at", "—")}",
                 10f, MUTED).withMargin(top = 5))
+            if (response.optBoolean("credit_charged")) {
+                val balance = response.optInt("credits_remaining", -1)
+                summary.addView(label("1 crédit de prédiction utilisé${if (balance >= 0) " · solde restant : $balance" else ""}",
+                    10f, LIME, bold = true).withMargin(top = 5))
+                if (balance >= 0 && !isAdminAccount) NotificationScheduler.handleCreditBalance(this, balance)
+            } else if (response.optBoolean("trial_prediction")) {
+                summary.addView(label("Prédiction d’essai utilisée · aucun crédit débité", 10f, LIME, bold = true)
+                    .withMargin(top = 5))
+            }
             reliability.optString("explication").takeIf { it.isNotBlank() && it != "null" }?.let { explanation ->
                 summary.addView(label(explanation, 10f, MUTED).withMargin(top = 5))
             }
@@ -2419,7 +2449,6 @@ class MainActivity : Activity() {
             if (count == 0) content.addView(messageCard("CALIBRE n’a publié aucun marché exploitable pour ce match."), fullWidth())
             content.addView(label("Les probabilités sont des estimations, pas une garantie de résultat.", 10f, MUTED)
                 .withMargin(top = 3))
-        }
     }
 
     private fun realSectionTitle(text: String): TextView = label(text.uppercase(java.util.Locale.FRENCH), 11f, MUTED, bold = true).apply {
