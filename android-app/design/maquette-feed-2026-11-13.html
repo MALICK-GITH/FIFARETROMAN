@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>ORACXPRED — maquette feed</title>
+<style>
+  :root{
+    --bg:#f4f5fa; --card:#ffffff; --line:#e5e8f1;
+    --ink:#273149; --muted:#5c667a; --soft:#6b7488;
+    --indigo:#5b64d8; --indigo-soft:#eef0fd;
+    --lime:#c6f24e; --lime-ink:#1e2a00;
+    --green:#15805c; --red:#b83e49;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{width:1080px;height:1920px;overflow:hidden}
+  body{
+    background:var(--bg);color:var(--ink);
+    font-family:"Segoe UI",Roboto,Arial,sans-serif;
+    font-variant-numeric:tabular-nums;
+    -webkit-font-smoothing:antialiased;
+  }
+  .phone{width:1080px;height:1920px;display:flex;flex-direction:column;position:relative}
+
+  /* barre d'état */
+  .status{height:64px;display:flex;align-items:center;justify-content:space-between;
+    padding:0 40px;font-size:28px;font-weight:600;color:var(--ink);background:var(--card)}
+  .status .icons{display:flex;align-items:center;gap:14px}
+  .status svg{display:block}
+
+  /* barre d'application */
+  .appbar{height:128px;background:var(--card);border-bottom:1px solid var(--line);
+    display:flex;align-items:center;justify-content:space-between;padding:0 40px}
+  .brand{display:flex;align-items:center;gap:16px}
+  .brand .mark{width:46px;height:46px;border-radius:12px;background:var(--indigo);
+    display:flex;align-items:center;justify-content:center}
+  .brand .mark svg{width:26px;height:26px}
+  .brand .name{font-size:36px;font-weight:700;letter-spacing:2.5px}
+  .bell{position:relative;width:56px;height:56px;display:flex;align-items:center;justify-content:center}
+  .bell .badge{position:absolute;top:0;right:-2px;min-width:28px;height:28px;border-radius:14px;
+    background:var(--indigo);color:#fff;font-size:20px;font-weight:700;
+    display:flex;align-items:center;justify-content:center;padding:0 7px}
+
+  /* résumé + filtres */
+  .summary{padding:24px 40px 14px;display:flex;align-items:center;justify-content:space-between}
+  .summary .date{font-size:30px;color:var(--muted)}
+  .summary .date b{color:var(--ink);font-weight:600}
+  .live-pill{display:flex;align-items:center;gap:12px;border:2px solid var(--indigo);
+    border-radius:999px;padding:8px 20px;font-size:26px;font-weight:600;color:var(--indigo)}
+  .dot{width:14px;height:14px;border-radius:50%;background:var(--indigo);position:relative}
+  .dot::after{content:"";position:absolute;inset:-8px;border-radius:50%;
+    border:2px solid var(--indigo);opacity:.35}
+  .chips{display:flex;gap:14px;padding:8px 40px 20px}
+  .chip{height:64px;padding:0 30px;border-radius:999px;border:1.5px solid var(--line);
+    background:var(--card);display:flex;align-items:center;font-size:28px;color:var(--muted)}
+  .chip.on{background:var(--indigo);border-color:var(--indigo);color:#fff;font-weight:600}
+
+  /* contenu */
+  main{flex:1;padding:4px 40px 0;display:flex;flex-direction:column;gap:12px;overflow:hidden;position:relative}
+  main::after{content:"";position:absolute;left:0;right:0;bottom:0;height:90px;background:linear-gradient(to bottom, rgba(244,245,250,0), var(--bg));pointer-events:none}
+
+  .pick{background:var(--card);border:1.5px solid var(--line);border-radius:24px;
+    padding:24px 28px;display:flex;align-items:center;justify-content:space-between;
+    height:196px;flex:none;position:relative;overflow:hidden}
+  .pick::before{content:"";position:absolute;left:0;top:0;bottom:0;width:8px;background:var(--lime)}
+  .pick .label{display:inline-flex;align-items:center;height:40px;padding:0 16px;border-radius:8px;
+    background:var(--lime);color:var(--lime-ink);font-size:22px;font-weight:700;letter-spacing:1.5px}
+  .pick .title{font-size:40px;font-weight:600;margin-top:12px}
+  .pick .sub{font-size:30px;color:var(--muted);margin-top:6px}
+  .pick .sub b{color:var(--ink);font-weight:600}
+  .seal{width:128px;height:128px;border-radius:50%;border:2.5px solid var(--ink);
+    display:flex;flex-direction:column;align-items:center;justify-content:center;
+    transform:rotate(-8deg);flex:none;margin-right:6px}
+  .seal .s1{font-size:21px;font-weight:700;letter-spacing:2px}
+  .seal .s2{font-size:30px;font-weight:700;margin-top:2px}
+  .seal .s3{font-size:13px;letter-spacing:1.5px;color:var(--muted);margin-top:2px}
+
+  /* carte match : 3 lignes fixes */
+  .card{background:var(--card);border:1.5px solid var(--line);border-radius:24px;
+    height:246px;padding:20px 28px;display:flex;flex-direction:column;justify-content:space-between;flex:none}
+  .card .top{display:flex;align-items:center;justify-content:space-between}
+  .card .league{font-size:26px;letter-spacing:1.2px;color:var(--soft);text-transform:uppercase}
+  .card .when{display:flex;align-items:center;gap:10px;font-size:30px;font-weight:600;color:var(--indigo)}
+  .card .when.plain{color:var(--muted);font-weight:600}
+  .card .teams{display:flex;flex-direction:column;gap:2px}
+  .card .row{display:flex;align-items:center;justify-content:space-between;height:52px}
+  .card .team{font-size:40px;font-weight:600}
+  .card .score{font-size:46px;font-weight:700;min-width:44px;text-align:right}
+  .card .bottom{display:flex;align-items:center;justify-content:space-between}
+  .odds{display:flex;gap:12px}
+  .odd{display:flex;align-items:center;gap:10px;height:60px;padding:0 18px;border-radius:12px;
+    border:1.5px solid var(--line)}
+  .odd .k{font-size:24px;color:var(--soft);font-weight:600}
+  .odd .v{font-size:36px;font-weight:600}
+  .odd.on{background:var(--indigo-soft);border-color:var(--indigo)}
+  .odd.on .k{color:var(--indigo)}
+  .odd.on .v{color:var(--indigo)}
+  .chev{color:var(--soft)}
+
+  /* barre de navigation */
+  nav{height:188px;background:var(--card);border-top:1.5px solid var(--line);
+    display:flex;align-items:flex-start;justify-content:space-around;padding-top:18px}
+  .tab{width:180px;display:flex;flex-direction:column;align-items:center;gap:8px;color:var(--soft)}
+  .tab .bar{width:44px;height:6px;border-radius:3px;background:transparent}
+  .tab .ico{height:56px;display:flex;align-items:center;justify-content:center}
+  .tab .lbl{font-size:24px}
+  .tab.on{color:var(--indigo)}
+  .tab.on .bar{background:var(--indigo)}
+  .tab.on .lbl{font-weight:600}
+</style>
+</head>
+<body>
+<div class="phone">
+
+  <div class="status">
+    <span>21:04</span>
+    <span class="icons">
+      <svg width="34" height="26" viewBox="0 0 34 26" fill="none" stroke="#273149" stroke-width="2.4" stroke-linecap="round">
+        <rect x="1" y="16" width="6" height="7" rx="1.5" fill="#273149" stroke="none"/>
+        <rect x="10" y="12" width="6" height="11" rx="1.5" fill="#273149" stroke="none"/>
+        <rect x="19" y="8" width="6" height="15" rx="1.5" fill="#273149" stroke="none"/>
+        <rect x="28" y="4" width="5" height="19" rx="1.5" fill="#273149" stroke="none" opacity=".35"/>
+      </svg>
+      <svg width="34" height="26" viewBox="0 0 24 24" fill="none" stroke="#273149" stroke-width="2.2" stroke-linecap="round">
+        <path d="M2.5 8.5a15 15 0 0 1 19 0"/>
+        <path d="M5.5 12.5a10.5 10.5 0 0 1 13 0"/>
+        <path d="M8.5 16.5a6 6 0 0 1 7 0"/>
+        <circle cx="12" cy="20" r="1.6" fill="#273149" stroke="none"/>
+      </svg>
+      <svg width="44" height="24" viewBox="0 0 44 24" fill="none">
+        <rect x="1.2" y="2" width="36" height="20" rx="5" stroke="#273149" stroke-width="2.4"/>
+        <rect x="5" y="6" width="26" height="12" rx="2.5" fill="#273149"/>
+        <path d="M40 8v8" stroke="#273149" stroke-width="3" stroke-linecap="round"/>
+      </svg>
+    </span>
+  </div>
+
+  <div class="appbar">
+    <div class="brand">
+      <span class="mark">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 18V9M10 18V5M16 18v-6M22 18h-20"/>
+        </svg>
+      </span>
+      <span class="name">ORACXPRED</span>
+    </div>
+    <div class="bell">
+      <svg width="54" height="54" viewBox="0 0 24 24" fill="none" stroke="#273149" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M18 15V10a6 6 0 1 0-12 0v5l-2 3h16z"/>
+        <path d="M10 21h4"/>
+      </svg>
+      <span class="badge">2</span>
+    </div>
+  </div>
+
+  <div class="summary">
+    <div class="date">Jeudi 13 novembre · <b>107 matchs</b></div>
+    <div class="live-pill"><span class="dot"></span>3 en direct</div>
+  </div>
+
+  <div class="chips">
+    <div class="chip on">Tous</div>
+    <div class="chip">1X2</div>
+    <div class="chip">Plus/Moins</div>
+    <div class="chip">BTTS</div>
+    <div class="chip">Direct</div>
+  </div>
+
+  <main>
+
+    <section class="pick">
+      <div>
+        <span class="label">SÉLECTION VÉRIFIÉE</span>
+        <div class="title">PSG – Marseille</div>
+        <div class="sub">1X2 · cote <b>1,85</b> · preuve publiée à 21:04</div>
+      </div>
+      <div class="seal">
+        <span class="s1">VÉRIFIÉ</span>
+        <span class="s2">21:04</span>
+        <span class="s3">ORACXPRED</span>
+      </div>
+    </section>
+
+    <article class="card">
+      <div class="top">
+        <span class="league">Ligue 1 · France</span>
+        <span class="when"><span class="dot"></span>67'</span>
+      </div>
+      <div class="teams">
+        <div class="row"><span class="team">Paris SG</span><span class="score">1</span></div>
+        <div class="row"><span class="team">Marseille</span><span class="score">1</span></div>
+      </div>
+      <div class="bottom">
+        <div class="odds">
+          <div class="odd on"><span class="k">1</span><span class="v">2,10</span></div>
+          <div class="odd"><span class="k">N</span><span class="v">3,40</span></div>
+          <div class="odd"><span class="k">2</span><span class="v">3,20</span></div>
+        </div>
+        <svg class="chev" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 5l7 7-7 7"/></svg>
+      </div>
+    </article>
+
+    <article class="card">
+      <div class="top">
+        <span class="league">La Liga · Espagne</span>
+        <span class="when plain">21:45</span>
+      </div>
+      <div class="teams">
+        <div class="row"><span class="team">Real Madrid</span><span class="score"></span></div>
+        <div class="row"><span class="team">Séville</span><span class="score"></span></div>
+      </div>
+      <div class="bottom">
+        <div class="odds">
+          <div class="odd"><span class="k">1</span><span class="v">1,62</span></div>
+          <div class="odd"><span class="k">N</span><span class="v">3,95</span></div>
+          <div class="odd"><span class="k">2</span><span class="v">5,40</span></div>
+        </div>
+        <svg class="chev" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 5l7 7-7 7"/></svg>
+      </div>
+    </article>
+
+    <article class="card">
+      <div class="top">
+        <span class="league">Serie A · Italie</span>
+        <span class="when plain">22:00</span>
+      </div>
+      <div class="teams">
+        <div class="row"><span class="team">Inter</span><span class="score"></span></div>
+        <div class="row"><span class="team">Naples</span><span class="score"></span></div>
+      </div>
+      <div class="bottom">
+        <div class="odds">
+          <div class="odd"><span class="k">1</span><span class="v">1,95</span></div>
+          <div class="odd"><span class="k">N</span><span class="v">3,30</span></div>
+          <div class="odd"><span class="k">2</span><span class="v">3,80</span></div>
+        </div>
+        <svg class="chev" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 5l7 7-7 7"/></svg>
+      </div>
+    </article>
+
+    <article class="card">
+      <div class="top">
+        <span class="league">Premier League · Angleterre</span>
+        <span class="when plain">22:15</span>
+      </div>
+      <div class="teams">
+        <div class="row"><span class="team">Arsenal</span><span class="score"></span></div>
+        <div class="row"><span class="team">Chelsea</span><span class="score"></span></div>
+      </div>
+      <div class="bottom">
+        <div class="odds">
+          <div class="odd"><span class="k">1</span><span class="v">2,05</span></div>
+          <div class="odd"><span class="k">N</span><span class="v">3,45</span></div>
+          <div class="odd"><span class="k">2</span><span class="v">3,55</span></div>
+        </div>
+        <svg class="chev" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 5l7 7-7 7"/></svg>
+      </div>
+    </article>
+
+    <article class="card">
+      <div class="top">
+        <span class="league">Bundesliga · Allemagne</span>
+        <span class="when plain">22:30</span>
+      </div>
+      <div class="teams">
+        <div class="row"><span class="team">Bayern</span><span class="score"></span></div>
+        <div class="row"><span class="team">Dortmund</span><span class="score"></span></div>
+      </div>
+      <div class="bottom">
+        <div class="odds">
+          <div class="odd"><span class="k">1</span><span class="v">1,48</span></div>
+          <div class="odd"><span class="k">N</span><span class="v">4,60</span></div>
+          <div class="odd"><span class="k">2</span><span class="v">6,20</span></div>
+        </div>
+        <svg class="chev" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 5l7 7-7 7"/></svg>
+      </div>
+    </article>
+
+  </main>
+
+  <nav>
+    <div class="tab on">
+      <span class="bar"></span>
+      <span class="ico">
+        <svg width="52" height="52" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 11.5 12 4l9 7.5V20h-6v-5H9v5H3z"/>
+        </svg>
+      </span>
+      <span class="lbl">Accueil</span>
+    </div>
+    <div class="tab">
+      <span class="bar"></span>
+      <span class="ico">
+        <svg width="52" height="52" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 17l5-5 4 3 6-7"/><path d="M14 8h4v4"/>
+        </svg>
+      </span>
+      <span class="lbl">Suivi</span>
+    </div>
+    <div class="tab">
+      <span class="bar"></span>
+      <span class="ico">
+        <svg width="52" height="52" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v2a2.5 2.5 0 0 0 0 6v2a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-2a2.5 2.5 0 0 0 0-6z"/>
+          <path d="M9 9v6"/>
+        </svg>
+      </span>
+      <span class="lbl">Coupons</span>
+    </div>
+    <div class="tab">
+      <span class="bar"></span>
+      <span class="ico">
+        <svg width="52" height="52" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 5h16v11H9l-5 4z"/>
+        </svg>
+      </span>
+      <span class="lbl">Messages</span>
+    </div>
+    <div class="tab">
+      <span class="bar"></span>
+      <span class="ico">
+        <svg width="52" height="52" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/>
+        </svg>
+      </span>
+      <span class="lbl">Compte</span>
+    </div>
+  </nav>
+
+</div>
+</body>
+</html>

@@ -25,6 +25,9 @@ serviceAccountKey*.json
 # Sauvegardes locales de production (données utilisateurs)
 backups/
 
+# État éphémère du serveur de prévisualisation locale (contient un jeton)
+.impeccable/live/server.json
+
 # Fichier local contenant le secret des crons (ne jamais versionner)
 cron-job-org.txt
 

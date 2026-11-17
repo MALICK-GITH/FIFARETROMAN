@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Coupon · format mobile 1080 × 1920</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{width:1080px;height:1920px;overflow:hidden;background:#F3F4FB;font-family:Roboto,"Segoe UI",Arial,sans-serif;-webkit-font-smoothing:antialiased}
+  .canvas{position:relative;width:1080px;height:1920px;background:#F3F4FB}
+  .outer{position:absolute;left:28px;top:26px;width:1024px;height:1868px;background:#fff;border:2px solid #E5E7F0;border-radius:34px}
+  .hdr{position:absolute;left:32px;top:30px;width:1016px;height:520px;border-radius:30px;overflow:hidden;background:linear-gradient(118deg,#667EEA 0%,#764BA2 100%)}
+  .c1{position:absolute;left:716px;top:90px;width:400px;height:400px;border-radius:50%;background:rgba(255,255,255,.11)}
+  .c2{position:absolute;left:910px;top:-40px;width:240px;height:240px;border-radius:50%;background:rgba(255,255,255,.10)}
+  .brand{position:absolute;left:66px;top:78px;color:#fff;font:700 34px/1 Roboto,"Segoe UI",Arial,sans-serif;letter-spacing:.5px}
+  .sub{position:absolute;left:66px;top:146px;color:#E9E9FF;font:700 19px/1 Roboto,"Segoe UI",Arial,sans-serif;letter-spacing:.4px}
+  .title{position:absolute;left:66px;top:248px;color:#fff;font:700 64px/1 Roboto,"Segoe UI",Arial,sans-serif;letter-spacing:-.5px}
+  .date{position:absolute;left:66px;top:352px;color:#F1EFFF;font:400 22px/1 Roboto,"Segoe UI",Arial,sans-serif}
+  .models{position:absolute;left:66px;top:392px;width:700px;color:#E9E9FF;font:400 16px/1 Roboto,"Segoe UI",Arial,sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .summary{position:absolute;left:66px;top:458px;color:rgba(255,255,255,.78);font:700 18px/1 Roboto,"Segoe UI",Arial,sans-serif;letter-spacing:.16em}
+  .oddsbox{position:absolute;left:730px;top:110px;width:290px;height:180px;border-radius:24px;background:rgba(255,255,255,.17);border:2px solid rgba(255,255,255,.34)}
+  .oddslabel{position:absolute;left:26px;top:34px;color:#F1EFFF;font:700 18px/1 Roboto,"Segoe UI",Arial,sans-serif}
+  .oddsval{position:absolute;left:26px;top:72px;color:#fff;font:700 54px/1 Roboto,"Segoe UI",Arial,sans-serif}
+
+  .pick{position:absolute;left:52px;width:976px;height:360px;background:#F8F8FC;border:2px solid #E9EAF3;border-radius:24px}
+  .p-league{position:absolute;left:112px;top:34px;color:#7B8498;font:700 18px/1 Roboto,"Segoe UI",Arial,sans-serif;white-space:nowrap}
+  .p-league img{position:absolute;left:-42px;top:-7px;width:30px;height:30px;border-radius:7px;object-fit:contain}
+  .p-logo{position:absolute;width:56px;height:56px;border-radius:50%;background:#ECEEF9;display:flex;align-items:center;justify-content:center;overflow:hidden}
+  .p-logo img{width:50px;height:50px;object-fit:contain}
+  .p-home-logo{left:28px;top:98px}
+  .p-away-logo{left:548px;top:98px}
+  .p-home{position:absolute;left:100px;top:116px;color:#303954;font:700 32px/1 Roboto,"Segoe UI",Arial,sans-serif;white-space:nowrap;letter-spacing:-.3px;max-width:360px;overflow:hidden;text-overflow:ellipsis}
+  .p-vs{position:absolute;left:492px;top:122px;width:40px;text-align:center;color:#8A93A8;font:700 22px/1 Roboto,"Segoe UI",Arial,sans-serif;letter-spacing:.06em}
+  .p-away{position:absolute;left:620px;top:116px;color:#303954;font:700 32px/1 Roboto,"Segoe UI",Arial,sans-serif;white-space:nowrap;letter-spacing:-.3px;max-width:330px;overflow:hidden;text-overflow:ellipsis}
+  .p-market{position:absolute;left:28px;top:218px;color:#596BD2;font:700 22px/1 Roboto,"Segoe UI",Arial,sans-serif;white-space:nowrap}
+  .p-relay{position:absolute;left:28px;top:257px;color:#596BD2;font:700 15px/1 Roboto,"Segoe UI",Arial,sans-serif;white-space:nowrap;letter-spacing:.02em}
+  .p-1x2{position:absolute;left:28px;top:298px;color:#707B91;font:700 18px/1 Roboto,"Segoe UI",Arial,sans-serif;white-space:nowrap}
+  .p-r1{position:absolute;right:30px;top:186px;color:#5364C9;font:700 22px/1 Roboto,"Segoe UI",Arial,sans-serif;text-align:right;white-space:nowrap}
+  .p-r2{position:absolute;right:30px;top:232px;color:#707B91;font:700 18px/1 Roboto,"Segoe UI",Arial,sans-serif;text-align:right;white-space:nowrap}
+
+  .foot-mark{position:absolute;left:64px;top:1782px;width:40px;height:40px;border-radius:50%;background:linear-gradient(135deg,#667EEA,#764BA2);display:flex;align-items:center;justify-content:center;color:#fff;font:700 20px/1 Arial,sans-serif}
+  .foot-name{position:absolute;left:118px;top:1794px;color:#6672C8;font:700 20px/1 Roboto,"Segoe UI",Arial,sans-serif}
+  .foot-note{position:absolute;left:64px;top:1842px;color:#A0A6B6;font:400 17px/1 Roboto,"Segoe UI",Arial,sans-serif}
+  .foot-sig{position:absolute;right:64px;top:1842px;color:#A0A6B6;font:400 17px/1 Roboto,"Segoe UI",Arial,sans-serif}
+</style>
+</head>
+<body>
+<div class="canvas">
+  <div class="outer"></div>
+  <div class="hdr">
+    <div class="c1"></div><div class="c2"></div>
+    <div class="brand">LUNA&nbsp;&nbsp;✦&nbsp;&nbsp;ORACXPRED</div>
+    <div class="sub">COUPON DE MATCHS · PRÉDICTIONS IA</div>
+    <div class="title">VOTRE SÉLECTION</div>
+    <div class="date">Générée le 12 nov. 2026, 11:30</div>
+    <div class="models">Modèles · ORACXPRED · ORACXPRED/MASTER · Pitch Oracle</div>
+    <div class="summary">3 JAMBES&nbsp;&nbsp;·&nbsp;&nbsp;3 COMPÉTITIONS</div>
+    <div class="oddsbox">
+      <div class="oddslabel">COTE RÉELLE COMBINÉE</div>
+      <div class="oddsval">× 4,32</div>
+    </div>
+  </div>
+
+  <div class="pick" style="top:600px">
+    <div class="p-league"><img src="coupon-compare-assets/ucl.svg" alt="">FC 26. LIGUE DES CHAMPIONS  ·  20:45</div>
+    <div class="p-logo p-home-logo"><img src="coupon-compare-assets/barca.png" alt=""></div>
+    <div class="p-home">Barcelone</div>
+    <div class="p-vs">VS</div>
+    <div class="p-logo p-away-logo"><img src="coupon-compare-assets/real.png" alt=""></div>
+    <div class="p-away">Real Madrid</div>
+    <div class="p-market">1X2  ·  Barcelone</div>
+    <div class="p-relay">STARZ RELAY · 1X2</div>
+    <div class="p-1x2">Cotes 1X2&nbsp;&nbsp; 1 1.85&nbsp; ·&nbsp; X 3.60&nbsp; ·&nbsp; 2 4.20</div>
+    <div class="p-r1">58%  ·  3/3 moteurs</div>
+    <div class="p-r2">Cote réelle 1.85</div>
+  </div>
+
+  <div class="pick" style="top:990px">
+    <div class="p-league"><img src="coupon-compare-assets/bundesliga.svg" alt="">FC 26. CHAMPIONNAT D'ALLEMAGNE  ·  21:00</div>
+    <div class="p-logo p-home-logo"><img src="coupon-compare-assets/bayern.png" alt=""></div>
+    <div class="p-home">Bayern Munich</div>
+    <div class="p-vs">VS</div>
+    <div class="p-logo p-away-logo"><img src="coupon-compare-assets/werder.png" alt=""></div>
+    <div class="p-away">Werder Brême</div>
+    <div class="p-market">Total de buts  ·  Plus de 3,5</div>
+    <div class="p-relay">STARZ RELAY · Total 3.5</div>
+    <div class="p-1x2">Cotes 1X2&nbsp;&nbsp; 1 1.30&nbsp; ·&nbsp; X 5.50&nbsp; ·&nbsp; 2 8.00</div>
+    <div class="p-r1">64%  ·  2/3 moteurs</div>
+    <div class="p-r2">Cote réelle 1.62</div>
+  </div>
+
+  <div class="pick" style="top:1380px">
+    <div class="p-league"><img src="coupon-compare-assets/seriea.svg" alt="">FC 26. CHAMPIONNAT D'ITALIE  ·  21:30</div>
+    <div class="p-logo p-home-logo"><img src="coupon-compare-assets/juve.png" alt=""></div>
+    <div class="p-home">Juventus</div>
+    <div class="p-vs">VS</div>
+    <div class="p-logo p-away-logo"><img src="coupon-compare-assets/verona.png" alt=""></div>
+    <div class="p-away">Hellas Verona</div>
+    <div class="p-market">1X2  ·  Juventus</div>
+    <div class="p-relay">STARZ RELAY · 1X2</div>
+    <div class="p-1x2">Cotes 1X2&nbsp;&nbsp; 1 1.44&nbsp; ·&nbsp; X 4.10&nbsp; ·&nbsp; 2 6.50</div>
+    <div class="p-r1">71%  ·  3/3 moteurs</div>
+    <div class="p-r2">Cote réelle 1.44</div>
+  </div>
+
+  <div class="foot-mark">✦</div>
+  <div class="foot-name">LUNA · ORACXPRED</div>
+  <div class="foot-note">Probabilités issues des moteurs de prédiction · Sans garantie de résultat</div>
+  <div class="foot-sig">Signature officielle</div>
+</div>
+</body>
+</html>

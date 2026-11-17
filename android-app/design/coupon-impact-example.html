@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0b1020">
+<title>Exemple interactif · Impact d’une sélection</title>
+<style>
+:root{color-scheme:dark;--bg:#090d19;--panel:#11182a;--panel2:#151f34;--line:#ffffff16;--text:#f5f7ff;--muted:#9aa8bd;--violet:#a99bff;--cyan:#77e3db;--green:#7ce2b1;--amber:#f1c978;--red:#ff7d91}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 50% 0,#252247 0,transparent 40%),#090d19;color:var(--text);font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;display:grid;place-items:center;min-height:100vh;padding:24px 10px}
+button{font:inherit;color:inherit;cursor:pointer}.phone{width:min(100%,402px);height:min(880px,calc(100vh - 30px));min-height:650px;display:flex;flex-direction:column;overflow:hidden;border:1px solid #ffffff25;border-radius:32px;background:linear-gradient(160deg,#12182a,#0c1220 60%,#101b29);box-shadow:0 24px 90px #0009,0 0 0 7px #111320;position:relative}
+.status{height:30px;flex:none;display:flex;justify-content:space-between;align-items:center;padding:0 20px;color:#dce4f3;font-size:11px;font-weight:700}.top{padding:7px 17px 13px;display:flex;gap:11px;align-items:center}.back{height:37px;width:37px;border:1px solid var(--line);border-radius:13px;background:#ffffff09;color:var(--text);font-size:20px}.headcopy{flex:1}.eyebrow{font-size:9px;letter-spacing:.14em;text-transform:uppercase;color:var(--cyan);font-weight:800}.title{font-size:19px;font-weight:800;letter-spacing:-.02em}.subtitle{font-size:10px;color:var(--muted)}.badge{border:1px solid #a99bff40;background:#a99bff12;color:#ddd6ff;border-radius:9px;padding:6px 8px;font-size:9px;font-weight:800}
+.scroll{overflow:auto;flex:1;padding:0 13px 16px;scrollbar-width:none}.scroll::-webkit-scrollbar{display:none}.summary{padding:14px;border:1px solid #ffffff17;border-radius:18px;background:linear-gradient(130deg,#a99bff1a,#77e3db0a 65%,#ffffff06);margin-bottom:12px}.summarytop{display:flex;align-items:center;justify-content:space-between;gap:8px}.summarytop b{font-size:12px}.fresh{font-size:9px;color:#aee9d0}.summarygrid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:7px;margin-top:12px}.sumcell{padding:8px 7px;border-radius:11px;background:#05091466;border:1px solid #ffffff0c}.sumcell small{display:block;color:var(--muted);font-size:8px}.sumcell strong{display:block;font-size:15px;margin-top:3px}.sumcell .unit{font-size:9px;color:var(--muted);font-weight:600}.count{font-size:10px;color:var(--muted);margin-top:9px}
+.listhead{display:flex;align-items:center;justify-content:space-between;margin:14px 3px 8px}.listhead b{font-size:12px}.listhead span{font-size:9px;color:var(--muted)}.pick{border:1px solid var(--line);background:linear-gradient(145deg,#ffffff0b,#ffffff04);border-radius:16px;padding:11px;margin:8px 0;transition:border-color .2s,background .2s}.pick.open{border-color:#a99bff65;background:linear-gradient(145deg,#a99bff13,#ffffff05)}.pick.removed{display:none}.pickhead{display:flex;align-items:center;gap:9px}.ball{width:34px;height:34px;border-radius:11px;display:grid;place-items:center;background:#ffffff0c;border:1px solid #ffffff12;font-size:15px}.fixture{flex:1;min-width:0}.league{font-size:8px;letter-spacing:.08em;color:var(--muted);text-transform:uppercase}.teams{font-size:11px;font-weight:750;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.pickodds{text-align:right}.pickodds strong{display:block;color:var(--cyan);font-size:14px}.pickodds small{font-size:8px;color:var(--muted)}.market{display:flex;align-items:center;gap:6px;margin-top:9px}.selection{border-radius:7px;padding:5px 7px;background:#77e3db14;color:#b9fff0;font-size:9px;font-weight:750}.confidence{font-size:9px;color:var(--muted)}.expand{margin-left:auto;border:0;background:transparent;color:#d8d0ff;font-size:9px;font-weight:750;padding:6px 2px}.expand:focus-visible,.remove:focus-visible,.back:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+.impact{display:none;margin-top:10px;padding:11px;border-radius:12px;background:#070c17;border:1px solid #ffffff12}.pick.open .impact{display:block}.impacttitle{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:10px;font-weight:800}.impacttitle span{font-size:8px;font-weight:600;color:var(--muted)}.impactgrid{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-top:9px}.metric{padding:8px;border-radius:9px;background:#ffffff08}.metric small{display:block;color:var(--muted);font-size:8px;line-height:1.3}.metric b{display:block;font-size:13px;margin-top:3px}.metric .after{color:var(--amber)}.metric .before{color:var(--cyan)}.arrow{color:#8490a8;padding:0 3px}.impactnote{font-size:8px;line-height:1.4;color:#aab6c9;margin:9px 0 0}.impactactions{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:10px}.remove{border:1px solid #ff7d9140;background:#ff7d9110;color:#ffc0c9;border-radius:8px;padding:7px 9px;font-size:9px;font-weight:750}.kept{font-size:8px;color:var(--muted)}
+.foot{flex:none;padding:11px 14px calc(12px + env(safe-area-inset-bottom));border-top:1px solid #ffffff12;background:#0c1220ee}.totalrow{display:flex;justify-content:space-between;align-items:center;font-size:10px;color:var(--muted)}.totalrow strong{font-size:15px;color:#fff}.continue{display:block;width:100%;margin-top:9px;padding:12px;border:0;border-radius:13px;background:linear-gradient(100deg,#a99bff,#78dfe0);color:#101426;font-size:11px;font-weight:850}.footnote{text-align:center;font-size:8px;color:#8491a5;margin:6px 0 0}.toast{position:absolute;left:14px;right:14px;bottom:107px;padding:10px 12px;border-radius:11px;background:#222d42;border:1px solid #ffffff1b;color:#edf3ff;font-size:10px;box-shadow:0 8px 24px #0008}.toast[hidden]{display:none}
+@media(max-height:700px){.phone{height:calc(100vh - 16px);min-height:0}.summary{padding:10px}.summarygrid{margin-top:8px}.pick{padding:9px}}
+</style>
+</head>
+<body>
+<main class="phone" aria-label="Maquette de coupon interactive">
+  <div class="status"><span>9:41</span><span>●  ▮▮  87%</span></div>
+  <header class="top"><button class="back" aria-label="Retour">‹</button><div class="headcopy"><div class="eyebrow">ORACXPRED · COUPON</div><div class="title">Impact des sélections</div><div class="subtitle">Touchez une ligne pour voir son poids dans le combiné</div></div><span class="badge">APERÇU</span></header>
+  <div class="scroll">
+    <section class="summary" aria-live="polite">
+      <div class="summarytop"><b>Votre combiné actuel</b><span class="fresh">● Cotes actualisées</span></div>
+      <div class="summarygrid"><div class="sumcell"><small>Cote combinée</small><strong id="totalOdds">5.73</strong></div><div class="sumcell"><small>Probabilité estimée</small><strong id="totalProb">19.6<span class="unit">%</span></strong></div><div class="sumcell"><small>Sélections</small><strong id="totalCount">3</strong></div></div>
+      <div class="count" id="summaryCount">3 matchs sélectionnés · cote indicative</div>
+    </section>
+
+    <div class="listhead"><b>Sélections du coupon</b><span>Appuyez sur « Voir l’impact »</span></div>
+    <article class="pick open" data-id="arsenal" data-odds="1.55" data-prob="0.64">
+      <div class="pickhead"><div class="ball" aria-hidden="true">⚽</div><div class="fixture"><div class="league">PENALTY · 12:40</div><div class="teams">Arsenal — Liverpool</div></div><div class="pickodds"><strong>× 1.55</strong><small>cote réelle</small></div></div>
+      <div class="market"><span class="selection">Plus de 2,5 buts</span><span class="confidence">Estimation 64 %</span><button class="expand" aria-expanded="true">Masquer l’impact</button></div>
+      <section class="impact" aria-label="Impact de la sélection Arsenal Liverpool"><div class="impacttitle">Si vous retirez cette sélection<span>2 matchs restants</span></div><div class="impactgrid"><div class="metric"><small>Cote combinée</small><b><span class="before">5.73</span><span class="arrow">→</span><span class="after">3.70</span></b></div><div class="metric"><small>Probabilité estimée</small><b><span class="before">19.6 %</span><span class="arrow">→</span><span class="after">30.6 %</span></b></div></div><p class="impactnote">La cote diminue et la probabilité estimée augmente quand on retire une sélection. Estimation illustrative, calculée ici en supposant les matchs indépendants.</p><div class="impactactions"><span class="kept">Cette sélection reste dans le coupon</span><button class="remove" type="button">Retirer ce match</button></div></section>
+    </article>
+
+    <article class="pick" data-id="real" data-odds="2.15" data-prob="0.51">
+      <div class="pickhead"><div class="ball" aria-hidden="true">⚽</div><div class="fixture"><div class="league">CHAMPIONNAT · 13:00</div><div class="teams">Real Madrid — Bayern Munich</div></div><div class="pickodds"><strong>× 2.15</strong><small>cote réelle</small></div></div>
+      <div class="market"><span class="selection">Real Madrid ou nul</span><span class="confidence">Estimation 51 %</span><button class="expand" aria-expanded="false">Voir l’impact</button></div>
+      <section class="impact" aria-label="Impact de la sélection Real Madrid Bayern"><div class="impacttitle">Effet sur le combiné<span class="remaining"></span></div><div class="impactgrid"><div class="metric"><small>Cote combinée</small><b><span class="before"></span><span class="arrow">→</span><span class="after"></span></b></div><div class="metric"><small>Probabilité estimée</small><b><span class="before"></span><span class="arrow">→</span><span class="after"></span></b></div></div><p class="impactnote">Comparer le coupon actuel à celui sans cette sélection. Estimation illustrative, sous hypothèse d’indépendance.</p><div class="impactactions"><span class="kept">Touchez le bouton pour recalculer</span><button class="remove" type="button">Retirer ce match</button></div></section>
+    </article>
+
+    <article class="pick" data-id="inter" data-odds="1.72" data-prob="0.60">
+      <div class="pickhead"><div class="ball" aria-hidden="true">⚽</div><div class="fixture"><div class="league">LIGUE DES CHAMPIONS · 14:15</div><div class="teams">Inter — AC Milan</div></div><div class="pickodds"><strong>× 1.72</strong><small>cote réelle</small></div></div>
+      <div class="market"><span class="selection">Les deux marquent · Oui</span><span class="confidence">Estimation 60 %</span><button class="expand" aria-expanded="false">Voir l’impact</button></div>
+      <section class="impact" aria-label="Impact de la sélection Inter Milan"><div class="impacttitle">Effet sur le combiné<span class="remaining"></span></div><div class="impactgrid"><div class="metric"><small>Cote combinée</small><b><span class="before"></span><span class="arrow">→</span><span class="after"></span></b></div><div class="metric"><small>Probabilité estimée</small><b><span class="before"></span><span class="arrow">→</span><span class="after"></span></b></div></div><p class="impactnote">Comparer le coupon actuel à celui sans cette sélection. Estimation illustrative, sous hypothèse d’indépendance.</p><div class="impactactions"><span class="kept">Touchez le bouton pour recalculer</span><button class="remove" type="button">Retirer ce match</button></div></section>
+    </article>
+  </div>
+  <footer class="foot"><div class="totalrow"><span>Cote combinée · <span id="footerCount">3 matchs</span></span><strong>× <span id="footerOdds">5.73</span></strong></div><button class="continue" type="button">Continuer avec ce coupon</button><p class="footnote">Maquette interactive · les probabilités sont des estimations, sans garantie.</p></footer>
+  <div class="toast" role="status" aria-live="polite" hidden></div>
+</main>
+<script>
+(()=>{
+  const picks=[...document.querySelectorAll('.pick')],toast=document.querySelector('.toast');
+  const odds=x=>Number(x.dataset.odds)||1,prob=x=>Number(x.dataset.prob)||0;
+  const visible=()=>picks.filter(x=>!x.classList.contains('removed'));
+  const product=(rows,getter)=>rows.reduce((v,row)=>v*getter(row),1);
+  const fmtOdds=n=>n.toFixed(2),fmtProb=n=>(n*100).toFixed(1);
+  function update(){
+    const rows=visible(),combinedOdds=product(rows,odds),combinedProb=product(rows,prob);
+    document.querySelector('#totalOdds').textContent=fmtOdds(combinedOdds);
+    document.querySelector('#footerOdds').textContent=fmtOdds(combinedOdds);
+    document.querySelector('#totalProb').innerHTML=`${fmtProb(combinedProb)}<span class="unit">%</span>`;
+    document.querySelector('#totalCount').textContent=rows.length;
+    document.querySelector('#summaryCount').textContent=`${rows.length} match${rows.length>1?'s':''} sélectionné${rows.length>1?'s':''} · cote indicative`;
+    document.querySelector('#footerCount').textContent=`${rows.length} match${rows.length>1?'s':''}`;
+    picks.forEach(card=>{
+      if(card.classList.contains('removed'))return;
+      const other=rows.filter(x=>x!==card),withoutOdds=product(other,odds),withoutProb=product(other,prob);
+      const before=card.querySelectorAll('.impact .before'),after=card.querySelectorAll('.impact .after');
+      if(before.length>=2&&after.length>=2){
+        before[0].textContent=fmtOdds(combinedOdds);after[0].textContent=fmtOdds(withoutOdds);
+        before[1].textContent=fmtProb(combinedProb)+' %';after[1].textContent=fmtProb(withoutProb)+' %';
+      }
+      const count=card.querySelector('.remaining');if(count)count.textContent=`${other.length} match${other.length>1?'s':''} restants`;
+    });
+  }
+  picks.forEach(card=>{
+    const toggle=card.querySelector('.expand'),remove=card.querySelector('.remove');
+    toggle.addEventListener('click',()=>{
+      const opening=!card.classList.contains('open');
+      picks.forEach(other=>{other.classList.remove('open');other.querySelector('.expand').textContent='Voir l’impact';other.querySelector('.expand').setAttribute('aria-expanded','false')});
+      if(opening){card.classList.add('open');toggle.textContent='Masquer l’impact';toggle.setAttribute('aria-expanded','true')}
+      update();
+    });
+    remove.addEventListener('click',()=>{
+      if(visible().length<=1){toast.hidden=false;toast.textContent='Gardez au moins un match dans le coupon.';return}
+      card.classList.add('removed');card.classList.remove('open');update();
+      toast.hidden=false;toast.textContent='Sélection retirée · le combiné a été recalculé.';
+      window.setTimeout(()=>toast.hidden=true,2600);
+    });
+  });
+  document.querySelector('.continue').addEventListener('click',()=>{toast.hidden=false;toast.textContent='Exemple seulement : la confirmation du coupon se ferait dans l’application.';window.setTimeout(()=>toast.hidden=true,2800)});
+  update();
+})();
+</script>
+</body>
+</html>

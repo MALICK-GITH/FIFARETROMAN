@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Coupon mobile · design v3</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{width:1080px;height:1920px;overflow:hidden;background:#F3F4FB;font-family:Roboto,"Segoe UI",Arial,sans-serif;-webkit-font-smoothing:antialiased}
+  .canvas{position:relative;width:1080px;height:1920px;background:#F3F4FB}
+  .outer{position:absolute;left:28px;top:26px;width:1024px;height:1868px;background:#fff;border:2px solid #E5E7F0;border-radius:36px}
+
+  /* ---------- en-tête ---------- */
+  .hdr{position:absolute;left:32px;top:30px;width:1016px;height:600px;border-radius:32px;overflow:hidden;background:linear-gradient(118deg,#667EEA 0%,#764BA2 100%)}
+  .c1{position:absolute;left:710px;top:120px;width:470px;height:470px;border-radius:50%;background:rgba(255,255,255,.10)}
+  .c2{position:absolute;left:940px;top:-70px;width:280px;height:280px;border-radius:50%;background:rgba(255,255,255,.09)}
+  .brand{position:absolute;left:64px;top:64px;color:#fff;font:700 40px/1 Roboto,"Segoe UI",Arial,sans-serif;letter-spacing:.04em}
+  .hdate{position:absolute;right:64px;top:72px;color:rgba(255,255,255,.85);font:700 26px/1 Roboto,"Segoe UI",Arial,sans-serif;letter-spacing:.14em}
+  .eyebrow{position:absolute;left:64px;top:156px;color:rgba(255,255,255,.82);font:700 24px/1 Roboto,"Segoe UI",Arial,sans-serif;letter-spacing:.22em}
+  .htitle{position:absolute;left:64px;top:190px;color:#fff;font:700 58px/1 Roboto,"Segoe UI",Arial,sans-serif;letter-spacing:-.6px}
+  .hlabel{position:absolute;left:66px;top:300px;color:rgba(255,255,255,.78);font:700 24px/1 Roboto,"Segoe UI",Arial,sans-serif;letter-spacing:.16em}
+  .hodds{position:absolute;left:56px;top:332px;color:#fff;font:700 140px/1 Roboto,"Segoe UI",Arial,sans-serif;letter-spacing:-.035em}
+
+  .strip-line{position:absolute;left:64px;top:498px;width:888px;border-top:2px solid rgba(255,255,255,.22)}
+  .stat{position:absolute;top:514px;width:280px}
+  .s1{left:64px}.s2{left:366px}.s3{left:668px}
+  .stat-label{color:rgba(255,255,255,.70);font:700 20px/1 Roboto,"Segoe UI",Arial,sans-serif;letter-spacing:.18em}
+  .stat-value{margin-top:14px;color:#fff;font:700 36px/1 Roboto,"Segoe UI",Arial,sans-serif}
+  .sep{position:absolute;top:508px;height:76px;border-left:2px solid rgba(255,255,255,.18)}
+  .sp1{left:346px}.sp2{left:648px}
+
+  /* ---------- cartes ---------- */
+  .card{position:absolute;left:52px;width:976px;height:336px;background:#fff;border:2px solid #E9EAF3;border-radius:26px;box-shadow:0 10px 26px rgba(48,57,84,.05)}
+  .cnum{position:absolute;left:28px;top:26px;color:#7B85F0;font:700 27px/1 Roboto,"Segoe UI",Arial,sans-serif;letter-spacing:.04em}
+  .cleague{position:absolute;left:84px;top:27px;color:#7B8498;font:700 27px/1 Roboto,"Segoe UI",Arial,sans-serif;white-space:nowrap;max-width:640px;overflow:hidden;text-overflow:ellipsis}
+  .ckick{position:absolute;right:28px;top:27px;color:#9AA3B5;font:700 27px/1 Roboto,"Segoe UI",Arial,sans-serif}
+  .hlogo,.alogo{position:absolute;top:84px;width:56px;height:56px;border-radius:50%;background:#F1F2FA;display:flex;align-items:center;justify-content:center;overflow:hidden}
+  .hlogo{left:26px}.alogo{left:540px}
+  .hlogo img,.alogo img{width:48px;height:48px;object-fit:contain}
+  .hteam{position:absolute;left:96px;top:94px;color:#303954;font:700 40px/1 Roboto,"Segoe UI",Arial,sans-serif;letter-spacing:-.5px;white-space:nowrap;max-width:320px;overflow:hidden;text-overflow:ellipsis}
+  .ateam{position:absolute;left:610px;top:94px;color:#303954;font:700 40px/1 Roboto,"Segoe UI",Arial,sans-serif;letter-spacing:-.5px;white-space:nowrap;max-width:338px;overflow:hidden;text-overflow:ellipsis}
+  .vs{position:absolute;left:476px;top:102px;width:44px;text-align:center;color:#A2AABB;font:700 24px/1 Roboto,"Segoe UI",Arial,sans-serif;letter-spacing:.06em}
+  .pill{position:absolute;left:28px;top:198px;height:64px;padding:0 22px;border-radius:16px;background:#EEF0FF;color:#4E5FC7;font:700 30px/64px Roboto,"Segoe UI",Arial,sans-serif;white-space:nowrap}
+  .chip{position:absolute;right:28px;top:182px;width:214px;height:104px;border-radius:18px;background:#F1F2FA;border:2px solid #E6E8F4;padding:14px 18px}
+  .chip-label{color:#8A93A8;font:700 18px/1 Roboto,"Segoe UI",Arial,sans-serif;letter-spacing:.10em}
+  .chip-val{margin-top:8px;color:#303954;font:700 46px/1 Roboto,"Segoe UI",Arial,sans-serif}
+  .cprob{position:absolute;left:28px;top:298px;color:#7B8498;font:700 26px/1 Roboto,"Segoe UI",Arial,sans-serif}
+  .cprob b{color:#4E5FC7}
+  .c1x2{position:absolute;right:28px;top:300px;color:#9AA3B5;font:700 24px/1 Roboto,"Segoe UI",Arial,sans-serif;text-align:right;white-space:nowrap}
+
+  /* ---------- pied ---------- */
+  .foot-line{position:absolute;left:64px;right:64px;top:1732px;border-top:2px solid #E7E9F2}
+  .foot-mark{position:absolute;left:64px;top:1762px;width:40px;height:40px;border-radius:50%;background:linear-gradient(135deg,#667EEA,#764BA2);display:flex;align-items:center;justify-content:center;color:#fff;font:700 19px/1 Arial,sans-serif}
+  .foot-name{position:absolute;left:120px;top:1762px;color:#5A63B8;font:700 26px/40px Roboto,"Segoe UI",Arial,sans-serif;letter-spacing:.04em}
+  .foot-models{position:absolute;left:64px;top:1812px;color:#A0A6B6;font:400 22px/1 Roboto,"Segoe UI",Arial,sans-serif}
+  .foot-note{position:absolute;left:64px;top:1844px;color:#A0A6B6;font:400 20px/1 Roboto,"Segoe UI",Arial,sans-serif}
+  .foot-sig{position:absolute;right:64px;top:1844px;color:#A0A6B6;font:400 20px/1 Roboto,"Segoe UI",Arial,sans-serif}
+</style>
+</head>
+<body>
+<div class="canvas">
+  <div class="outer"></div>
+
+  <div class="hdr">
+    <div class="c1"></div><div class="c2"></div>
+    <div class="brand">LUNA&nbsp;&nbsp;✦&nbsp;&nbsp;ORACXPRED</div>
+    <div class="hdate">JEUDI 12 NOV. 2026</div>
+    <div class="eyebrow">COUPON DE MATCHS · PRÉDICTIONS IA</div>
+    <div class="htitle">VOTRE SÉLECTION</div>
+    <div class="hlabel">COTE RÉELLE COMBINÉE</div>
+    <div class="hodds">× 4,32</div>
+
+    <div class="strip-line"></div>
+    <div class="sep sp1"></div><div class="sep sp2"></div>
+    <div class="stat s1"><div class="stat-label">JAMBES</div><div class="stat-value">3</div></div>
+    <div class="stat s2"><div class="stat-label">COMPÉTITIONS</div><div class="stat-value">3</div></div>
+    <div class="stat s3"><div class="stat-label">PUBLIÉ À</div><div class="stat-value">11:30</div></div>
+  </div>
+
+  <div class="card" style="top:652px">
+    <div class="cnum">01</div>
+    <div class="cleague">FC 26. LIGUE DES CHAMPIONS</div>
+    <div class="ckick">20:45</div>
+    <div class="hlogo"><img src="coupon-compare-assets/barca.png" alt=""></div>
+    <div class="hteam">Barcelone</div>
+    <div class="vs">VS</div>
+    <div class="alogo"><img src="coupon-compare-assets/real.png" alt=""></div>
+    <div class="ateam">Real Madrid</div>
+    <div class="pill">1X2 · Barcelone</div>
+    <div class="chip">
+      <div class="chip-label">COTE RÉELLE</div>
+      <div class="chip-val">1,85</div>
+    </div>
+    <div class="cprob"><b>58 %</b> · 3/3 moteurs</div>
+    <div class="c1x2">1 1,85 · X 3,60 · 2 4,20</div>
+  </div>
+
+  <div class="card" style="top:1006px">
+    <div class="cnum">02</div>
+    <div class="cleague">FC 26. CHAMPIONNAT D'ALLEMAGNE</div>
+    <div class="ckick">21:00</div>
+    <div class="hlogo"><img src="coupon-compare-assets/bayern.png" alt=""></div>
+    <div class="hteam">Bayern Munich</div>
+    <div class="vs">VS</div>
+    <div class="alogo"><img src="coupon-compare-assets/werder.png" alt=""></div>
+    <div class="ateam">Werder Brême</div>
+    <div class="pill">Total de buts · plus de 3,5</div>
+    <div class="chip">
+      <div class="chip-label">COTE RÉELLE</div>
+      <div class="chip-val">1,62</div>
+    </div>
+    <div class="cprob"><b>64 %</b> · 2/3 moteurs</div>
+    <div class="c1x2">1 1,30 · X 5,50 · 2 8,00</div>
+  </div>
+
+  <div class="card" style="top:1360px">
+    <div class="cnum">03</div>
+    <div class="cleague">FC 26. CHAMPIONNAT D'ITALIE</div>
+    <div class="ckick">21:30</div>
+    <div class="hlogo"><img src="coupon-compare-assets/juve.png" alt=""></div>
+    <div class="hteam">Juventus</div>
+    <div class="vs">VS</div>
+    <div class="alogo"><img src="coupon-compare-assets/verona.png" alt=""></div>
+    <div class="ateam">Hellas Verona</div>
+    <div class="pill">1X2 · Juventus</div>
+    <div class="chip">
+      <div class="chip-label">COTE RÉELLE</div>
+      <div class="chip-val">1,44</div>
+    </div>
+    <div class="cprob"><b>71 %</b> · 3/3 moteurs</div>
+    <div class="c1x2">1 1,44 · X 4,10 · 2 6,50</div>
+  </div>
+
+  <div class="foot-line"></div>
+  <div class="foot-mark">✦</div>
+  <div class="foot-name">LUNA · ORACXPRED</div>
+  <div class="foot-models">Modèles · ORACXPRED · ORACXPRED/MASTER · Pitch Oracle</div>
+  <div class="foot-note">Probabilités issues des moteurs de prédiction · Sans garantie de résultat</div>
+  <div class="foot-sig">Signature officielle</div>
+</div>
+</body>
+</html>

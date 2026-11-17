@@ -29,6 +29,7 @@ from tracking_service import (market_key_for, refresh_saved_results,
                               _settle_saved_rows, notify_match_results, notify_settled_coupons)
 from veritas import collector as feed_rules
 import sport_reel
+import calibre_api
 import fotmob
 from tracking_template import TRACKING_TEMPLATE
 from contest_template import CONTEST_TEMPLATE
@@ -1267,6 +1268,18 @@ REAL_MATCH_TEMPLATE = """
   .rm-odd b{display:block;margin-top:2px;font-size:16px}
   .rm-note{margin:14px 0 0;padding:11px;border-radius:11px;background:#f1f4f9;color:#657086;
     font-size:12px;font-weight:700;text-align:center;line-height:1.45}
+  .rm-calibre-summary{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:0 0 10px}
+  .rm-calibre-stat{padding:9px 10px;border-radius:10px;background:#f7f8fc;font-size:11px;color:#657086}
+  .rm-calibre-stat b{display:block;margin-top:3px;color:#303954;font-size:14px}
+  .rm-calibre-auto{border-left:3px solid #8ee04a;margin:10px 0;padding:10px 12px;border-radius:8px;background:#f4faed}
+  .rm-calibre-auto b{display:block;margin-top:3px;color:#303954}
+  .rm-calibre-market{margin:7px 0;border:1px solid #e4e7f0;border-radius:11px;background:#fff;overflow:hidden}
+  .rm-calibre-market summary{padding:10px 12px;cursor:pointer;font-size:12px;font-weight:900}
+  .rm-calibre-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;align-items:center;
+    padding:8px 12px;border-top:1px solid #f0f2f7;font-size:11px}
+  .rm-calibre-row b{font-size:12px}
+  .rm-calibre-note{font-size:11px;color:#657086;line-height:1.45;margin:8px 0 0}
+  .rm-calibre-error{color:#9d3b45}
   .rm-xg{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:10px;text-align:center}
   .rm-xg b{display:block;font-size:23px;line-height:1.2}
   .rm-xg span{color:#657086;font-size:11px;font-weight:800}
@@ -1321,6 +1334,12 @@ REAL_MATCH_TEMPLATE = """
   html[data-theme="dark"] .rm-bar{background:#202a42}
   html[data-theme="dark"] .rm-info div,html[data-theme="dark"] .rm-odd{background:#101625;color:#dbe2f0}
   html[data-theme="dark"] .rm-note{background:#141a29;color:#94a0b6}
+  html[data-theme="dark"] .rm-calibre-stat{background:#101625;color:#94a0b6}
+  html[data-theme="dark"] .rm-calibre-stat b,html[data-theme="dark"] .rm-calibre-auto b{color:#eef2fb}
+  html[data-theme="dark"] .rm-calibre-auto{background:#1c2a16}
+  html[data-theme="dark"] .rm-calibre-market{background:#141a29;border-color:#26304a}
+  html[data-theme="dark"] .rm-calibre-row{border-color:#202a42}
+  html[data-theme="dark"] .rm-calibre-note{color:#94a0b6}
   html[data-theme="dark"] .rm-xg span,html[data-theme="dark"] .rm-sub,
   html[data-theme="dark"] .rm-lineup li{color:#94a0b6}
   html[data-theme="dark"] .rm-lineup li em,html[data-theme="dark"] .rm-h2h-date{color:#7c88a0}
@@ -1443,8 +1462,34 @@ REAL_MATCH_TEMPLATE = """
   {% else %}
   <p class="rm-note">Cotes 1X2 indisponibles pour ce match.</p>
   {% endif %}
-  <p class="rm-note">Prédictions indisponibles pour ce match — le moteur est en cours d'entraînement.</p>
+  <h2 class="rm-title">Analyse CALIBRE · 9 marchés</h2>
+  <section class="rm-panel" id="calibre-prediction" aria-live="polite">
+    <p class="rm-note">Vérification des équipes et chargement de l’analyse…</p>
+  </section>
 </main>
+<script>
+(function(){
+  const matchId={{ match_id|tojson }};
+  const root=document.getElementById('calibre-prediction');
+  const text=(tag,value,className)=>{const node=document.createElement(tag);if(className)node.className=className;node.textContent=value==null?'—':String(value);return node};
+  const pct=value=>Number.isFinite(Number(value))?(Number(value)*100).toFixed(1)+' %':'—';
+  const odds=value=>Number.isFinite(Number(value))?Number(value).toFixed(2):'—';
+  fetch('/api/real/match/'+encodeURIComponent(matchId)+'/prediction',{headers:{Accept:'application/json'},cache:'no-store'})
+    .then(async response=>({ok:response.ok,data:await response.json()}))
+    .then(({ok,data})=>{
+      root.replaceChildren();
+      if(!ok||!data.success){root.append(text('p',data.error||'Prédiction indisponible.', 'rm-note rm-calibre-error'));return;}
+      const p=data.prediction||{}, rel=p.fiabilite||{}, goals=p.buts_attendus||{}, health=p.model||{};
+      const summary=document.createElement('div');summary.className='rm-calibre-summary';
+      [["Fiabilité",rel.niveau||'—'],["Score CALIBRE",rel.score==null?'—':Number(rel.score).toFixed(0)+'/100'],["Buts attendus",(goals.domicile??'—')+' – '+(goals.exterieur??'—')],["Données modèle",health.data_updated_at||'—']].forEach(([label,value])=>{const item=text('div','', 'rm-calibre-stat');item.append(text('span',label),text('b',value));summary.append(item)});
+      root.append(summary);
+      if(p.auto&&p.auto.selection){const s=p.auto.selection;const auto=text('div','', 'rm-calibre-auto');auto.append(text('span','Choix automatique · '+(p.auto.mode||'CALIBRE')),text('b',(s.choix||s.cle)+' · '+pct(s.probabilite)+' · cote juste '+odds(s.cote_juste)));if(s.valeur!=null)auto.append(text('span','Valeur théorique '+Number(s.valeur).toFixed(3)));root.append(auto)}
+      const markets=p.marches||{};const order=['1x2','double_chance','total_buts','total_equipe_domicile','total_equipe_exterieure','les_deux_equipes_marquent','handicap','pair_impair','score_exact'];
+      order.forEach(key=>{const market=markets[key];if(!market||!Array.isArray(market.selections))return;const details=document.createElement('details');details.className='rm-calibre-market';const title=text('summary',market.nom||key);details.append(title);market.selections.forEach(s=>{const row=document.createElement('div');row.className='rm-calibre-row';row.append(text('span',(s.choix||s.cle)+(s.cote_bookmaker?' · bookmaker '+odds(s.cote_bookmaker):'')),text('b',pct(s.probabilite)),text('span','Juste '+odds(s.cote_juste)));details.append(row)});root.append(details)});
+      root.append(text('p','CALIBRE '+(health.model_version||'')+' · '+(rel.explication||'')+' · Les probabilités restent des estimations.', 'rm-calibre-note'));
+    }).catch(()=>{root.replaceChildren(text('p','CALIBRE est momentanément indisponible. Réessayez plus tard.','rm-note rm-calibre-error'))});
+})();
+</script>
 </body>
 </html>
 """
@@ -1623,6 +1668,7 @@ def _real_match_page_context(payload):
         "Coup d'envoi" if not live else "En cours")
     odds_rows = _real_odds_rows(match)
     return {
+        "match_id": str(match.get("I") or ""),
         "team1": team1,
         "team2": team2,
         "league": _match_competition(match),
@@ -1671,6 +1717,29 @@ def api_real_match(match_id):
         payload["fotmob"] = None
     response = jsonify(Success=True, Value=payload)
     response.headers["Cache-Control"] = "public, max-age=5"
+    return response
+
+
+@app.route('/api/real/match/<int:match_id>/prediction')
+@limiter.limit("20 per minute")
+def api_real_match_prediction(match_id):
+    """CALIBRE analysis, guarded by the live feed's exact league/team identity."""
+    try:
+        payload = sport_reel.fetch_real_detail(match_id)
+    except requests.RequestException:
+        return jsonify(success=False, error="Le flux du match réel est momentanément indisponible."), 503
+    if not payload:
+        return jsonify(success=False, error="Ce match n'est plus dans le flux réel."), 404
+    if payload.get("stale"):
+        return jsonify(success=False, error="Le flux du match est ancien ; l’analyse est suspendue."), 503
+    try:
+        prediction = calibre_api.predict_match(payload.get("match") or {})
+    except calibre_api.CalibreError as exc:
+        app.logger.info("CALIBRE refuse match réel %s: %s", match_id, exc)
+        return jsonify(success=False, error=str(exc)), 422
+    recommendations = calibre_api.recommendations(prediction)
+    response = jsonify(success=True, prediction=prediction, recommendations=recommendations)
+    response.headers["Cache-Control"] = "private, max-age=60"
     return response
 
 
@@ -2208,12 +2277,23 @@ def api_sync_tracking():
         matches, feed_is_stale, feed_updated_at, _feed_source = fetch_live_matches(with_metadata=True)
         result = sync_tracking(matches, analyze_match, analyze_limit=3,
                                stale=feed_is_stale, observed_at=feed_updated_at)
+        # Les coupons CALIBRE portent des matchs du flux réel. Leur règlement
+        # suit le même cycle que l'historique, sans lancer l'analyse virtuelle.
+        real_refresh = {}
+        try:
+            real_matches, real_stale, real_updated_at, _real_source = sport_reel.fetch_real_matches(
+                with_metadata=True)
+            if not real_stale:
+                real_refresh = refresh_saved_results(real_matches, stale=False, observed_at=real_updated_at)
+        except requests.RequestException as exc:
+            app.logger.info("Flux réel ignoré pendant le suivi: %s", type(exc).__name__)
         # La synchronisation manuelle doit solder elle aussi : sans cela, un
         # utilisateur qui actualise verrait les scores sans les statuts réglés
         # jusqu'au prochain passage du cron.
         pending_pushes = []
         match_pushes = []
-        result["settled"] = _settle_saved_rows(pending_pushes, match_pushes)
+        result["settled"] = int(result.get("settled") or 0) + int(real_refresh.get("settled") or 0)
+        result["settled"] += _settle_saved_rows(pending_pushes, match_pushes)
         db.session.commit()
         notify_settled_coupons(pending_pushes)
         notify_match_results(match_pushes)
@@ -2248,9 +2328,22 @@ def _refresh_coupon_history_async():
             with app.app_context():
                 try:
                     matches, stale, observed_at, _source = fetch_live_matches(with_metadata=True)
-                    refresh_saved_results(matches, stale=stale, observed_at=observed_at)
                 except requests.RequestException:
                     refresh_saved_results([])
+                    matches, stale, observed_at = [], True, None
+                except Exception:
+                    db.session.rollback()
+                    app.logger.exception("Échec de l’actualisation du flux virtuel dans l’historique")
+                    matches, stale, observed_at = [], True, None
+                if matches:
+                    refresh_saved_results(matches, stale=stale, observed_at=observed_at)
+                try:
+                    real_matches, real_stale, real_observed_at, _real_source = sport_reel.fetch_real_matches(
+                        with_metadata=True)
+                    if real_matches and not real_stale:
+                        refresh_saved_results(real_matches, stale=False, observed_at=real_observed_at)
+                except requests.RequestException as exc:
+                    app.logger.info("Flux réel indisponible pour l’historique: %s", type(exc).__name__)
                 except Exception:
                     db.session.rollback()
                     app.logger.exception("Impossible d'actualiser les résultats de l'historique des coupons")
@@ -2600,7 +2693,7 @@ def api_generate_coupon():
         match_count = max(1, min(10, int(payload.get("count", 3))))
         minimum_probability = max(0.0, min(1.0, float(payload.get("risk_threshold", 55)) / 100))
         prediction_engine = str(payload.get("prediction_engine", "old")).strip().lower()
-        if prediction_engine not in {"old", "oracxpred", "master", "pitch", "auto"}:
+        if prediction_engine not in {"old", "oracxpred", "master", "pitch", "auto", "calibre"}:
             raise ValueError("Moteur de prédiction inconnu")
     except (TypeError, ValueError):
         return jsonify(success=False, error="Paramètres de coupon invalides."), 400
@@ -2728,7 +2821,9 @@ def api_generate_coupon():
     league_family = str(payload.get("league", "Toutes"))[:40]
     market = str(payload.get("market", "Jouables ≥1.50"))[:60]
     auto_type = str(payload.get("auto_type", "Automatique (meilleure valeur)"))[:60]
-    valid_markets = {"Jouables ≥1.50", "Auto", "1X2", "Over / Under", "Pair / Impair", "Score exact"}
+    valid_markets = {"Jouables ≥1.50", "Auto", "1X2", "Over / Under", "Pair / Impair", "Score exact",
+                     "Double chance", "Total individuel domicile", "Total individuel extérieur",
+                     "Les deux marquent", "Handicap"}
     valid_auto_types = {
         "Automatique (meilleure valeur)", "Vainqueur 1X2", "Double chance", "Total de buts",
         "Total individuel domicile", "Total individuel extérieur", "Pair / Impair",
@@ -2761,16 +2856,24 @@ def api_generate_coupon():
     feed_updated_at = None
     feed_source = None
     try:
-        matches, feed_is_stale, feed_updated_at, feed_source = fetch_live_matches(with_metadata=True)
+        if prediction_engine == "calibre":
+            matches, feed_is_stale, feed_updated_at, feed_source = sport_reel.fetch_real_matches(
+                with_metadata=True)
+        else:
+            matches, feed_is_stale, feed_updated_at, feed_source = fetch_live_matches(with_metadata=True)
     except requests.RequestException:
         matches = []
+    if prediction_engine == "calibre" and feed_is_stale:
+        return jsonify(success=False,
+                       error="Le flux de football réel est ancien ; aucun coupon CALIBRE n’est généré."), 503
     feed_metadata = {
         "source": feed_source or "indisponible",
         "stale": bool(feed_is_stale),
         "updated_at": feed_updated_at.isoformat() if feed_updated_at else None,
     }
     now = datetime.datetime.now(datetime.timezone.utc).timestamp()
-    matches = coupon_league_matches(matches, league_family)
+    if prediction_engine != "calibre":
+        matches = coupon_league_matches(matches, league_family)
     if access_state == "no_credits":
         contact = prediction_contact_details()
         return jsonify(success=False,
@@ -2779,6 +2882,8 @@ def api_generate_coupon():
     upcoming = []
     for match in matches:
         if not isinstance(match, dict) or not match.get("I") or not match.get("O1") or not match.get("O2"):
+            continue
+        if prediction_engine == "calibre" and not match.get("REAL"):
             continue
         try:
             kickoff = float(match.get("S") or 0)
@@ -2802,6 +2907,7 @@ def api_generate_coupon():
     analyzed_count = 0
     market_diagnostics = []
     model_quote_exception = False
+    calibre_analyses = {}
     # Un modèle de ligue publie la même table de total pour tous ses matchs : la
     # répéter sur trois rencontres du même championnat ne donne pas trois
     # informations, mais une seule habillée trois fois. Une ligne de total est
@@ -2869,6 +2975,17 @@ def api_generate_coupon():
         return raw
 
     def analyze_for_coupon(match, engine):
+        if engine == "calibre":
+            analysis = calibre_analyses.get(str(match.get("I")))
+            if analysis is not None:
+                return analysis
+            return {
+                "providers": [{"name": "CALIBRE", "ok": False}],
+                "recommendations": [], "engine": "CALIBRE",
+                "requested_engine": "calibre", "actual_engine": "calibre",
+                "fallback_used": False, "status": "error",
+                "error": "CALIBRE n’a pas fourni de résultat validé pour ce match.",
+            }
         enriched_match = dict(match)
         enriched_match["_odds_1x2"] = _match_1x2_odds_map(match)
         try:
@@ -2900,7 +3017,7 @@ def api_generate_coupon():
         """Attache la cote Relay réelle à chaque sélection avant tout filtrage."""
         rows = analysis.get("recommendations", [])
         for item in rows:
-            item["book_odds"] = _match_bookmaker_odds(
+            item["book_odds"] = (item.get("book_odds") if prediction_engine == "calibre" else None) or _match_bookmaker_odds(
                 match, item.get("family"), item.get("selection"), item.get("line"))
         return rows
 
@@ -2922,11 +3039,50 @@ def api_generate_coupon():
             summary = provider_summary.setdefault(name, {"ok": 0, "failed": 0})
             summary["ok" if provider.get("ok") else "failed"] += 1
 
+    # Libérer la connexion SQL avant les appels CALIBRE externes.
+    db.session.remove()
+    if prediction_engine == "calibre":
+        calibre_batch = upcoming[:max(12, min(30, match_count * 4))]
+        try:
+            batch_predictions = calibre_api.predict_batch(
+                calibre_batch,
+                common={"cote_min": 1.5, "auto": "auto"},
+            )
+            for match, prediction in zip(calibre_batch, batch_predictions):
+                match_id = str(match.get("I"))
+                if not prediction.get("ok"):
+                    calibre_analyses[match_id] = {
+                        "providers": [{"name": "CALIBRE", "ok": False}],
+                        "recommendations": [], "engine": "CALIBRE",
+                        "requested_engine": "calibre", "actual_engine": "calibre",
+                        "fallback_used": False, "status": "error",
+                        "error": str(prediction.get("error") or "Match refusé par CALIBRE."),
+                    }
+                    continue
+                calibre_analyses[match_id] = {
+                    "providers": [{"name": "CALIBRE", "ok": True}],
+                    "recommendations": calibre_api.recommendations(prediction),
+                    "calibre_prediction": prediction,
+                    "engine": "CALIBRE " + str((prediction.get("model") or {}).get("model_version") or ""),
+                    "requested_engine": "calibre", "actual_engine": "calibre",
+                    "fallback_used": False, "status": "success",
+                    "generated_at": prediction.get("generated_at"),
+                    "data_timestamp": (prediction.get("model") or {}).get("data_updated_at"),
+                }
+        except calibre_api.CalibreError as exc:
+            app.logger.warning("CALIBRE lot indisponible: %s", exc)
+            for match in calibre_batch:
+                calibre_analyses[str(match.get("I"))] = {
+                    "providers": [{"name": "CALIBRE", "ok": False}],
+                    "recommendations": [], "engine": "CALIBRE",
+                    "requested_engine": "calibre", "actual_engine": "calibre",
+                    "fallback_used": False, "status": "error", "error": str(exc),
+                }
+
     # La session SQL tient une connexion Supabase pendant toute la requête.
     # On la rend avant les appels externes, sinon le pool (2+3) sature
     # et la génération répond 500. Les matchs sont analysés un par un :
     # le pool de threads se fermait au milieu et refusait la suite.
-    db.session.remove()
     offset = 0
     # Chaque jambe exige désormais une cote réelle : le générateur peut devoir
     # examiner plus d'affiches avant d'en trouver assez. Borner ce parcours
@@ -2972,7 +3128,7 @@ def api_generate_coupon():
                 # Les moteurs avancés ne couvrent pas tous les marchés. Pour les filtres
                 # absents ou sans sélection admissible, compléter par le moteur partagé.
                 # Le quorum, le seuil de risque et le marché restent vérifiés ensuite.
-                if prediction_engine != "old" and not market_candidates_with_quorum:
+                if prediction_engine not in {"old", "calibre"} and not market_candidates_with_quorum:
                     requested_status = analysis.get("status", "unavailable")
                     fallback_analysis = analyze_for_coupon(match, "old")
                     fallback_candidates = [item for item in fallback_analysis.get("recommendations", [])
@@ -3055,9 +3211,16 @@ def api_generate_coupon():
             # Une jambe apportée par une source qui se prouve elle-même est
             # jugée sur ce qu'elle rapporte réellement contre la cote du
             # relais ; sinon l'ordre historique du coupon est conservé.
-            selected = rank_for_coupon(
-                usable, prefer_edge=any(item.get("evidence") for item in usable),
-                score_exact_market=bool(score_exact_market))
+            if prediction_engine == "calibre":
+                selected = max(usable, key=lambda item: (
+                    1 if (item.get("calibre_value") or 0) > 0 else 0,
+                    float(item.get("calibre_value") or -1),
+                    float(item.get("probability") or 0),
+                ), default=None)
+            else:
+                selected = rank_for_coupon(
+                    usable, prefer_edge=any(item.get("evidence") for item in usable),
+                    score_exact_market=bool(score_exact_market))
             if selected is None:
                 continue
             try:
@@ -3122,7 +3285,7 @@ def api_generate_coupon():
                     "league_logo": _same_origin_888starz_logo(logo_assets["league_logo"]),
                 },
                 "odds_1x2": _match_1x2_odds(match),
-                "league": str(match.get("L") or match.get("LE") or "Football virtuel"),
+                "league": str(match.get("LE") or match.get("L") or "Football réel"),
                 "kickoff": kickoff_label,
                 "market": canonical_market_label(selected.get("family") or market),
                 "market_key": market_key_for(selected.get("family"), selection),
@@ -3160,6 +3323,8 @@ def api_generate_coupon():
                               f"{int(selected.get('provider_total') or 0)}"
                               if selected.get("provider_total") else None),
                 "prediction_engine": analysis.get("engine") or prediction_engine,
+                "calibre_key": selected.get("calibre_key"),
+                "calibre_value": selected.get("calibre_value"),
                 "requested_engine": prediction_engine,
                 "actual_engine": analysis.get("actual_engine"),
                 "auto_engine": analysis.get("auto_engine"),

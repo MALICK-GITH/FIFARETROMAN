@@ -1,0 +1,1075 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ORACXPRED — interface 2026</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --night:#05080a;
+    --turf:#0a1210;
+    --bone:#f3f0e5;
+    --mist:#8e9a92;
+    --line:rgba(243,240,229,.10);
+    --line-soft:rgba(243,240,229,.055);
+    --signal:#8cf5c0;
+    --live:#ff6150;
+    --display:'Bricolage Grotesque','Segoe UI',system-ui,sans-serif;
+    --body:'Instrument Sans','Segoe UI',system-ui,sans-serif;
+  }
+
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{min-height:100%}
+  body{
+    margin:0;
+    background:#030504;
+    color:var(--bone);
+    font-family:var(--body);
+    display:flex;
+    justify-content:center;
+    padding:56px 28px 72px;
+    overflow-x:auto;
+  }
+  body::before{
+    content:"";
+    position:fixed;
+    inset:0;
+    pointer-events:none;
+    background:
+      radial-gradient(720px 520px at 50% 34%, rgba(140,245,192,.075), transparent 66%),
+      radial-gradient(900px 700px at 18% 92%, rgba(64,110,96,.10), transparent 70%);
+  }
+  button{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:pointer}
+
+  /* ---------- mise en scène ---------- */
+  .stage{
+    position:relative;
+    z-index:1;
+    display:flex;
+    flex-wrap:wrap;
+    align-items:flex-start;
+    justify-content:center;
+    gap:52px 44px;
+    margin:auto 0;
+  }
+  .unit{display:flex;flex-direction:column;align-items:center;gap:18px}
+  .unit .caption{
+    font-size:9px;
+    letter-spacing:.24em;
+    text-transform:uppercase;
+    color:rgba(243,240,229,.34);
+    font-weight:500;
+  }
+  .unit .caption b{color:rgba(243,240,229,.62);font-weight:500;margin-right:8px}
+
+  /* ---------- téléphone ---------- */
+  .phone{
+    width:360px;
+    height:780px;
+    padding:7px;
+    border-radius:48px;
+    background:linear-gradient(155deg,#1c231f 0%,#0b0f0d 38%,#151b17 72%,#070a08 100%);
+    border:1px solid rgba(255,255,255,.09);
+    box-shadow:
+      0 1px 0 rgba(255,255,255,.09) inset,
+      0 32px 70px rgba(0,0,0,.62),
+      0 8px 22px rgba(0,0,0,.45);
+    flex:0 0 auto;
+  }
+  .screen{
+    position:relative;
+    width:100%;
+    height:100%;
+    border-radius:42px;
+    overflow:hidden;
+    display:flex;
+    flex-direction:column;
+    background:
+      radial-gradient(120% 58% at 50% -8%, rgba(140,245,192,.11), transparent 62%),
+      radial-gradient(100% 46% at 88% 108%, rgba(64,120,100,.12), transparent 64%),
+      linear-gradient(180deg,#060a08 0%,#040706 100%);
+  }
+  .screen::after{
+    content:"";
+    position:absolute;
+    inset:0;
+    pointer-events:none;
+    z-index:20;
+    opacity:.045;
+    background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/></filter><rect width='160' height='160' filter='url(%23n)' opacity='.55'/></svg>");
+  }
+  .camera{
+    position:absolute;
+    top:15px;left:50%;
+    width:7px;height:7px;
+    margin-left:-3.5px;
+    border-radius:50%;
+    background:#010202;
+    box-shadow:0 0 0 1px rgba(255,255,255,.06), 0 0 0 3px rgba(0,0,0,.35);
+    z-index:15;
+  }
+
+  .status{
+    display:flex;
+    justify-content:space-between;
+    align-items:center;
+    padding:13px 26px 0;
+    font-size:10.5px;
+    font-weight:500;
+    color:rgba(243,240,229,.52);
+    letter-spacing:.02em;
+    flex:0 0 auto;
+  }
+  .status .sig{display:flex;align-items:center;gap:5px}
+  .status .sig i{display:block;width:3px;border-radius:1px;background:currentColor}
+  .status .sig i:nth-child(1){height:4px;opacity:.45}
+  .status .sig i:nth-child(2){height:6px;opacity:.65}
+  .status .sig i:nth-child(3){height:8px;opacity:.9}
+  .status .battery{
+    width:17px;height:8px;border:1px solid currentColor;border-radius:2px;position:relative;margin-left:6px;
+  }
+  .status .battery::before{content:"";position:absolute;inset:1.5px;width:9px;background:currentColor;border-radius:.5px}
+  .status .battery::after{content:"";position:absolute;right:-3.5px;top:2px;width:1.5px;height:3px;background:currentColor;border-radius:0 1px 1px 0}
+
+  .content{
+    flex:1;
+    display:flex;
+    flex-direction:column;
+    padding:8px 22px 0;
+    min-height:0;
+  }
+
+  /* ---------- en-tête ---------- */
+  .top{
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    height:42px;
+    flex:0 0 auto;
+  }
+  .brand{
+    display:flex;
+    align-items:center;
+    gap:7px;
+    font-family:var(--display);
+    font-size:11px;
+    font-weight:600;
+    letter-spacing:.2em;
+  }
+  .brand i{
+    width:5px;height:5px;border-radius:50%;
+    background:var(--signal);
+    box-shadow:0 0 8px rgba(140,245,192,.9);
+    font-style:normal;
+  }
+  .top-right{display:flex;align-items:center;gap:8px}
+  .credit{
+    display:flex;align-items:center;gap:5px;
+    height:27px;padding:0 10px;
+    border:1px solid var(--line);
+    border-radius:14px;
+    font-size:10px;
+    font-weight:500;
+    color:var(--bone);
+    font-variant-numeric:tabular-nums;
+  }
+  .credit svg{width:10px;height:10px;color:var(--signal)}
+  .avatar{
+    width:27px;height:27px;border-radius:50%;
+    display:grid;place-items:center;
+    font-family:var(--display);
+    font-size:10px;
+    color:rgba(243,240,229,.86);
+    background:radial-gradient(circle at 35% 28%, rgba(140,245,192,.20), rgba(243,240,229,.05) 62%);
+    border:1px solid var(--line);
+  }
+
+  /* ---------- anneau signature ---------- */
+  .orbit{
+    position:relative;
+    width:286px;height:286px;
+    margin:0 auto;
+    flex:0 0 auto;
+  }
+  .orbit .ticks{
+    position:absolute;inset:-1px;border-radius:50%;
+    background:repeating-conic-gradient(from 0deg, rgba(243,240,229,.22) 0deg .55deg, transparent .55deg 6deg);
+    -webkit-mask:radial-gradient(farthest-side, transparent calc(100% - 7px), #000 calc(100% - 6px));
+    mask:radial-gradient(farthest-side, transparent calc(100% - 7px), #000 calc(100% - 6px));
+    opacity:.55;
+  }
+  .orbit .dash{
+    position:absolute;inset:23px;border-radius:50%;
+    border:1px dashed rgba(243,240,229,.13);
+  }
+  .orbit .arc{
+    position:absolute;inset:-4px;border-radius:50%;
+    background:conic-gradient(from 200deg,
+      rgba(140,245,192,0) 0deg,
+      rgba(140,245,192,.82) 44deg,
+      rgba(140,245,192,0) 88deg);
+    -webkit-mask:radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 2px));
+    mask:radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 2px));
+    filter:drop-shadow(0 0 7px rgba(140,245,192,.5));
+    animation:orbit 30s linear infinite;
+  }
+  .orbit .halo{
+    position:absolute;inset:16%;
+    border-radius:50%;
+    background:radial-gradient(circle, rgba(140,245,192,.075), transparent 68%);
+    filter:blur(14px);
+  }
+  .orbit-core{
+    position:absolute;inset:0;
+    display:flex;flex-direction:column;
+    align-items:center;justify-content:center;
+    text-align:center;
+    gap:3px;
+  }
+  .league{
+    font-size:8px;font-weight:500;
+    letter-spacing:.17em;text-transform:uppercase;
+    color:var(--mist);
+  }
+  .crests{
+    display:flex;align-items:center;gap:13px;
+    margin:10px 0 6px;
+  }
+  .crest{
+    width:52px;height:52px;border-radius:50%;
+    display:grid;place-items:center;
+    font-family:var(--display);
+    font-size:13px;font-weight:600;letter-spacing:.04em;
+    color:rgba(243,240,229,.9);
+    background:radial-gradient(circle at 34% 26%, rgba(243,240,229,.13), rgba(243,240,229,.035) 64%);
+    border:1px solid rgba(243,240,229,.16);
+  }
+  .vs{
+    font-size:8px;letter-spacing:.14em;color:rgba(243,240,229,.36);
+  }
+  .teams{
+    font-size:12px;color:rgba(243,240,229,.66);
+    letter-spacing:.01em;
+  }
+  .teams span{color:rgba(243,240,229,.28);margin:0 5px}
+  .kick{
+    font-family:var(--display);
+    font-size:31px;line-height:1;
+    letter-spacing:-.02em;
+    margin-top:7px;
+    font-variant-numeric:tabular-nums;
+  }
+  .kick small{
+    display:block;
+    margin-top:5px;
+    font-family:var(--body);
+    font-size:7.5px;font-weight:500;
+    letter-spacing:.18em;text-transform:uppercase;
+    color:var(--mist);
+  }
+
+  /* ---------- cotes ---------- */
+  .odds{
+    display:flex;
+    width:100%;
+    border-top:1px solid var(--line);
+    border-bottom:1px solid var(--line);
+    margin:2px 0 0;
+  }
+  .odd{
+    flex:1;
+    position:relative;
+    padding:10px 0 9px;
+    text-align:center;
+  }
+  .odd + .odd::before{
+    content:"";position:absolute;left:0;top:24%;bottom:24%;
+    width:1px;background:var(--line);
+  }
+  .odd b{
+    display:block;
+    font-family:var(--display);
+    font-size:16px;font-weight:500;
+    letter-spacing:-.01em;
+    font-variant-numeric:tabular-nums;
+  }
+  .odd span{
+    display:block;
+    margin-top:3px;
+    font-size:7.5px;font-weight:500;
+    letter-spacing:.16em;
+    color:var(--mist);
+  }
+  .odd.on b{color:var(--signal)}
+
+  /* ---------- bouton principal ---------- */
+  .cta{
+    display:flex;align-items:center;justify-content:space-between;
+    width:100%;height:56px;
+    padding:0 20px;
+    border-radius:18px;
+    background:var(--bone);
+    color:#07100b;
+    font-family:var(--body);
+    font-size:13.5px;font-weight:600;
+    letter-spacing:.005em;
+    box-shadow:0 14px 34px rgba(243,240,229,.09);
+  }
+  .cta svg{width:17px;height:17px;flex:0 0 auto}
+  .cta:active{transform:translateY(1px)}
+  .cta:focus-visible,.tab:focus-visible{outline:2px solid var(--signal);outline-offset:3px}
+
+  .under{
+    margin:9px 0 0;
+    text-align:center;
+    font-size:9px;
+    letter-spacing:.02em;
+    color:rgba(243,240,229,.42);
+  }
+
+  /* ---------- vivant ---------- */
+  .livebar{
+    display:flex;align-items:center;justify-content:center;gap:7px;
+    font-size:9px;letter-spacing:.03em;
+    color:rgba(243,240,229,.48);
+    padding-bottom:2px;
+  }
+  .livebar i{
+    width:5px;height:5px;border-radius:50%;
+    background:var(--live);
+    box-shadow:0 0 0 3px rgba(255,97,80,.10);
+    animation:pulse 2.4s ease-in-out infinite;
+  }
+
+  /* ---------- dock ---------- */
+  .dock{
+    position:absolute;
+    left:13px;right:13px;bottom:13px;
+    height:62px;
+    border-radius:22px;
+    background:rgba(9,15,12,.72);
+    border:1px solid var(--line);
+    backdrop-filter:blur(18px);
+    -webkit-backdrop-filter:blur(18px);
+    box-shadow:0 14px 40px rgba(0,0,0,.45);
+    display:flex;align-items:center;justify-content:space-around;
+    z-index:10;
+  }
+  .tab{
+    display:flex;flex-direction:column;align-items:center;gap:4px;
+    width:56px;
+    font-size:8px;letter-spacing:.015em;
+    color:rgba(243,240,229,.38);
+  }
+  .tab svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.55;stroke-linecap:round;stroke-linejoin:round}
+  .tab::after{
+    content:"";width:3px;height:3px;border-radius:50%;
+    background:transparent;
+  }
+  .tab.on{color:rgba(243,240,229,.92)}
+  .tab.on::after{background:var(--signal);box-shadow:0 0 6px rgba(140,245,192,.8)}
+
+  /* ---------- accueil · flux ---------- */
+  .page-head{
+    display:flex;align-items:flex-end;justify-content:space-between;
+    margin-top:16px;
+    flex:0 0 auto;
+  }
+  .page-head h1{
+    margin:0;
+    font-family:var(--display);
+    font-size:31px;font-weight:500;
+    line-height:1;
+    letter-spacing:-.032em;
+  }
+  .page-head p{
+    margin:7px 0 0;
+    font-size:9px;
+    letter-spacing:.02em;
+    color:var(--mist);
+  }
+  .feed{
+    margin-top:17px;
+    flex:1;
+    min-height:0;
+  }
+  .group{
+    display:flex;align-items:center;justify-content:space-between;
+    padding:13px 2px 6px;
+    border-top:1px solid var(--line-soft);
+  }
+  .group:first-child{border-top:0;padding-top:0}
+  .group span{
+    display:flex;align-items:center;gap:6px;
+    font-size:7.5px;font-weight:500;
+    letter-spacing:.16em;text-transform:uppercase;
+    color:rgba(243,240,229,.42);
+  }
+  .group b{
+    font-size:7.5px;font-weight:500;
+    color:rgba(243,240,229,.26);
+    font-variant-numeric:tabular-nums;
+  }
+  .group.live-group span{color:rgba(255,120,105,.9)}
+  .group.live-group span i{
+    width:4px;height:4px;border-radius:50%;
+    background:var(--live);
+    box-shadow:0 0 0 3px rgba(255,97,80,.10);
+    animation:pulse 2.4s ease-in-out infinite;
+  }
+  .row{
+    display:grid;
+    grid-template-columns:38px 1fr 11px;
+    align-items:center;
+    gap:9px;
+    padding:10px 0;
+    border-bottom:1px solid var(--line-soft);
+  }
+  .row:last-child{border-bottom:0}
+  .time{
+    font-family:var(--display);
+    font-size:11.5px;font-weight:500;
+    letter-spacing:-.005em;
+    color:rgba(243,240,229,.62);
+    font-variant-numeric:tabular-nums;
+    display:flex;align-items:center;gap:4px;
+  }
+  .time.live{color:var(--live)}
+  .time.live i{
+    width:4px;height:4px;border-radius:50%;
+    background:var(--live);
+    animation:pulse 2.4s ease-in-out infinite;
+  }
+  .teams{
+    font-size:12.5px;font-weight:500;
+    color:rgba(243,240,229,.92);
+    letter-spacing:.002em;
+    white-space:nowrap;
+    overflow:hidden;
+    text-overflow:ellipsis;
+  }
+  .teams .sep{color:rgba(243,240,229,.26);margin:0 4px;font-weight:400}
+  .teams em{
+    font-style:normal;
+    font-family:var(--display);
+    font-size:13.5px;font-weight:500;
+    color:var(--signal);
+    margin:0 5px;
+    font-variant-numeric:tabular-nums;
+  }
+  .meta{
+    margin-top:3px;
+    font-size:9px;
+    letter-spacing:.02em;
+    color:rgba(243,240,229,.34);
+    font-variant-numeric:tabular-nums;
+  }
+  .chev{
+    width:11px;height:11px;
+    fill:none;stroke:rgba(243,240,229,.24);
+    stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;
+  }
+
+  /* ---------- analyse ---------- */
+  .nav{
+    display:flex;align-items:center;justify-content:space-between;
+    height:42px;flex:0 0 auto;
+  }
+  .nav .round{
+    width:31px;height:31px;border-radius:50%;
+    display:grid;place-items:center;
+    border:1px solid var(--line);
+    color:rgba(243,240,229,.72);
+  }
+  .nav .round svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+  .nav .title{
+    font-size:11px;font-weight:500;letter-spacing:.12em;text-transform:uppercase;
+    color:rgba(243,240,229,.66);
+  }
+
+  .eyebrow{
+    margin:17px 0 0;
+    text-align:center;
+    font-size:8px;font-weight:500;
+    letter-spacing:.19em;text-transform:uppercase;
+    color:var(--mist);
+  }
+  .verdict{
+    margin:9px 0 17px;
+    text-align:center;
+    font-family:var(--display);
+    font-size:34px;
+    line-height:1.02;
+    letter-spacing:-.032em;
+    font-weight:500;
+  }
+  .verdict em{font-style:normal;color:var(--signal)}
+
+  .gauge{
+    position:relative;
+    width:206px;height:206px;
+    margin:0 auto;
+    flex:0 0 auto;
+  }
+  .gauge .track{
+    position:absolute;inset:0;border-radius:50%;
+    background:conic-gradient(var(--signal) 0deg 244deg, rgba(243,240,229,.075) 244deg 360deg);
+    filter:drop-shadow(0 0 18px rgba(140,245,192,.13));
+  }
+  .gauge .track::after{
+    content:"";position:absolute;inset:9px;border-radius:50%;
+    background:radial-gradient(circle at 50% 32%, #0b1611 0%, #050a07 68%);
+  }
+  .gauge .val{
+    position:absolute;inset:0;
+    display:flex;flex-direction:column;align-items:center;justify-content:center;
+    gap:3px;
+  }
+  .gauge b{
+    font-family:var(--display);
+    font-size:43px;font-weight:500;
+    line-height:1;letter-spacing:-.035em;
+    font-variant-numeric:tabular-nums;
+  }
+  .gauge span{
+    font-size:7.5px;font-weight:500;letter-spacing:.18em;
+    text-transform:uppercase;color:var(--mist);
+  }
+
+  .metrics{
+    display:flex;
+    margin-top:20px;
+    padding:11px 0;
+    border-top:1px solid var(--line);
+    border-bottom:1px solid var(--line);
+  }
+  .metric{
+    flex:1;position:relative;text-align:center;
+  }
+  .metric + .metric::before{
+    content:"";position:absolute;left:0;top:18%;bottom:18%;
+    width:1px;background:var(--line);
+  }
+  .metric b{
+    display:block;
+    font-family:var(--display);
+    font-size:16px;font-weight:500;
+    letter-spacing:-.01em;
+    font-variant-numeric:tabular-nums;
+  }
+  .metric span{
+    display:block;margin-top:4px;
+    font-size:7.5px;font-weight:500;letter-spacing:.14em;
+    text-transform:uppercase;color:var(--mist);
+  }
+  .metric.up b{color:var(--signal)}
+
+  .why{
+    margin:15px 4px 0;
+    text-align:center;
+    font-size:11px;
+    line-height:1.55;
+    color:rgba(243,240,229,.64);
+  }
+  .why b{color:rgba(243,240,229,.94);font-weight:500}
+  .risk{
+    margin:7px 0 0;
+    text-align:center;
+    font-size:9px;
+    line-height:1.5;
+    color:rgba(243,240,229,.36);
+  }
+  .spacer{flex:1;min-height:8px}
+
+  /* ---------- pronostics ---------- */
+  .pill{
+    height:25px;
+    display:flex;align-items:center;
+    padding:0 10px;
+    border:1px solid var(--line);
+    border-radius:13px;
+    font-size:9px;
+    color:rgba(243,240,229,.7);
+    font-variant-numeric:tabular-nums;
+  }
+  .coupon-eyebrow{
+    margin:17px 0 11px;
+    font-size:8px;font-weight:500;
+    letter-spacing:.19em;text-transform:uppercase;
+    color:var(--mist);
+    text-align:center;
+  }
+  .ticket{
+    position:relative;
+    border-radius:24px;
+    border:1px solid var(--line);
+    background:linear-gradient(180deg, rgba(243,240,229,.055) 0%, rgba(243,240,229,.022) 100%);
+    padding:2px 18px 0;
+    overflow:hidden;
+  }
+  .ticket::before{
+    content:"";position:absolute;inset:0;
+    background:radial-gradient(120% 60% at 50% 0%, rgba(140,245,192,.055), transparent 62%);
+    pointer-events:none;
+  }
+  .leg{
+    position:relative;
+    padding:12px 0 11px;
+    border-bottom:1px solid var(--line-soft);
+  }
+  .leg:last-of-type{border-bottom:0}
+  .leg .lg{
+    font-size:7.5px;font-weight:500;
+    letter-spacing:.14em;text-transform:uppercase;
+    color:rgba(243,240,229,.34);
+  }
+  .leg .row{
+    display:flex;align-items:flex-start;justify-content:space-between;gap:12px;
+    margin-top:4px;
+  }
+  .leg .match{
+    font-size:12.5px;font-weight:500;
+    color:rgba(243,240,229,.94);
+    letter-spacing:.002em;
+  }
+  .leg .pick{
+    margin-top:3px;
+    font-size:10.5px;
+    color:rgba(243,240,229,.55);
+  }
+  .leg .right{text-align:right;flex:0 0 auto}
+  .leg .right b{
+    display:block;
+    font-family:var(--display);
+    font-size:17px;font-weight:500;
+    letter-spacing:-.01em;
+    font-variant-numeric:tabular-nums;
+  }
+  .leg .right span{
+    display:block;margin-top:2px;
+    font-size:8px;
+    color:var(--mist);
+    font-variant-numeric:tabular-nums;
+  }
+  .total{
+    display:flex;align-items:flex-end;justify-content:space-between;
+    padding:15px 0 17px;
+    border-top:1px dashed rgba(243,240,229,.18);
+  }
+  .total .lbl{
+    display:block;
+    font-size:8px;font-weight:500;
+    letter-spacing:.16em;text-transform:uppercase;
+    color:var(--mist);
+  }
+  .total .big{
+    display:block;
+    margin-top:3px;
+    font-family:var(--display);
+    font-size:44px;font-weight:500;
+    line-height:.92;letter-spacing:-.035em;
+    font-variant-numeric:tabular-nums;
+  }
+  .total .sub{
+    display:block;margin-top:6px;
+    font-size:8.5px;color:rgba(243,240,229,.42);
+  }
+  .stub{
+    display:flex;align-items:center;justify-content:space-between;
+    padding:12px 0 14px;
+    border-top:1px dashed rgba(243,240,229,.18);
+  }
+  .stub .code{
+    font-size:9px;font-weight:500;
+    letter-spacing:.14em;
+    color:rgba(243,240,229,.62);
+    font-variant-numeric:tabular-nums;
+  }
+  .stub .auto{
+    display:flex;align-items:center;gap:5px;
+    font-size:7.5px;letter-spacing:.12em;text-transform:uppercase;
+    color:rgba(243,240,229,.38);
+  }
+  .stub .auto svg{
+    width:10px;height:10px;
+    fill:none;stroke:var(--signal);stroke-width:2;stroke-linecap:round;stroke-linejoin:round;
+  }
+  .prob-chip{
+    display:flex;flex-direction:column;align-items:flex-end;gap:2px;
+    padding:7px 10px;
+    border:1px solid rgba(140,245,192,.24);
+    border-radius:12px;
+    background:rgba(140,245,192,.045);
+    margin-bottom:2px;
+  }
+  .prob-chip b{
+    font-family:var(--display);
+    font-size:15px;font-weight:500;
+    color:var(--signal);
+    font-variant-numeric:tabular-nums;
+    line-height:1;
+  }
+  .prob-chip span{
+    font-size:6.5px;letter-spacing:.14em;text-transform:uppercase;
+    color:rgba(140,245,192,.62);
+  }
+  .coupon-cta{margin-top:14px}
+
+  @keyframes orbit{to{transform:rotate(360deg)}}
+  @keyframes pulse{
+    0%,100%{opacity:.55;box-shadow:0 0 0 3px rgba(255,97,80,.08)}
+    50%{opacity:1;box-shadow:0 0 0 4px rgba(255,97,80,.16)}
+  }
+  @media (prefers-reduced-motion:reduce){
+    .orbit .arc,.livebar i{animation:none}
+  }
+  @media (max-width:1240px){
+    .stage{gap:44px 34px}
+    .phone{width:340px;height:736px}
+    .orbit{width:270px;height:270px}
+  }
+</style>
+</head>
+<body>
+<div class="stage">
+
+  <!-- ================= 01 · MATCHS ================= -->
+  <div class="unit">
+    <div class="phone">
+      <div class="screen">
+        <div class="camera"></div>
+        <div class="status">
+          <span>22:09</span>
+          <span class="sig"><i></i><i></i><i></i><span class="battery"></span></span>
+        </div>
+
+        <div class="content">
+          <div class="top">
+            <div class="brand"><i></i>ORACXPRED</div>
+            <div class="top-right">
+              <div class="credit">
+                <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l2.4 7.6L22 12l-7.6 2.4L12 22l-2.4-7.6L2 12l7.6-2.4z"/></svg>
+                12
+              </div>
+              <div class="avatar">M</div>
+            </div>
+          </div>
+
+          <div class="page-head">
+            <div>
+              <h1>Matchs</h1>
+              <p>Aujourd’hui · 6 novembre</p>
+            </div>
+            <div class="round">
+              <svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>
+            </div>
+          </div>
+
+          <div class="feed">
+            <div class="group live-group">
+              <span><i></i>En direct</span><b>2</b>
+            </div>
+
+            <div class="row">
+              <div class="time live"><i></i>62′</div>
+              <div>
+                <div class="teams">Bayer 04 <em>4 – 0</em> PSV</div>
+                <div class="meta">1,12 · 8,50 · 21,0</div>
+              </div>
+              <svg class="chev" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>
+            </div>
+
+            <div class="row">
+              <div class="time live"><i></i>54′</div>
+              <div>
+                <div class="teams">Chelsea <em>1 – 0</em> Fenerbahçe</div>
+                <div class="meta">1,22 · 6,40 · 12,0</div>
+              </div>
+              <svg class="chev" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>
+            </div>
+
+            <div class="group">
+              <span>FC 26 · 5×5 Rush · Superleague</span><b>2</b>
+            </div>
+
+            <div class="row">
+              <div class="time">22:10</div>
+              <div>
+                <div class="teams">Barcelone <span class="sep">–</span> Manchester City</div>
+                <div class="meta">1,95 · 3,55 · 3,80</div>
+              </div>
+              <svg class="chev" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>
+            </div>
+
+            <div class="row">
+              <div class="time">22:30</div>
+              <div>
+                <div class="teams">Liverpool <span class="sep">–</span> Olympique Lyonnais</div>
+                <div class="meta">1,70 · 3,80 · 4,60</div>
+              </div>
+              <svg class="chev" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>
+            </div>
+
+            <div class="group">
+              <span>FC 24 · 4×4 · England Championship</span><b>2</b>
+            </div>
+
+            <div class="row">
+              <div class="time">22:10</div>
+              <div>
+                <div class="teams">Luton Town <span class="sep">–</span> Nottingham Forest</div>
+                <div class="meta">2,40 · 3,30 · 2,90</div>
+              </div>
+              <svg class="chev" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>
+            </div>
+
+            <div class="row">
+              <div class="time">22:20</div>
+              <div>
+                <div class="teams">Crystal Palace <span class="sep">–</span> Newcastle</div>
+                <div class="meta">2,15 · 3,40 · 3,20</div>
+              </div>
+              <svg class="chev" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>
+            </div>
+
+            <div class="group">
+              <span>FC 25 · 3×3 · Ligue de conférence</span><b>1</b>
+            </div>
+
+            <div class="row">
+              <div class="time">22:30</div>
+              <div>
+                <div class="teams">Anderlecht <span class="sep">–</span> Nice</div>
+                <div class="meta">2,05 · 3,25 · 3,40</div>
+              </div>
+              <svg class="chev" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>
+            </div>
+          </div>
+
+          <div style="height:70px;flex:0 0 auto"></div>
+        </div>
+
+        <div class="dock">
+          <div class="tab on">
+            <svg viewBox="0 0 24 24"><rect x="3" y="4" width="7" height="7" rx="1.6"/><rect x="14" y="4" width="7" height="7" rx="1.6"/><rect x="3" y="14" width="7" height="7" rx="1.6"/><rect x="14" y="14" width="7" height="7" rx="1.6"/></svg>
+            <span>Matchs</span>
+          </div>
+          <div class="tab">
+            <svg viewBox="0 0 24 24"><path d="M4 7.5A1.5 1.5 0 0 1 5.5 6h13A1.5 1.5 0 0 1 20 7.5v2a2.5 2.5 0 0 0 0 5v2a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 16.5v-2a2.5 2.5 0 0 0 0-5z"/><path d="M14 9.5v5"/></svg>
+            <span>Pronostics</span>
+          </div>
+          <div class="tab">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.2"/><circle cx="12" cy="12" r="3.2"/><path d="M12 3.8v2M12 18.2v2M3.8 12h2M18.2 12h2"/></svg>
+            <span>Analyses</span>
+          </div>
+          <div class="tab">
+            <svg viewBox="0 0 24 24"><path d="M4 18V9M9.3 18V5M14.7 18v-6M20 18v-9"/><path d="M3 20.5h18"/></svg>
+            <span>Suivi</span>
+          </div>
+          <div class="tab">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="8.2" r="3.4"/><path d="M5.2 19.4c.7-3.4 3.4-5.4 6.8-5.4s6.1 2 6.8 5.4"/></svg>
+            <span>Profil</span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="caption"><b>01</b>Matchs</div>
+  </div>
+
+  <!-- ================= 02 · ANALYSE ================= -->
+  <div class="unit">
+    <div class="phone">
+      <div class="screen">
+        <div class="camera"></div>
+        <div class="status">
+          <span>22:09</span>
+          <span class="sig"><i></i><i></i><i></i><span class="battery"></span></span>
+        </div>
+
+        <div class="content">
+          <div class="nav">
+            <div class="round">
+              <svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg>
+            </div>
+            <div class="title">Analyse</div>
+            <div class="round">
+              <svg viewBox="0 0 24 24"><path d="M12 15V4M8 8l4-4 4 4"/><path d="M5 14v5.5h14V14"/></svg>
+            </div>
+          </div>
+
+          <p class="eyebrow">Verdict des moteurs</p>
+          <h1 class="verdict">Arsenal <em>gagne</em></h1>
+
+          <div class="gauge">
+            <div class="track"></div>
+            <div class="val">
+              <b>68%</b>
+              <span>Probabilité</span>
+            </div>
+          </div>
+
+          <div class="metrics">
+            <div class="metric"><b>1,85</b><span>Cote</span></div>
+            <div class="metric"><b>1,47</b><span>Cote juste</span></div>
+            <div class="metric up"><b>+26%</b><span>Value</span></div>
+          </div>
+
+          <p class="why"><b>5 moteurs sur 6</b> d’accord · cote en baisse de 7 % · 4 victoires sur 5 à domicile.</p>
+          <p class="risk">Roma a marqué dans 9 de ses 10 derniers matchs.</p>
+
+          <div class="spacer"></div>
+
+          <button class="cta">
+            Ajouter au coupon
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+          <p class="under">Retirable avant la confirmation du coupon.</p>
+          <div style="height:76px;flex:0 0 auto"></div>
+        </div>
+
+        <div class="dock">
+          <div class="tab">
+            <svg viewBox="0 0 24 24"><rect x="3" y="4" width="7" height="7" rx="1.6"/><rect x="14" y="4" width="7" height="7" rx="1.6"/><rect x="3" y="14" width="7" height="7" rx="1.6"/><rect x="14" y="14" width="7" height="7" rx="1.6"/></svg>
+            <span>Matchs</span>
+          </div>
+          <div class="tab">
+            <svg viewBox="0 0 24 24"><path d="M4 7.5A1.5 1.5 0 0 1 5.5 6h13A1.5 1.5 0 0 1 20 7.5v2a2.5 2.5 0 0 0 0 5v2a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 16.5v-2a2.5 2.5 0 0 0 0-5z"/><path d="M14 9.5v5"/></svg>
+            <span>Pronostics</span>
+          </div>
+          <div class="tab on">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.2"/><circle cx="12" cy="12" r="3.2"/><path d="M12 3.8v2M12 18.2v2M3.8 12h2M18.2 12h2"/></svg>
+            <span>Analyses</span>
+          </div>
+          <div class="tab">
+            <svg viewBox="0 0 24 24"><path d="M4 18V9M9.3 18V5M14.7 18v-6M20 18v-9"/><path d="M3 20.5h18"/></svg>
+            <span>Suivi</span>
+          </div>
+          <div class="tab">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="8.2" r="3.4"/><path d="M5.2 19.4c.7-3.4 3.4-5.4 6.8-5.4s6.1 2 6.8 5.4"/></svg>
+            <span>Profil</span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="caption"><b>02</b>Analyse</div>
+  </div>
+
+  <!-- ================= 03 · PRONOSTICS ================= -->
+  <div class="unit">
+    <div class="phone">
+      <div class="screen">
+        <div class="camera"></div>
+        <div class="status">
+          <span>22:09</span>
+          <span class="sig"><i></i><i></i><i></i><span class="battery"></span></span>
+        </div>
+
+        <div class="content">
+          <div class="nav">
+            <div class="round">
+              <svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg>
+            </div>
+            <div class="title">Pronostics</div>
+            <div class="pill">3 sélections</div>
+          </div>
+
+          <div class="coupon-eyebrow">Coupon auto · seuil 55 %</div>
+
+          <div class="ticket">
+            <div class="leg">
+              <div class="lg">FC 26 · 5×5 Rush</div>
+              <div class="row">
+                <div>
+                  <div class="match">Bayer 04 – PSV</div>
+                  <div class="pick">Plus de 6,5 buts</div>
+                </div>
+                <div class="right"><b>1,45</b><span>74 %</span></div>
+              </div>
+            </div>
+
+            <div class="leg">
+              <div class="lg">FC 26 · 5×5 Rush</div>
+              <div class="row">
+                <div>
+                  <div class="match">Arsenal – Roma</div>
+                  <div class="pick">Arsenal gagne</div>
+                </div>
+                <div class="right"><b>1,85</b><span>68 %</span></div>
+              </div>
+            </div>
+
+            <div class="leg">
+              <div class="lg">FC 26 · 5×5 Rush</div>
+              <div class="row">
+                <div>
+                  <div class="match">Napoli – Juventus</div>
+                  <div class="pick">Napoli −1,5</div>
+                </div>
+                <div class="right"><b>1,72</b><span>61 %</span></div>
+              </div>
+            </div>
+
+            <div class="total">
+              <div>
+                <span class="lbl">Cote combinée</span>
+                <span class="big">4,61</span>
+                <span class="sub">3 sélections · seuil 55 %</span>
+              </div>
+              <div class="prob-chip">
+                <b>31 %</b>
+                <span>Chances</span>
+              </div>
+            </div>
+
+            <div class="stub">
+              <span class="code">SH-4F7A21D9</span>
+              <span class="auto">
+                <svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></svg>
+                Suivi auto
+              </span>
+            </div>
+          </div>
+
+          <div class="spacer"></div>
+
+          <button class="cta coupon-cta">
+            Confirmer · 3 crédits
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h13M13 6l6 6-6 6"/></svg>
+          </button>
+          <p class="under">Solde 12 → 9 crédits</p>
+          <div style="height:76px;flex:0 0 auto"></div>
+        </div>
+
+        <div class="dock">
+          <div class="tab">
+            <svg viewBox="0 0 24 24"><rect x="3" y="4" width="7" height="7" rx="1.6"/><rect x="14" y="4" width="7" height="7" rx="1.6"/><rect x="3" y="14" width="7" height="7" rx="1.6"/><rect x="14" y="14" width="7" height="7" rx="1.6"/></svg>
+            <span>Matchs</span>
+          </div>
+          <div class="tab on">
+            <svg viewBox="0 0 24 24"><path d="M4 7.5A1.5 1.5 0 0 1 5.5 6h13A1.5 1.5 0 0 1 20 7.5v2a2.5 2.5 0 0 0 0 5v2a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 16.5v-2a2.5 2.5 0 0 0 0-5z"/><path d="M14 9.5v5"/></svg>
+            <span>Pronostics</span>
+          </div>
+          <div class="tab">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.2"/><circle cx="12" cy="12" r="3.2"/><path d="M12 3.8v2M12 18.2v2M3.8 12h2M18.2 12h2"/></svg>
+            <span>Analyses</span>
+          </div>
+          <div class="tab">
+            <svg viewBox="0 0 24 24"><path d="M4 18V9M9.3 18V5M14.7 18v-6M20 18v-9"/><path d="M3 20.5h18"/></svg>
+            <span>Suivi</span>
+          </div>
+          <div class="tab">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="8.2" r="3.4"/><path d="M5.2 19.4c.7-3.4 3.4-5.4 6.8-5.4s6.1 2 6.8 5.4"/></svg>
+            <span>Profil</span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="caption"><b>03</b>Pronostics</div>
+  </div>
+
+</div>
+</body>
+</html>

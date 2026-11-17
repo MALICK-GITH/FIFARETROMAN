@@ -180,6 +180,35 @@ def _odds(game):
             if quote_type in odds]
 
 
+def _all_market_odds(game):
+    """Préserve les cotes groupées (marché, issue et ligne) du flux réel."""
+    output = []
+    groups = game.get("eventGroups")
+    for group in groups if isinstance(groups, list) else []:
+        if not isinstance(group, dict):
+            continue
+        group_id = _as_int(group.get("groupId"))
+        if group_id is None:
+            continue
+        for event in group.get("events") or []:
+            parent_parameter = event.get("parameter") if isinstance(event, dict) else None
+            entries = event if isinstance(event, list) else [event]
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                quote_type = _as_int(entry.get("type"))
+                price = _as_float(entry.get("cf"))
+                if quote_type is None or price is None or price <= 1:
+                    continue
+                parameter = entry.get("parameter", parent_parameter)
+                try:
+                    parameter = float(parameter or 0)
+                except (TypeError, ValueError):
+                    parameter = 0.0
+                output.append({"G": group_id, "T": quote_type, "P": parameter, "C": price})
+    return output
+
+
 def _start_seconds(game):
     seconds = _as_int(game.get("startTs"))
     return seconds if seconds and seconds > 0 else None
@@ -318,6 +347,7 @@ def normalise(game, live):
         "S": _start_seconds(game),
         "SC": sc,
         "E": _odds(game),
+        "AE": _all_market_odds(game),
         "F": False,
         "HS": 0,
         "kind": 1 if live else 3,

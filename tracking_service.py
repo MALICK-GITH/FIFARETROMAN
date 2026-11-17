@@ -1129,7 +1129,9 @@ def save_coupon(user_id, picks, market="Automatique"):
                                        ("home_logo", "away_logo", "league_logo")}, ensure_ascii=False),
             provider_count=int(pick.get("provider_count") or 0),
             provider_total=int(pick.get("provider_total") or 0),
-            engine="consensus-v1", source="coupon",
+            engine=str(pick.get("prediction_engine") or
+                       ("CALIBRE" if pick.get("calibre_key") else "consensus-v1"))[:40],
+            source="coupon",
             coupon_id=coupon.id))
     db.session.flush()
     return coupon

@@ -2173,8 +2173,7 @@ class MainActivity : Activity() {
         } finally { connection.disconnect() }
     }.getOrNull()
 
-    /** Fiche du match réel : chronomètre, mi-temps, statistiques, terrain et
-     *  marché 1X2. Le bloc de prédiction reste absent : le moteur réel s'entraîne. */
+    /** Fiche du match réel et prédictions CALIBRE quand l'identité est vérifiée. */
     private fun showRealMatchDetail(match: JSONObject) {
         val id = match.optString("I")
         if (id.isBlank()) return
@@ -2190,6 +2189,7 @@ class MainActivity : Activity() {
                 return@request
             }
             renderRealMatch(payload)
+            loadCalibrePrediction(id)
         }
     }
 
@@ -2337,11 +2337,63 @@ class MainActivity : Activity() {
             content.addView(label("Cotes 1X2 indisponibles pour ce match.", 12f, MUTED).withMargin(top = dp(14)))
         }
 
-        content.addView(label("Prédictions indisponibles pour ce match — le moteur est en cours d'entraînement.",
-            12f, MUTED).apply {
-            setPadding(dp(12), dp(12), dp(12), dp(12))
-            background = softBox(10)
-        }, fullWidth().also { it.topMargin = dp(16) })
+    }
+
+    private fun loadCalibrePrediction(matchId: String) {
+        request("Vérification du match avec CALIBRE…", task = {
+            api.get("/api/real/match/$matchId/prediction")
+        }) { result ->
+            val response = result.jsonOrNull()
+            val prediction = response?.optJSONObject("prediction")
+            content.addView(realSectionTitle("Analyse CALIBRE · 9 marchés"))
+            if (!result.ok || response?.optBoolean("success") != true || prediction == null) {
+                val reason = response?.optString("error")?.takeIf { it.isNotBlank() && it != "null" }
+                    ?: result.errorMessage("Prédiction CALIBRE momentanément indisponible.")
+                content.addView(messageCard(reason), fullWidth().also { it.bottomMargin = dp(8) })
+                return@request
+            }
+            val model = prediction.optJSONObject("model") ?: JSONObject()
+            val reliability = prediction.optJSONObject("fiabilite") ?: JSONObject()
+            val summary = cardColumn().apply { background = worldCardBackground(REAL_ACCENT) }
+            summary.addView(label(
+                "Fiabilité ${reliability.optString("niveau", "—")} · ${reliability.optString("score", "—")}/100",
+                13f, WHITE, bold = true))
+            summary.addView(label("Modèle ${model.optString("model_version", "—")} · données ${model.optString("data_updated_at", "—")}",
+                10f, MUTED).withMargin(top = 5))
+            prediction.optJSONObject("buts_attendus")?.let { goals ->
+                summary.addView(label("Buts attendus ${goals.optString("domicile", "—")} – ${goals.optString("exterieur", "—")}",
+                    12f, WHITE).withMargin(top = 5))
+            }
+            content.addView(summary, fullWidth().also { it.bottomMargin = dp(7) })
+            val markets = prediction.optJSONObject("marches") ?: JSONObject()
+            val order = listOf("1x2", "double_chance", "total_buts", "total_equipe_domicile",
+                "total_equipe_exterieure", "les_deux_equipes_marquent", "handicap", "pair_impair", "score_exact")
+            var count = 0
+            order.forEach { key ->
+                val market = markets.optJSONObject(key) ?: return@forEach
+                val selections = market.optJSONArray("selections") ?: return@forEach
+                if (selections.length() == 0) return@forEach
+                val card = cardColumn()
+                card.addView(label(market.optString("nom", key.replace('_', ' ')), 12f, WHITE, bold = true))
+                for (index in 0 until selections.length()) {
+                    val selection = selections.optJSONObject(index) ?: continue
+                    val probability = selection.optDouble("probabilite", Double.NaN)
+                    val chance = if (probability.isNaN()) "—" else "${String.format(java.util.Locale.US, "%.1f", probability * 100)} %"
+                    val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+                    line.addView(label(selection.optString("choix", selection.optString("cle", "—")), 11f, MUTED),
+                        LinearLayout.LayoutParams(0, -2, 1f))
+                    line.addView(label(chance, 11f, WHITE, bold = true))
+                    val fair = selection.optDouble("cote_juste", Double.NaN)
+                    if (!fair.isNaN()) line.addView(label(" · juste ${"%.2f".format(java.util.Locale.US, fair)}", 10f, MUTED))
+                    card.addView(line, fullWidth().also { it.topMargin = dp(5) })
+                }
+                content.addView(card, fullWidth().also { it.bottomMargin = dp(6) })
+                count++
+            }
+            if (count == 0) content.addView(messageCard("CALIBRE n’a publié aucun marché exploitable pour ce match."), fullWidth())
+            content.addView(label("Les probabilités sont des estimations, pas une garantie de résultat.", 10f, MUTED)
+                .withMargin(top = 3))
+        }
     }
 
     private fun realSectionTitle(text: String): TextView = label(text.uppercase(java.util.Locale.FRENCH), 11f, MUTED, bold = true).apply {
@@ -4571,7 +4623,8 @@ class MainActivity : Activity() {
         form.addView(leagueFamily, fullWidth())
         form.addView(label("Toutes inclut chaque ligue; les autres choix limitent le générateur à cette famille.", 10f, MUTED).withMargin(top = 4))
         form.addView(fieldLabel("Marché"))
-        val market = spinner(listOf("Jouables ≥1.50", "Auto", "1X2", "Over / Under", "Pair / Impair", "Score exact"), "Marché du coupon")
+        val market = spinner(listOf("Jouables ≥1.50", "Auto", "1X2", "Over / Under", "Pair / Impair", "Score exact",
+            "Double chance", "Total individuel domicile", "Total individuel extérieur", "Les deux marquent", "Handicap"), "Marché du coupon")
         market.setSelection((0 until market.count).firstOrNull { market.getItemAtPosition(it).toString() == lastCouponSettings.optString("market") } ?: 0)
         form.addView(market, fullWidth())
         val marketHelp = label("Cote réelle 888starz exigée pour tous les marchés, sauf exception Pair / Impair et Score exact : ces deux marchés ne sont pas publiés par le flux, ils utilisent la cote modèle.", 10f, MUTED).withMargin(top = 4)
@@ -4594,7 +4647,7 @@ class MainActivity : Activity() {
         }
         updateMarketControls()
         form.addView(fieldLabel("Moteur"))
-        val engines = listOf("Rapide ⚡ · APIs en parallèle" to "old", "Auto 🧭 · meilleur moteur par match" to "auto", "Précis 🎯 · ORACXPRED + MASTER" to "oracxpred", "Ultra-rapide 🚀 · consensus maître" to "master", "Pitch Oracle 📊 · modèle par ligue + backtest" to "pitch")
+        val engines = listOf("CALIBRE ⚽ · football réel · 9 marchés" to "calibre", "Rapide ⚡ · FIFA virtuel · APIs en parallèle" to "old", "Auto 🧭 · meilleur moteur virtuel par match" to "auto", "Précis 🎯 · ORACXPRED + MASTER" to "oracxpred", "Ultra-rapide 🚀 · consensus maître" to "master", "Pitch Oracle 📊 · modèle par ligue + backtest" to "pitch")
         val engine = spinner(engines.map { it.first }, "Moteur de prédiction")
         engine.setSelection(engines.indexOfFirst { it.second == lastCouponSettings.optString("prediction_engine") }.coerceAtLeast(0))
         form.addView(engine, fullWidth())
@@ -4603,6 +4656,7 @@ class MainActivity : Activity() {
         engine.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
                 engineHelp.text = when (engines[position].second) {
+                    "calibre" -> "CALIBRE analyse uniquement les matchs réels et peut proposer 9 marchés. La ligue est vérifiée automatiquement; si les équipes ou les données ne sont pas sûres, le match est écarté."
                     "auto" -> "Auto · choisit le meilleur moteur pour chaque match : Pitch Oracle d’abord s’il prouve sa fiabilité sur ce marché, puis le consensus précis, puis le moteur rapide. Un seul moteur par jambe, et le coupon indique lequel."
                     "oracxpred" -> "Mode précis ORACXPRED · moteur complet (Patterno, sources concordantes) puis consensus MASTER."
                     "master" -> "Mode ultra-rapide MASTER · consensus du moteur maître, sans détour par les autres modules."

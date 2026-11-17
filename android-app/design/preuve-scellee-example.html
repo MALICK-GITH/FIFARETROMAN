@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Exemple · Preuve scellée ORACXPRED</title>
+<style>
+  :root{
+    --bg:#0B0F1A; --panel:#171C2C; --field:#1D2334; --line:#262D42;
+    --text:#E8ECF6; --muted:#9AA5BE; --accent:#7B85F0; --lime:#3DD68C;
+    --warn:#E2B45C; --danger:#FF7C88; --soft:#23203C;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; padding:26px 14px 40px; background:#070A12; color:var(--text);
+    font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    display:grid; place-items:center;
+  }
+  .layout{display:grid; grid-template-columns:390px minmax(280px,350px); gap:22px; align-items:start}
+  @media(max-width:780px){.layout{grid-template-columns:1fr; justify-items:center}}
+
+  /* ---------- Téléphone ---------- */
+  .phone{
+    width:390px; height:900px; border:8px solid #05070d; border-radius:36px;
+    background:var(--bg); overflow:hidden; display:flex; flex-direction:column;
+    box-shadow:0 22px 60px #00000080;
+  }
+  .statusbar{height:26px; padding:6px 20px 0; display:flex; justify-content:space-between; font-size:11px; font-weight:600; color:var(--muted)}
+  .top{display:flex; align-items:center; gap:11px; padding:8px 18px 12px; flex:none}
+  .back{width:34px; height:34px; border-radius:50%; border:1px solid var(--line); background:var(--panel); display:grid; place-items:center; font-size:18px; color:var(--text)}
+  .title{font-size:16px; font-weight:750; letter-spacing:.01em}
+  .sub{font-size:11px; color:var(--muted); margin-top:1px}
+  .scroll{flex:1; overflow:auto; padding:0 14px 16px; scrollbar-width:none}
+  .scroll::-webkit-scrollbar{display:none}
+
+  .hero{
+    background:linear-gradient(155deg,#20264a 0%,#171C2C 62%);
+    border:1px solid #2c3558; border-radius:22px; padding:16px 16px 15px; text-align:center;
+  }
+  .seal{
+    display:inline-flex; align-items:center; gap:6px; padding:5px 10px; border-radius:20px;
+    background:#153329; color:var(--lime); font-size:9px; font-weight:800; letter-spacing:.09em;
+    text-transform:uppercase;
+  }
+  .seal i{width:13px; height:13px; border-radius:50%; background:var(--lime); color:#07110c; display:grid; place-items:center; font-style:normal; font-size:9px}
+  .verdict{font-size:29px; font-weight:800; letter-spacing:-.01em; margin:9px 0 3px}
+  .resultline{display:flex; justify-content:center; align-items:center; gap:8px; font-size:12px}
+  .won{padding:3px 8px; border-radius:20px; background:#153329; color:var(--lime); font-size:10px; font-weight:800; letter-spacing:.05em}
+  .score{font-weight:750}
+  .heroMeta{margin-top:9px; padding-top:10px; border-top:1px solid #2b3353; font-size:10px; color:var(--muted)}
+
+  .block{margin-top:11px; background:var(--panel); border:1px solid var(--line); border-radius:17px; padding:13px 13px 12px}
+  .label{font-size:9px; font-weight:800; letter-spacing:.11em; text-transform:uppercase; color:var(--muted); margin-bottom:9px}
+
+  .step{display:grid; grid-template-columns:18px 1fr; gap:9px; position:relative; padding-bottom:13px}
+  .step:last-child{padding-bottom:0}
+  .step::before{content:""; position:absolute; left:5px; top:14px; bottom:0; width:1px; background:var(--line)}
+  .step:last-child::before{display:none}
+  .dot{width:11px; height:11px; border-radius:50%; border:2px solid var(--accent); background:var(--bg); margin-top:3px}
+  .dot.done{border-color:var(--lime); background:var(--lime)}
+  .step b{display:block; font-size:11px; font-weight:750}
+  .step span{display:block; font-size:10px; color:var(--muted); margin-top:1px}
+
+  .hash{
+    font:600 12px/1.7 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+    color:#C9D2FF; background:var(--field); border:1px solid #2b3353;
+    border-radius:11px; padding:9px 11px; word-break:break-all;
+  }
+  .hash em{color:var(--muted); font-style:normal}
+  .hashActions{display:flex; gap:7px; margin-top:9px}
+  .hashActions button{
+    flex:1; padding:9px 8px; border-radius:10px; border:1px solid var(--line);
+    background:var(--field); color:var(--text); font:700 11px system-ui;
+  }
+  .hashActions button.primary{background:var(--accent); border-color:var(--accent); color:#0a0d18}
+  .hashNote{font-size:10px; color:var(--muted); line-height:1.5; margin:9px 1px 0}
+
+  .facts{display:grid; grid-template-columns:1fr 1fr; gap:7px}
+  .fact{background:var(--field); border:1px solid var(--line); border-radius:12px; padding:9px 10px}
+  .fact span{display:block; font-size:8.5px; font-weight:800; letter-spacing:.08em; text-transform:uppercase; color:var(--muted)}
+  .fact b{display:block; font-size:14px; margin-top:3px}
+  .fact b.good{color:var(--lime)}
+
+  .source{display:flex; align-items:center; justify-content:space-between; gap:10px; margin-top:11px; padding:10px 12px; border:1px dashed #303a5c; border-radius:13px; font-size:10px; color:var(--muted)}
+  .source b{color:#C9D2FF; font-weight:700}
+  .note{margin:10px 2px 0; font-size:9.5px; line-height:1.5; color:var(--muted)}
+
+  /* ---------- Colonne de droite ---------- */
+  .side{display:flex; flex-direction:column; gap:14px; width:100%}
+  .sideTitle{font-size:9px; font-weight:800; letter-spacing:.12em; text-transform:uppercase; color:#727d97; margin:0 0 -6px 4px}
+  .tg{background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:12px 13px}
+  .tgHead{display:flex; align-items:center; gap:9px; margin-bottom:9px}
+  .avatar{width:28px; height:28px; border-radius:50%; background:linear-gradient(135deg,#667EEA,#764BA2); display:grid; place-items:center; font-weight:800; font-size:12px; color:#fff}
+  .tgHead b{display:block; font-size:11px}
+  .tgHead span{display:block; font-size:9px; color:var(--muted); margin-top:1px}
+  .tg p{margin:0; font-size:11.5px; line-height:1.55; color:#D6DCEA}
+  .tg p b{color:var(--text)}
+  .tg code{font:600 10.5px ui-monospace,Consolas,monospace; color:#C9D2FF; background:var(--field); padding:1px 5px; border-radius:5px}
+  .tgFoot{margin-top:9px; padding-top:8px; border-top:1px solid var(--line); font-size:9px; color:var(--muted); display:flex; justify-content:space-between}
+  .tg.ok{border-color:#2b5a43}
+  .tg.ok .tgHead b{color:var(--lime)}
+
+  .registry{background:var(--panel); border:1px solid var(--line); border-radius:16px; overflow:hidden}
+  .regTitle{padding:11px 13px 8px; font-size:9px; font-weight:800; letter-spacing:.11em; text-transform:uppercase; color:var(--muted)}
+  .regRow{display:grid; grid-template-columns:1fr auto; gap:8px; padding:8px 13px; border-top:1px solid #202739; font-size:10.5px}
+  .regRow small{display:block; color:var(--muted); font-size:9px; margin-top:1px}
+  .pill{padding:3px 7px; border-radius:20px; font-size:8.5px; font-weight:800; letter-spacing:.05em; align-self:center}
+  .pill.w{background:#153329; color:var(--lime)}
+  .pill.l{background:#301a1e; color:var(--danger)}
+  .sideFoot{font-size:9.5px; line-height:1.5; color:#6e7891; padding:0 4px}
+</style>
+</head>
+<body>
+<div class="layout">
+
+  <!-- Écran de preuve dans l'application -->
+  <div class="phone">
+    <div class="statusbar"><span>21:14</span><span>▮▮▮ ⌁</span></div>
+    <div class="top">
+      <div class="back">←</div>
+      <div>
+        <div class="title">Preuve scellée</div>
+        <div class="sub">Brest – Lyon · Ligue 1</div>
+      </div>
+    </div>
+
+    <div class="scroll">
+      <section class="hero">
+        <div class="seal"><i>✓</i> Scellé avant le coup d’envoi</div>
+        <div class="verdict">+2,5 buts</div>
+        <div class="resultline"><span class="won">GAGNÉ</span><span class="score">3 – 1</span></div>
+        <div class="heroMeta">Modèle 52 % · cote scellée 2,10 · coup d’envoi 21:00</div>
+      </section>
+
+      <section class="block">
+        <div class="label">Chronologie du sceau</div>
+        <div class="step"><span class="dot done"></span><div><b>Scellé le 12/11 à 18:02</b><span>Empreinte publiée sur le canal, pronostic encore caché</span></div></div>
+        <div class="step"><span class="dot done"></span><div><b>Coup d’envoi à 21:00</b><span>La fiche est révélée, elle ne peut plus changer</span></div></div>
+        <div class="step"><span class="dot done"></span><div><b>Révélé le 12/11 à 23:07</b><span>Score final 3–1 · verdict gagné</span></div></div>
+      </section>
+
+      <section class="block">
+        <div class="label">Empreinte du scellé</div>
+        <div class="hash">7c4e91a2 0b83f5d0 4c1ae9b2 <em>…</em> e7f9b2d4</div>
+        <div class="hashActions">
+          <button type="button">Copier</button>
+          <button type="button" class="primary">Vérifier l’empreinte</button>
+        </div>
+        <p class="hashNote">Cette fiche est identique à celle publiée le 12/11 à 18:02. Une seule valeur modifiée produirait une autre empreinte.</p>
+      </section>
+
+      <section class="block">
+        <div class="label">Ce qui a été scellé</div>
+        <div class="facts">
+          <div class="fact"><span>Modèle</span><b>52 %</b></div>
+          <div class="fact"><span>Cote scellée</span><b>2,10</b></div>
+          <div class="fact"><span>Cote juste</span><b>1,92</b></div>
+          <div class="fact"><span>Avantage</span><b class="good">+9,2 %</b></div>
+        </div>
+      </section>
+
+      <div class="source"><span>Publié avant le match sur</span><b>t.me/oracxpred · 18:02</b></div>
+      <p class="note">La preuve certifie l’honnêteté du pronostic, pas sa justesse. Les pertes figurent au registre public comme les gains.</p>
+    </div>
+  </div>
+
+  <!-- Ce que voient les abonnés -->
+  <aside class="side">
+    <p class="sideTitle">Avant le coup d’envoi · 18:02</p>
+    <div class="tg">
+      <div class="tgHead">
+        <div class="avatar">O</div>
+        <div><b>ORACXPRED</b><span>canal · 12/11, 18:02</span></div>
+      </div>
+      <p><b>Engagement 7c4e…</b><br>Brest – Lyon · coup d’envoi 21:00.<br>Le pronostic sera révélé après le coup d’envoi.</p>
+      <div class="tgFoot"><span>2 341 vues</span><span>empreinte vérifiable</span></div>
+    </div>
+
+    <p class="sideTitle">Après le match · 23:07</p>
+    <div class="tg ok">
+      <div class="tgHead">
+        <div class="avatar">O</div>
+        <div><b>ORACXPRED</b><span>canal · 12/11, 23:07</span></div>
+      </div>
+      <p><b>+2,5 buts · GAGNÉ · 3–1</b><br>Empreinte <code>7c4e…b2d4</code> identique à celle de 18:02.<br>Fiche complète dans l’application.</p>
+      <div class="tgFoot"><span>3 902 vues</span><span>résultat vérifié</span></div>
+    </div>
+
+    <div class="registry">
+      <div class="regTitle">Registre public · derniers scellés</div>
+      <div class="regRow"><div>+2,5 buts · Brest – Lyon<small>Scellé 12/11 18:02 · 3–1</small></div><span class="pill w">GAGNÉ</span></div>
+      <div class="regRow"><div>Lens – Nice · moins de 3,5 buts<small>Scellé 11/11 19:10 · 3–1</small></div><span class="pill l">PERDU</span></div>
+      <div class="regRow"><div>Reims – Nantes · plus de 1,5 buts<small>Scellé 11/11 15:04 · 2–2</small></div><span class="pill w">GAGNÉ</span></div>
+    </div>
+
+    <p class="sideFoot">Exemple avec des données fictives. La date de l’engagement est fixée par le canal Telegram, pas par le serveur : c’est elle qui rend le scellement solide.</p>
+  </aside>
+
+</div>
+</body>
+</html>

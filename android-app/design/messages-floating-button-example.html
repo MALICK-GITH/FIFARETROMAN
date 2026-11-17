@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Exemple · Messages accessibles par bouton flottant</title>
+  <style>
+    :root{color-scheme:dark;--bg:#080b16;--panel:#11172a;--panel2:#171f35;--line:#27314b;--text:#f5f7ff;--muted:#99a4bd;--lime:#c8f36a;--purple:#a98bff}
+    *{box-sizing:border-box}body{margin:0;min-height:100vh;background:radial-gradient(ellipse at 50% -10%,#222449 0,#0b1020 42%,var(--bg) 75%);color:var(--text);font:15px/1.45 Inter,system-ui,-apple-system,Segoe UI,sans-serif;display:grid;place-items:center;padding:28px}
+    .stage{width:min(100%,410px)}.caption{text-align:center;margin-bottom:16px}.caption small{color:var(--lime);font-size:11px;font-weight:800;letter-spacing:.16em}.caption h1{font-size:21px;margin:5px 0}.caption p{color:var(--muted);font-size:13px;margin:0}
+    .phone{height:min(790px,calc(100vh - 145px));min-height:620px;border:1px solid #46506b;border-radius:34px;background:#0c1120;overflow:hidden;position:relative;box-shadow:0 30px 90px #0009,inset 0 0 0 5px #080b14}.status{height:34px;padding:9px 23px 0;font-size:11px;color:#d8deed;display:flex;justify-content:space-between}.appbar{padding:12px 19px 15px;display:flex;align-items:center;justify-content:space-between}.brand{font-weight:900;letter-spacing:.03em}.brand b{color:var(--lime)}.avatar{width:34px;height:34px;border-radius:50%;background:#242d45;display:grid;place-items:center;color:var(--lime);font-weight:800}
+    .scroll{height:calc(100% - 145px);overflow:auto;padding:4px 17px 24px}.eyebrow{color:var(--muted);font-size:11px;font-weight:700;letter-spacing:.09em;text-transform:uppercase}.title{font-size:23px;font-weight:850;margin:5px 0 3px}.sub{font-size:12px;color:var(--muted);margin:0 0 16px}.live{display:flex;gap:7px;align-items:center;color:var(--lime);font-size:11px;font-weight:800}.dot{width:7px;height:7px;background:var(--lime);border-radius:50%;box-shadow:0 0 10px #c8f36a88}.match{padding:15px;margin-top:10px;border:1px solid var(--line);border-radius:18px;background:linear-gradient(135deg,#151c30,#101627)}.league{font-size:10px;color:var(--muted)}.teams{display:flex;align-items:center;justify-content:space-between;margin:12px 0}.team{text-align:center;font-weight:750;font-size:12px}.crest{margin:0 auto 6px;width:39px;height:39px;border-radius:14px;background:#232c43;display:grid;place-items:center;color:var(--lime);font-weight:900}.vs{color:var(--muted);font-size:11px}.prediction{display:flex;justify-content:space-between;align-items:center;padding:10px 11px;border-radius:12px;background:#0c1220;font-size:11px}.prediction b{color:var(--lime)}.section{font-size:15px;font-weight:800;margin:19px 0 9px}.statrow{display:flex;gap:9px}.stat{flex:1;padding:13px;border-radius:15px;background:#141b2e;border:1px solid var(--line)}.stat b{display:block;font-size:18px}.stat span{font-size:10px;color:var(--muted)}
+    .nav{position:absolute;bottom:12px;left:15px;right:15px;height:62px;border:1px solid var(--line);border-radius:20px;background:#151b2c;display:flex;align-items:center;justify-content:space-around;box-shadow:0 8px 25px #0006}.navitem{font-size:9px;color:var(--muted);text-align:center}.navitem i{display:block;font-style:normal;font-size:18px;margin-bottom:2px}.navitem.active{color:var(--lime)}
+    .fab{position:absolute;right:25px;bottom:91px;width:57px;height:57px;border:0;border-radius:19px;background:linear-gradient(145deg,#d9ff8c,var(--lime));color:#172018;display:grid;place-items:center;box-shadow:0 9px 24px #aeea4b55;cursor:pointer;transition:transform .18s,box-shadow .18s}.fab:hover{transform:translateY(-3px);box-shadow:0 12px 28px #aeea4b77}.fab svg{width:24px;height:24px}.badge{position:absolute;right:-4px;top:-5px;min-width:21px;height:21px;padding:0 5px;border:2px solid #0c1120;border-radius:999px;background:#ff6e7a;color:#fff;font-size:10px;font-weight:900;display:grid;place-items:center}
+    .scrim{position:absolute;inset:0;background:#030611a8;opacity:0;pointer-events:none;transition:opacity .22s}.sheet{position:absolute;left:0;right:0;bottom:0;padding:10px 17px 94px;border-radius:26px 26px 0 0;background:#121a2c;border-top:1px solid #35405b;transform:translateY(105%);transition:transform .25s;box-shadow:0 -16px 50px #0008}.phone.open .scrim{opacity:1;pointer-events:auto}.phone.open .sheet{transform:translateY(0)}.handle{width:38px;height:4px;background:#53607b;border-radius:5px;margin:0 auto 14px}.sheethead{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}.sheethead h2{font-size:19px;margin:0}.count{font-size:11px;color:var(--lime);background:#29351d;border-radius:99px;padding:5px 9px;font-weight:800}.message{display:flex;align-items:center;gap:11px;background:#1a2338;border:1px solid #303c56;border-radius:15px;padding:11px;margin-top:8px}.mico{width:37px;height:37px;flex:none;border-radius:12px;background:#292344;display:grid;place-items:center;color:var(--purple)}.mcopy{min-width:0;flex:1}.mcopy b{font-size:12px;display:block}.mcopy span{font-size:10px;color:var(--muted);display:block;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.mtime{font-size:9px;color:var(--muted)}.all{width:100%;margin-top:12px;border:1px solid #4c5c37;background:#202a1b;color:var(--lime);border-radius:13px;padding:11px;font-weight:800;cursor:pointer}.hint{text-align:center;font-size:10px;color:var(--muted);margin:9px 0 0}
+    @media(max-height:700px){body{padding:12px}.caption{margin-bottom:8px}.caption h1{font-size:17px}.phone{min-height:560px;height:calc(100vh - 91px)}}
+  </style>
+</head>
+<body>
+  <main class="stage">
+    <header class="caption"><small>APERÇU INTERACTIF</small><h1>Messages accessibles partout</h1><p>Le bouton ouvre un aperçu sans quitter la page actuelle.</p></header>
+    <section class="phone" id="phone" aria-label="Maquette de l'application ORACXPRED">
+      <div class="status"><span>9:41</span><span>●  ▮▮▮  ◖</span></div>
+      <div class="appbar"><div class="brand">ORACX<b>PRED</b></div><div class="avatar">O</div></div>
+      <div class="scroll">
+        <div class="eyebrow">Espace pronostics</div><div class="title">Matchs du jour</div><p class="sub">Les rencontres à suivre aujourd'hui</p>
+        <div class="live"><span class="dot"></span> 3 RENCONTRES DISPONIBLES</div>
+        <article class="match"><div class="league">EA SPORTS FC · LIGUE ESPORT</div><div class="teams"><div class="team"><div class="crest">PSG</div>Paris SG</div><div class="vs">À VENIR</div><div class="team"><div class="crest">OM</div>Marseille</div></div><div class="prediction"><span>Prédiction principale</span><b>Plus de 1,5 buts</b></div></article>
+        <article class="match"><div class="league">EA SPORTS FC · COMPÉTITION</div><div class="teams"><div class="team"><div class="crest">RMA</div>Real Madrid</div><div class="vs">À VENIR</div><div class="team"><div class="crest">BAR</div>Barcelona</div></div><div class="prediction"><span>Analyse disponible</span><b>Voir le détail&nbsp; →</b></div></article>
+        <div class="section">Votre activité</div><div class="statrow"><div class="stat"><b>4</b><span>Matchs suivis</span></div><div class="stat"><b>2</b><span>Coupons actifs</span></div></div>
+      </div>
+      <button class="fab" id="fab" aria-label="Ouvrir les messages" aria-expanded="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 21h4"/></svg><span class="badge" id="badge">3</span>
+      </button>
+      <div class="nav"><div class="navitem active"><i>▦</i>Matchs</div><div class="navitem"><i>▤</i>Pronostics</div><div class="navitem"><i>◎</i>Analyses</div><div class="navitem"><i>⌁</i>Suivi</div><div class="navitem"><i>●</i>Profil</div></div>
+      <div class="scrim" id="scrim"></div>
+      <aside class="sheet" role="dialog" aria-modal="true" aria-label="Aperçu des messages"><div class="handle"></div><div class="sheethead"><h2>Messages</h2><span class="count">3 non lus</span></div>
+        <div class="message"><div class="mico">⚽</div><div class="mcopy"><b>Résultat du match suivi</b><span>Le score final est disponible.</span></div><span class="mtime">8 min</span></div>
+        <div class="message"><div class="mico">▤</div><div class="mcopy"><b>Votre coupon est terminé</b><span>Consultez le bilan de vos sélections.</span></div><span class="mtime">1 h</span></div>
+        <div class="message"><div class="mico">✦</div><div class="mcopy"><b>Nouvelle analyse disponible</b><span>Une étude vient d'être publiée.</span></div><span class="mtime">3 h</span></div>
+        <button class="all" id="all">Ouvrir tous les messages</button><p class="hint">Touchez à l'extérieur pour fermer</p>
+      </aside>
+    </section>
+  </main>
+  <script>
+    const phone=document.getElementById('phone'),fab=document.getElementById('fab');
+    function toggle(open){phone.classList.toggle('open',open);fab.setAttribute('aria-expanded',String(open))}
+    fab.addEventListener('click',()=>toggle(!phone.classList.contains('open')));
+    document.getElementById('scrim').addEventListener('click',()=>toggle(false));
+    document.getElementById('all').addEventListener('click',()=>{toggle(false);alert('Dans l’application, ce bouton ouvrirait la boîte de réception complète.')});
+    document.addEventListener('keydown',e=>{if(e.key==='Escape')toggle(false)});
+  </script>
+</body>
+</html>

@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ORACXPRED — Sport réel et FIFA, maquette</title>
+<style>
+  :root{
+    --bg:#0b1020; --page:#0e1426; --card:#182036; --card2:#1c2540;
+    --line:#273252; --text:#eef2ff; --muted:#98a4bf;
+    --lime:#b7f56a; --violet:#a68cff; --danger:#ff7a7a;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{
+    background:radial-gradient(1200px 600px at 20% -10%,#182347 0%,transparent 60%),
+               radial-gradient(900px 500px at 110% 10%,#231a44 0%,transparent 55%),
+               var(--page);
+    color:var(--text);
+    font-family:"Segoe UI",Arial,Helvetica,sans-serif;
+    min-height:100vh;padding:34px 20px 46px;
+  }
+  .page-head{max-width:1320px;margin:0 auto 26px}
+  .page-head h1{font-size:22px;letter-spacing:.02em}
+  .page-head p{color:var(--muted);font-size:13px;margin-top:7px;max-width:820px;line-height:1.5}
+  .stage{display:flex;gap:26px;justify-content:center;align-items:flex-start;flex-wrap:wrap;max-width:1320px;margin:0 auto}
+  figure{display:flex;flex-direction:column;align-items:center;gap:12px}
+  figcaption{font-size:12px;color:var(--muted);letter-spacing:.02em}
+  figcaption b{color:var(--text);font-weight:600}
+
+  /* ---------- téléphone ---------- */
+  .phone{
+    width:390px;height:760px;border-radius:34px;overflow:hidden;
+    background:var(--bg);border:1px solid #2a3557;
+    box-shadow:0 30px 60px -24px #000a, inset 0 0 0 6px #0a0f1d;
+    display:flex;flex-direction:column;position:relative;
+  }
+  .status{height:26px;display:flex;align-items:center;justify-content:space-between;padding:0 20px;font-size:10px;color:#8e9ab6}
+  .status .pill{display:flex;gap:4px}
+  .status .pill i{width:5px;height:5px;border-radius:50%;background:#5f6c8c;display:block}
+
+  .appbar{height:52px;display:flex;align-items:center;justify-content:space-between;padding:0 16px}
+  .brand{font-size:15px;font-weight:800;letter-spacing:.13em}
+  .brand em{color:var(--lime);font-style:normal}
+  .avatar{width:28px;height:28px;border-radius:50%;background:#243152;color:#c9d3f2;display:grid;place-items:center;font-size:11px;font-weight:700;border:1px solid #33406a}
+
+  /* ---------- sélecteur de sport ---------- */
+  .seg{display:grid;grid-template-columns:1fr 1fr;gap:4px;margin:2px 14px 10px;padding:4px;background:#151d33;border:1px solid var(--line);border-radius:14px}
+  .seg button{
+    appearance:none;border:0;background:transparent;color:var(--muted);
+    font:700 11px/1 "Segoe UI",Arial;letter-spacing:.02em;padding:11px 6px;border-radius:10px;
+    display:flex;align-items:center;justify-content:center;gap:6px;cursor:default;
+  }
+  .seg button b{font-weight:800;font-size:10px;padding:2px 6px;border-radius:999px;background:#0f1730;color:#8e9ab6}
+  .seg button.on{background:#22305a;color:#fff;box-shadow:0 6px 16px -8px #000}
+  .seg button.on b{background:#0e1730;color:#dfe6ff}
+  .seg.real button.on{box-shadow:inset 0 -2px 0 var(--lime),0 6px 16px -8px #000}
+  .seg.virt button.on{box-shadow:inset 0 -2px 0 var(--violet),0 6px 16px -8px #000}
+
+  .feedmeta{display:flex;align-items:center;justify-content:space-between;padding:0 17px 9px;font-size:10px;color:#7f8ba7;letter-spacing:.03em}
+  .feedmeta .live{color:var(--lime);font-weight:700}
+
+  /* ---------- cartes ---------- */
+  .list{flex:1;overflow:hidden;padding:0 12px;display:flex;flex-direction:column;gap:9px}
+  .card{
+    position:relative;background:linear-gradient(180deg,var(--card2),var(--card));
+    border:1px solid var(--line);border-radius:16px;padding:11px 13px 11px 16px;
+  }
+  .card::before{content:"";position:absolute;left:0;top:10px;bottom:10px;width:4px;border-radius:4px}
+  .card.real::before{background:var(--lime);box-shadow:0 0 12px #b7f56a66}
+  .card.virt::before{background:var(--violet);box-shadow:0 0 12px #a68cff66}
+
+  .card-top{display:flex;align-items:center;gap:7px;font-size:9.5px;color:#8e9ab6;letter-spacing:.03em}
+  .flag{min-width:22px;height:15px;border-radius:4px;display:grid;place-items:center;font-size:8px;font-weight:800;color:#0b1020;background:#c9d3f2}
+  .flag.br{background:#f2d94e;color:#2a2400}
+  .flag.ar{background:#8fd3ff;color:#062338}
+  .flag.mx{background:#9be7b6;color:#05331c}
+  .flag.us{background:#ffb4b4;color:#3b0c0c}
+  .league{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+  .badge{font-size:8px;font-weight:800;letter-spacing:.12em;padding:3px 7px;border-radius:999px;white-space:nowrap}
+  .card.real .badge{color:var(--lime);background:#b7f56a14;border:1px solid #b7f56a55}
+  .card.virt .badge{color:var(--violet);background:#a68cff14;border:1px solid #a68cff55}
+
+  .match{display:flex;align-items:center;gap:10px;margin-top:7px}
+  .teams{flex:1;min-width:0}
+  .team{font-size:13px;font-weight:600;line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .score{text-align:right;font-size:15px;font-weight:800;letter-spacing:.04em;white-space:nowrap}
+  .score small{display:block;font-size:8.5px;font-weight:700;letter-spacing:.1em;color:var(--muted);margin-top:2px}
+  .score small.live{color:var(--lime)}
+  .score small.soon{color:#9fb2e0}
+
+  .odds{display:flex;gap:6px;margin-top:9px}
+  .odds span{
+    flex:1;display:flex;align-items:center;justify-content:space-between;gap:4px;
+    background:#111a31;border:1px solid #26324f;border-radius:9px;padding:6px 8px;
+    font-size:9px;color:#8e9ab6;font-weight:700;
+  }
+  .odds b{color:#dfe6ff;font-size:11px}
+
+  /* ---------- barre d'onglets ---------- */
+  .tabs{height:54px;display:flex;border-top:1px solid #1f2945;background:#0d1426}
+  .tabs span{flex:1;display:grid;place-items:center;font-size:9.5px;font-weight:700;letter-spacing:.05em;color:#64708c}
+  .tabs span.on{color:var(--lime)}
+  .tabs span.on.v{color:var(--violet)}
+
+  /* ---------- page coupon ---------- */
+  .section{margin:0 14px 10px;padding:12px;border:1px solid var(--line);border-radius:16px;background:linear-gradient(180deg,#1a2340,#161d33)}
+  .section h3{font-size:10px;letter-spacing:.12em;color:#93a0bd;font-weight:800;margin-bottom:9px}
+  .chips{display:flex;gap:6px;flex-wrap:wrap}
+  .chip{font-size:9.5px;font-weight:700;color:#b9c4de;background:#101a31;border:1px solid #26324f;border-radius:999px;padding:7px 10px}
+  .chip.on{color:#0b1020;background:var(--lime);border-color:var(--lime)}
+  .cta{
+    margin:0 14px 10px;height:50px;border-radius:15px;display:flex;align-items:center;justify-content:center;gap:8px;
+    font-size:13px;font-weight:800;letter-spacing:.02em;color:#101a06;
+    background:linear-gradient(180deg,#c8ff86,#a8ea55);box-shadow:0 12px 26px -14px #b7f56a99;
+  }
+  .cta.v{color:#0e0a23;background:linear-gradient(180deg,#c3b2ff,#9d83ff);box-shadow:0 12px 26px -14px #a68cff99}
+  .hint{padding:0 17px 10px;font-size:9.5px;color:#7f8ba7;line-height:1.5}
+
+  .coupon{border:1px solid #2b3757;border-radius:16px;overflow:hidden;background:#141d34}
+  .coupon-head{display:flex;align-items:center;justify-content:space-between;padding:10px 12px;background:#182342;font-size:10px;font-weight:800;letter-spacing:.08em}
+  .coupon-head .badge{font-size:8px}
+  .leg{padding:9px 12px;border-top:1px solid #202b48;display:flex;gap:9px;align-items:center}
+  .leg .no{width:16px;height:16px;border-radius:50%;background:#223055;color:#a9b8dd;font-size:8px;font-weight:800;display:grid;place-items:center;flex:none}
+  .leg .who{flex:1;min-width:0}
+  .leg .who b{display:block;font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .leg .who small{display:block;font-size:8.5px;color:#8e9ab6;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .leg .cote{font-size:11px;font-weight:800;color:#dfe6ff}
+  .coupon-foot{display:flex;align-items:center;justify-content:space-between;padding:10px 12px;background:#101a30;font-size:9.5px;color:#93a0bd}
+  .coupon-foot b{color:var(--lime);font-size:12px}
+
+  .note{max-width:1320px;margin:26px auto 0;color:#7f8ba7;font-size:12px;line-height:1.6}
+  .note b{color:#cfd8f0}
+  .legend{display:flex;gap:22px;flex-wrap:wrap;margin-top:8px}
+  .legend span{display:flex;align-items:center;gap:8px}
+  .legend i{width:14px;height:3px;border-radius:2px;display:block}
+  .legend i.l{background:var(--lime)} .legend i.v{background:var(--violet)}
+
+  @media (max-width:920px){
+    .phone{transform:scale(.86);transform-origin:top center}
+    .stage{gap:8px}
+  }
+</style>
+</head>
+<body>
+
+<header class="page-head">
+  <h1>Sport réel et FIFA — maquette</h1>
+  <p>Trois écrans : l'accueil sur l'onglet réel, le même accueil sur l'onglet FIFA, puis la page coupon.
+     La distinction repose sur deux choses seulement : un filet vertical coloré et une pastille texte.</p>
+</header>
+
+<main class="stage">
+
+  <!-- ================= ACCUEIL RÉEL ================= -->
+  <figure>
+    <div class="phone">
+      <div class="status"><span>23:12</span><span class="pill"><i></i><i></i><i></i></span></div>
+      <div class="appbar"><span class="brand">ORAC<em>X</em>PRED</span><span class="avatar">M</span></div>
+
+      <div class="seg real">
+        <button class="on">Football réel <b>40</b></button>
+        <button>FIFA virtuel <b>91</b></button>
+      </div>
+
+      <div class="feedmeta"><span><span class="live">●</span> 12 en direct</span><span>actualisé à 23:12</span></div>
+
+      <div class="list">
+        <article class="card real">
+          <div class="card-top"><span class="flag br">BR</span><span class="league">Brésil · Série A · 35ᵉ journée</span><span class="badge">RÉEL</span></div>
+          <div class="match">
+            <div class="teams">
+              <div class="team">Mirassol</div>
+              <div class="team">Atlético Mineiro</div>
+            </div>
+            <div class="score">1 – 1<small class="live">68′</small></div>
+          </div>
+          <div class="odds"><span>1 <b>4.64</b></span><span>X <b>3.26</b></span><span>2 <b>1.87</b></span></div>
+        </article>
+
+        <article class="card real">
+          <div class="card-top"><span class="flag ar">AR</span><span class="league">Argentine · Liga Profesional</span><span class="badge">RÉEL</span></div>
+          <div class="match">
+            <div class="teams">
+              <div class="team">Banfield</div>
+              <div class="team">Boca Juniors</div>
+            </div>
+            <div class="score">0 – 0<small class="live">MI-TEMPS</small></div>
+          </div>
+          <div class="odds"><span>1 <b>3.40</b></span><span>X <b>2.95</b></span><span>2 <b>2.20</b></span></div>
+        </article>
+
+        <article class="card real">
+          <div class="card-top"><span class="flag mx">MX</span><span class="league">Mexique · Liga MX</span><span class="badge">RÉEL</span></div>
+          <div class="match">
+            <div class="teams">
+              <div class="team">Querétaro</div>
+              <div class="team">Monterrey</div>
+            </div>
+            <div class="score">2 – 1<small class="live">54′</small></div>
+          </div>
+          <div class="odds"><span>1 <b>4.64</b></span><span>X <b>3.26</b></span><span>2 <b>1.87</b></span></div>
+        </article>
+
+        <article class="card real">
+          <div class="card-top"><span class="flag us">US</span><span class="league">International · Amical</span><span class="badge">RÉEL</span></div>
+          <div class="match">
+            <div class="teams">
+              <div class="team">Haïti</div>
+              <div class="team">États-Unis</div>
+            </div>
+            <div class="score">–<small class="soon">DEMAIN 02:00</small></div>
+          </div>
+          <div class="odds"><span>1 <b>8.20</b></span><span>X <b>4.60</b></span><span>2 <b>1.34</b></span></div>
+        </article>
+      </div>
+
+      <nav class="tabs"><span class="on">MATCHS</span><span>COUPONS</span><span>SUIVI</span><span>GALERIE</span></nav>
+    </div>
+    <figcaption><b>Accueil</b> — onglet « Football réel », drapeau et compétition en tête de carte</figcaption>
+  </figure>
+
+  <!-- ================= ACCUEIL FIFA ================= -->
+  <figure>
+    <div class="phone">
+      <div class="status"><span>23:12</span><span class="pill"><i></i><i></i><i></i></span></div>
+      <div class="appbar"><span class="brand">ORAC<em>X</em>PRED</span><span class="avatar">M</span></div>
+
+      <div class="seg virt">
+        <button>Football réel <b>40</b></button>
+        <button class="on">FIFA virtuel <b>91</b></button>
+      </div>
+
+      <div class="feedmeta"><span><span class="live" style="color:#a68cff">●</span> 91 en jeu</span><span>actualisé à 23:12</span></div>
+
+      <div class="list">
+        <article class="card virt">
+          <div class="card-top"><span class="flag" style="background:#2b2450;color:#c3b2ff">FC</span><span class="league">FC 26 · 5x5 Rush · Superligue</span><span class="badge">VIRTUEL</span></div>
+          <div class="match">
+            <div class="teams">
+              <div class="team">Barcelone</div>
+              <div class="team">Paris Saint-Germain</div>
+            </div>
+            <div class="score">–<small class="soon">DÉBUT 23:31</small></div>
+          </div>
+          <div class="odds"><span>1 <b>2.55</b></span><span>X <b>3.94</b></span><span>2 <b>2.33</b></span></div>
+        </article>
+
+        <article class="card virt">
+          <div class="card-top"><span class="flag" style="background:#2b2450;color:#c3b2ff">FC</span><span class="league">FC 26 · Ligue des champions</span><span class="badge">VIRTUEL</span></div>
+          <div class="match">
+            <div class="teams">
+              <div class="team">Real Madrid</div>
+              <div class="team">Manchester City</div>
+            </div>
+            <div class="score">1 – 0<small class="live" style="color:#a68cff">MI-TEMPS</small></div>
+          </div>
+          <div class="odds"><span>1 <b>1.78</b></span><span>X <b>3.60</b></span><span>2 <b>4.10</b></span></div>
+        </article>
+
+        <article class="card virt">
+          <div class="card-top"><span class="flag" style="background:#2b2450;color:#c3b2ff">FC</span><span class="league">FC 25 · 3x3 · Ligue de conférence</span><span class="badge">VIRTUEL</span></div>
+          <div class="match">
+            <div class="teams">
+              <div class="team">Bayern Munich</div>
+              <div class="team">Dortmund</div>
+            </div>
+            <div class="score">0 – 0<small class="live" style="color:#a68cff">1ʳᵉ PÉRIODE</small></div>
+          </div>
+          <div class="odds"><span>1 <b>2.05</b></span><span>X <b>3.30</b></span><span>2 <b>3.15</b></span></div>
+        </article>
+
+        <article class="card virt">
+          <div class="card-top"><span class="flag" style="background:#2b2450;color:#c3b2ff">FC</span><span class="league">Penalty · Tournoi rapide</span><span class="badge">VIRTUEL</span></div>
+          <div class="match">
+            <div class="teams">
+              <div class="team">Équipe A</div>
+              <div class="team">Équipe B</div>
+            </div>
+            <div class="score">–<small class="soon">DÉBUT 23:14</small></div>
+          </div>
+          <div class="odds"><span>1 <b>1.92</b></span><span>X <b>—</b></span><span>2 <b>1.92</b></span></div>
+        </article>
+      </div>
+
+      <nav class="tabs"><span class="on v">MATCHS</span><span>COUPONS</span><span>SUIVI</span><span>GALERIE</span></nav>
+    </div>
+    <figcaption><b>Accueil</b> — onglet « FIFA virtuel », même carte, signature violette</figcaption>
+  </figure>
+
+  <!-- ================= COUPON ================= -->
+  <figure>
+    <div class="phone">
+      <div class="status"><span>23:12</span><span class="pill"><i></i><i></i><i></i></span></div>
+      <div class="appbar"><span class="brand">COUPON</span><span class="avatar">M</span></div>
+
+      <div class="seg real">
+        <button class="on">Football réel <b>40</b></button>
+        <button>FIFA virtuel <b>91</b></button>
+      </div>
+
+      <div class="section">
+        <h3>PARAMÈTRES · FOOTBALL RÉEL</h3>
+        <div class="chips">
+          <span class="chip on">Toutes les ligues</span>
+          <span class="chip">Risque 55–70</span>
+          <span class="chip">3 à 5 jambes</span>
+        </div>
+      </div>
+
+      <div class="cta">Générer un coupon réel</div>
+      <div class="hint">Réglé sur les scores réels. Un coupon ne mélange jamais foot réel et FIFA : le règlement ne vient pas de la même source.</div>
+
+      <div class="section" style="padding:0;background:transparent;border:0;margin-top:2px">
+        <div class="coupon">
+          <div class="coupon-head"><span>DERNIER COUPON</span><span class="badge" style="color:var(--lime);background:#b7f56a14;border:1px solid #b7f56a55">RÉEL</span></div>
+          <div class="leg">
+            <span class="no">1</span>
+            <span class="who"><b>Mirassol – Atlético Mineiro</b><small>1X2 · Mirassol gagne</small></span>
+            <span class="cote">4.64</span>
+          </div>
+          <div class="leg">
+            <span class="no">2</span>
+            <span class="who"><b>Querétaro – Monterrey</b><small>Plus de 2,5 buts</small></span>
+            <span class="cote">1.87</span>
+          </div>
+          <div class="leg">
+            <span class="no">3</span>
+            <span class="who"><b>Banfield – Boca Juniors</b><small>Double chance · X2</small></span>
+            <span class="cote">1.42</span>
+          </div>
+          <div class="coupon-foot"><span>Cote cumulée</span><b>12.33</b></div>
+        </div>
+      </div>
+
+      <nav class="tabs"><span>MATCHS</span><span class="on">COUPONS</span><span>SUIVI</span><span>GALERIE</span></nav>
+    </div>
+    <figcaption><b>Coupon</b> — le sport se choisit avant de générer, le bouton le dit</figcaption>
+  </figure>
+
+</main>
+
+<div class="note">
+  <b>Signature de distinction :</b> le même filet vertical à gauche de chaque carte et la même pastille changent simplement de couleur.
+  <div class="legend">
+    <span><i class="l"></i> RÉEL — lime, drapeau, compétition, heure de coup d’envoi</span>
+    <span><i class="v"></i> VIRTUEL — violet, « FC 26 », période de jeu</span>
+  </div>
+</div>
+
+</body>
+</html>
