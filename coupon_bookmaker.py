@@ -10,8 +10,9 @@ aucune variable d'environnement à renseigner pour créer un code :
   partenaire qui l'a créé : créer avec 233 puis coller le code dans
   l'application Coldbet donne « Code incorrect / obsolète » ;
 * miroirs de chaque marque, avec ``1xbet.mobi`` en premier ;
-* flux ``Get1x2_VZip`` (sports=85) pour relire la cote juste avant l'envoi ;
-* matchs FIFA virtuels en ``Kind = 1`` (live), jamais ``Kind = 3`` ;
+* FIFA : flux ``Get1x2_VZip`` (sports=85) et ``Kind = 1`` ; football réel :
+  flux ligne réel (sports=1), cote réactualisée, ``Kind = 3`` avant le coup d'envoi
+  et ``Kind = 1`` si le match est déjà en direct ;
 * ``Type = 2`` dès qu'il y a plusieurs sélections, sinon ``Type = 1`` ;
 * relecture ``GetCoupon`` avant d'afficher le code.
 
@@ -362,8 +363,11 @@ class CouponManager:
     """Génère et vérifie un code coupon partageable pour une marque donnée."""
 
     def __init__(self, bookmaker: str = "888starz",
-                 timeout: Optional[float] = None, session: Optional[requests.Session] = None):
+                 timeout: Optional[float] = None, session: Optional[requests.Session] = None,
+                 *, is_real: bool = False):
         self.bookmaker = normalize_bookmaker(bookmaker)
+        self.is_real = bool(is_real)
+        self.real_match_kinds: Dict[int, int] = {}
         self.partner = DEFAULT_PARTNERS[self.bookmaker]
         self.hosts = list(DEFAULT_HOSTS[self.bookmaker])
         self.timeout = COUPON_TIMEOUT if timeout is None else timeout
@@ -394,6 +398,26 @@ class CouponManager:
 
     def fetch_live_odds(self) -> Dict[int, Dict[Tuple[int, float], float]]:
         """Récupère les cotes instantanées pour éviter ``Price changed``."""
+        if self.is_real:
+            try:
+                # Les matchs CALIBRE viennent du flux ligne réel (sport 1).
+                # Le flux virtuel sports=85 ne contient pas ces identifiants.
+                import sport_reel
+                matches, stale, _, _ = sport_reel.fetch_real_matches(with_metadata=True)
+                if stale:
+                    self.last_feed_error = "flux réel ancien"
+                    return {}
+                self.real_match_kinds = {
+                    int(row["I"]): int(row.get("kind") or 3)
+                    for row in matches if isinstance(row, dict)
+                    and str(row.get("I") or "").isdigit()
+                }
+                self.last_feed_error = None
+                return _odds_map_from_payload({"Value": matches})
+            except Exception as exc:
+                self.last_feed_error = f"flux réel indisponible ({type(exc).__name__})"
+                return {}
+
         urls: List[str] = []
         if self.odds_fallback_url:
             urls.append(self.odds_fallback_url)
@@ -422,6 +446,7 @@ class CouponManager:
         self,
         selections: List[Dict[str, Any]],
         odds_map: Dict[int, Dict[Tuple[int, float], float]],
+        require_live_price: bool = False,
     ) -> Tuple[List[Dict[str, Any]], List[str]]:
         prepared: List[Dict[str, Any]] = []
         missing: List[str] = []
@@ -430,6 +455,9 @@ class CouponManager:
             type_id = int(selection["type"])
             param = float(selection["param"])
             live_price = odds_map.get(game_id, {}).get((type_id, param))
+            if require_live_price and (live_price is None or live_price <= 1):
+                missing.append(f"{game_id} (T{type_id}/P{param:+g})")
+                continue
             coef = live_price if live_price and live_price > 1 else selection.get("coef")
             if coef is None or float(coef) <= 1:
                 missing.append(f"{game_id} (T{type_id}/P{param:+g})")
@@ -550,10 +578,13 @@ class CouponManager:
 
         last_error = "Serveurs injoignables"
         for attempt in range(2):
-            prepared, missing = self._apply_live_odds(base, self.fetch_live_odds())
+            prepared, missing = self._apply_live_odds(
+                base, self.fetch_live_odds(), require_live_price=self.is_real)
             if missing:
+                context = ("Cote de football réel introuvable ou non actualisée pour : "
+                           if self.is_real else "Cote indisponible pour : ")
                 return _failure(
-                    "Cote indisponible pour : " + ", ".join(missing)
+                    context + ", ".join(missing)
                     + ". Relancez la génération du coupon.",
                     bookmaker=self.bookmaker, partner=self.partner)
             coupon_type = 2 if len(prepared) > 1 else 1
@@ -561,7 +592,8 @@ class CouponManager:
                 "Events": [
                     {
                         "GameId": selection["game_id"],
-                        "Kind": 1,  # OBLIGATOIRE : 1 = LIVE / FIFA VIRTUEL
+                        "Kind": (self.real_match_kinds.get(selection["game_id"], 3)
+                                 if self.is_real else 1),  # Réel : 1 live / 3 pré-match; FIFA : 1.
                         "Type": selection["type"],
                         "Coef": selection["coef"],
                         "Price": selection["coef"],
@@ -619,6 +651,11 @@ class CouponManager:
 
 def generate_coupon_from_picks(picks: Iterable[Any], bookmaker: str = "888starz") -> Dict[str, Any]:
     """Point d'entrée utilisé par l'application à partir des sélections en base."""
+    picks = list(picks)
+    real_flags = [str(_pick_value(pick, "engine", "") or "").strip().upper().startswith("CALIBRE")
+                  for pick in picks]
+    if any(real_flags) and not all(real_flags):
+        return _failure("Un code bookmaker ne peut pas mélanger matchs réels et FIFA.")
     try:
         normalized = normalize_bookmaker(bookmaker)
     except CouponBuildError as exc:
@@ -633,4 +670,4 @@ def generate_coupon_from_picks(picks: Iterable[Any], bookmaker: str = "888starz"
     if not selections:
         return _failure("Ce coupon ne contient aucune sélection exploitable.",
                         bookmaker=normalized)
-    return CouponManager(normalized).generate_coupon(selections)
+    return CouponManager(normalized, is_real=bool(real_flags and all(real_flags))).generate_coupon(selections)
