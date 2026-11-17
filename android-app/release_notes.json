@@ -1,4 +1,8 @@
 {
+  "1.5.58": [
+    "Les matchs de football réel disposent maintenant des analyses CALIBRE sur neuf marchés, sur le site et dans l’application",
+    "Les coupons réels vérifient les équipes, les cotes et la fraîcheur des données; leur suivi des résultats est intégré"
+  ],
   "1.5.57": [
     "Les matchs des ligues sans phase affichée (Superligue Rush, tirs au but) passent enfin « En direct » au coup d'envoi : le score réel s'affiche et bouge pendant le match",
     "Règle inchangée par ailleurs : un match n'est déclaré commencé que sur preuve du flux — jamais sur l'heure théorique — et un score affiché avant le coup d'envoi reste ignoré"

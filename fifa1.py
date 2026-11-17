@@ -1472,21 +1472,12 @@ REAL_MATCH_TEMPLATE = """
   const matchId={{ match_id|tojson }};
   const root=document.getElementById('calibre-prediction');
   const text=(tag,value,className)=>{const node=document.createElement(tag);if(className)node.className=className;node.textContent=value==null?'—':String(value);return node};
-  const pct=value=>Number.isFinite(Number(value))?(Number(value)*100).toFixed(1)+' %':'—';
-  const odds=value=>Number.isFinite(Number(value))?Number(value).toFixed(2):'—';
+  const mountPrediction=html=>{root.innerHTML=html||'';root.querySelectorAll('script').forEach(old=>{const script=document.createElement('script');script.textContent=old.textContent;old.replaceWith(script)})};
   fetch('/api/real/match/'+encodeURIComponent(matchId)+'/prediction',{headers:{Accept:'application/json'},cache:'no-store'})
     .then(async response=>({ok:response.ok,data:await response.json()}))
     .then(({ok,data})=>{
-      root.replaceChildren();
       if(!ok||!data.success){root.append(text('p',data.error||'Prédiction indisponible.', 'rm-note rm-calibre-error'));return;}
-      const p=data.prediction||{}, rel=p.fiabilite||{}, goals=p.buts_attendus||{}, health=p.model||{};
-      const summary=document.createElement('div');summary.className='rm-calibre-summary';
-      [["Fiabilité",rel.niveau||'—'],["Score CALIBRE",rel.score==null?'—':Number(rel.score).toFixed(0)+'/100'],["Buts attendus",(goals.domicile??'—')+' – '+(goals.exterieur??'—')],["Données modèle",health.data_updated_at||'—']].forEach(([label,value])=>{const item=text('div','', 'rm-calibre-stat');item.append(text('span',label),text('b',value));summary.append(item)});
-      root.append(summary);
-      if(p.auto&&p.auto.selection){const s=p.auto.selection;const auto=text('div','', 'rm-calibre-auto');auto.append(text('span','Choix automatique · '+(p.auto.mode||'CALIBRE')),text('b',(s.choix||s.cle)+' · '+pct(s.probabilite)+' · cote juste '+odds(s.cote_juste)));if(s.valeur!=null)auto.append(text('span','Valeur théorique '+Number(s.valeur).toFixed(3)));root.append(auto)}
-      const markets=p.marches||{};const order=['1x2','double_chance','total_buts','total_equipe_domicile','total_equipe_exterieure','les_deux_equipes_marquent','handicap','pair_impair','score_exact'];
-      order.forEach(key=>{const market=markets[key];if(!market||!Array.isArray(market.selections))return;const details=document.createElement('details');details.className='rm-calibre-market';const title=text('summary',market.nom||key);details.append(title);market.selections.forEach(s=>{const row=document.createElement('div');row.className='rm-calibre-row';row.append(text('span',(s.choix||s.cle)+(s.cote_bookmaker?' · bookmaker '+odds(s.cote_bookmaker):'')),text('b',pct(s.probabilite)),text('span','Juste '+odds(s.cote_juste)));details.append(row)});root.append(details)});
-      root.append(text('p','CALIBRE '+(health.model_version||'')+' · '+(rel.explication||'')+' · Les probabilités restent des estimations.', 'rm-calibre-note'));
+      mountPrediction(data.prediction_html);
     }).catch(()=>{root.replaceChildren(text('p','CALIBRE est momentanément indisponible. Réessayez plus tard.','rm-note rm-calibre-error'))});
 })();
 </script>
@@ -1738,7 +1729,33 @@ def api_real_match_prediction(match_id):
         app.logger.info("CALIBRE refuse match réel %s: %s", match_id, exc)
         return jsonify(success=False, error=str(exc)), 422
     recommendations = calibre_api.recommendations(prediction)
-    response = jsonify(success=True, prediction=prediction, recommendations=recommendations)
+    match = payload.get("match") or {}
+    try:
+        expected_goals = [[float((prediction.get("buts_attendus") or {}).get("domicile")),
+                           float((prediction.get("buts_attendus") or {}).get("exterieur"))]]
+    except (TypeError, ValueError):
+        expected_goals = []
+    calibre_layout = {
+        "single_engine": "CALIBRE · football réel",
+        "providers_ok": 1, "providers_total": 1, "minimum_odds": 1.0,
+        "providers": [{"name": "CALIBRE", "ok": True,
+                       "level": (prediction.get("fiabilite") or {}).get("niveau"),
+                       "samples": ((prediction.get("match") or {}).get("ligue") or {}).get("matchs"),
+                       "explanation": (prediction.get("fiabilite") or {}).get("explication"),
+                       "picks": recommendations}],
+        "recommendations": recommendations, "market_probabilities": recommendations,
+        "expected_goals": expected_goals,
+        "provenance": {"source": "Flux de matchs réels", "calculated_at": prediction.get("generated_at"),
+                       "feed": {"source": "Football réel", "updated_at": prediction.get("generated_at")},
+                       "input": {"league": match.get("LE") or match.get("L") or "Compétition",
+                                 "home": match.get("O1E") or match.get("O1") or "Domicile",
+                                 "away": match.get("O2E") or match.get("O2") or "Extérieur"}},
+    }
+    prediction_html = render_match_section(
+        calibre_layout, match.get("O1E") or match.get("O1") or "Domicile",
+        match.get("O2E") or match.get("O2") or "Extérieur")
+    response = jsonify(success=True, prediction=prediction, recommendations=recommendations,
+                       prediction_html=prediction_html)
     response.headers["Cache-Control"] = "private, max-age=60"
     return response
 
@@ -3042,7 +3059,7 @@ def api_generate_coupon():
     # Libérer la connexion SQL avant les appels CALIBRE externes.
     db.session.remove()
     if prediction_engine == "calibre":
-        calibre_batch = upcoming[:max(12, min(30, match_count * 4))]
+        calibre_batch = upcoming[:max(12, min(50, match_count * 10))]
         try:
             batch_predictions = calibre_api.predict_batch(
                 calibre_batch,
@@ -3088,7 +3105,7 @@ def api_generate_coupon():
     # examiner plus d'affiches avant d'en trouver assez. Borner ce parcours
     # évite de dépasser le délai d'attente du client quand le marché n'est pas
     # coté par le relais.
-    max_analyzed_matches = max(12, min(30, match_count * 4))
+    max_analyzed_matches = max(12, min(50, match_count * 10))
     while (offset < len(upcoming) and len(picks) < match_count
            and analyzed_count < max_analyzed_matches):
         batch_size = min(3, match_count - len(picks))
@@ -3273,6 +3290,7 @@ def api_generate_coupon():
             logo_assets = _match_logo_assets(match)
             picks.append({
                 "match_id": str(match.get("I")),
+                "is_real_match": bool(match.get("REAL")),
                 "home": str(match.get("O1")), "away": str(match.get("O2")),
                 "home_logo": _same_origin_888starz_logo(logo_assets["team1_logo"]),
                 "away_logo": _same_origin_888starz_logo(logo_assets["team2_logo"]),
@@ -8026,6 +8044,9 @@ TEMPLATE = """<!DOCTYPE html>
         .fixture-odd { display:flex; justify-content:space-between; align-items:center; gap:5px; padding:7px 9px; border:1px solid #e9eaf2; border-radius:9px; background:#f8f9fc; color:#657086; font-size:11px; }
         .fixture-odd b { color:#515db3; font-size:12px; }
         .fixture-detail { display:flex; justify-content:center; align-items:center; gap:7px; margin-top:10px; padding:9px 12px; border-radius:10px; background:linear-gradient(135deg,#667eea,#764ba2); color:#fff; font-size:12px; font-weight:800; text-decoration:none; }
+        .fixture-actions { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:10px; }
+        .fixture-actions .fixture-detail { margin-top:0; }
+        .fixture-actions .fixture-detail.secondary { background:#eef0f5; color:#59657a; }
         .fixture-detail:hover { color:#fff; filter:brightness(1.05); }
         .fixture-detail.disabled { background:#eef0f5; color:#8992a6; }
         .fixture-open { position:absolute; inset:0; z-index:1; border-radius:16px; }
@@ -8616,8 +8637,12 @@ TEMPLATE = """<!DOCTYPE html>
                 <div class="fixture-odd"><span>X</span><b>{{ m.odds_by_type['X'] or '—' }}</b></div>
                 <div class="fixture-odd"><span>2</span><b>{{ m.odds_by_type['2'] or '—' }}</b></div>
             </div>
-            {% if m.id %}<a class="fixture-detail" href="/match/{{ m.id }}">PRÉDICTIONS <span aria-hidden="true">→</span></a>
-            {% elif selected_world == 'real' %}<span class="fixture-detail disabled">Moteur de prédiction en cours d'entraînement</span>
+            {% if m.id and selected_world == 'real' %}<div class="fixture-actions">
+                <a class="fixture-detail" href="/real/{{ m.id }}#calibre-prediction">Analyser ce match <span aria-hidden="true">→</span></a>
+                <a class="fixture-detail secondary" href="/real/{{ m.id }}">Détails <span aria-hidden="true">→</span></a>
+            </div>
+            {% elif m.id %}<a class="fixture-detail" href="/match/{{ m.id }}">PRÉDICTIONS <span aria-hidden="true">→</span></a>
+            {% elif selected_world == 'real' %}<span class="fixture-detail disabled">Analyse CALIBRE indisponible pour ce match</span>
             {% else %}<span class="fixture-detail disabled">Détails indisponibles</span>{% endif %}
         </article>
         {% endfor %}

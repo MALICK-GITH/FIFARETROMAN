@@ -36,6 +36,7 @@ MIN_TEAM_MATCH_MARGIN = 0.08
 
 _LOCK = threading.RLock()
 _ROSTER_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+_LEAGUE_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _HEALTH_CACHE: dict[str, Any] = {"at": 0.0, "value": None}
 _PREDICTION_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 
@@ -178,6 +179,37 @@ def _league_roster(league_id: str) -> list[dict[str, Any]]:
     return [dict(row) for row in roster]
 
 
+def _confirm_real_league(league_id: str, source_label: str) -> dict[str, Any]:
+    """Require CALIBRE itself to confirm the source competition and its ID."""
+    now = time.monotonic()
+    with _LOCK:
+        cached = _LEAGUE_CACHE.get(league_id)
+        if cached and now - cached[0] < ROSTER_CACHE_SECONDS:
+            league = dict(cached[1])
+        else:
+            league = None
+    if league is None:
+        data = _request("GET", "ligues", params={"q": source_label, "limite": 200})
+        rows = data.get("ligues")
+        if not isinstance(rows, list):
+            raise CalibreError("CALIBRE n’a pas confirmé la ligue de ce match.")
+        league = next((dict(row) for row in rows
+                       if isinstance(row, dict) and str(row.get("id")) == league_id), None)
+        if league is None:
+            raise CalibreError("Cette ligue réelle n’existe pas dans le catalogue CALIBRE.")
+        with _LOCK:
+            _LEAGUE_CACHE[league_id] = (now, dict(league))
+    api_name = str(league.get("nom") or "").strip()
+    if not api_name or any(marker in _norm(api_name) for marker in _NON_REAL_LEAGUE_MARKERS):
+        raise CalibreError("CALIBRE associe ce numéro à une compétition virtuelle.")
+    source_tokens, api_tokens = set(_norm(source_label).split()), set(_norm(api_name).split())
+    overlap = len(source_tokens & api_tokens) / max(1, min(len(source_tokens), len(api_tokens)))
+    similarity = difflib.SequenceMatcher(None, _norm(source_label), _norm(api_name)).ratio()
+    if _norm(source_label) != _norm(api_name) and overlap < 0.70 and similarity < 0.72:
+        raise CalibreError("Le nom de la ligue du flux ne correspond pas à CALIBRE.")
+    return league
+
+
 def _resolve_team(source_name: Any, source_alt_name: Any, roster: list[dict[str, Any]]) -> dict[str, Any]:
     source_variants = _variants(source_name) | _variants(source_alt_name)
     if not source_variants:
@@ -228,14 +260,36 @@ def prepare_match(match: dict[str, Any]) -> dict[str, Any]:
     league_id = str(match.get("LI") or "").strip()
     if not league_id.isdigit():
         raise CalibreError("Identifiant de ligue absent : CALIBRE ne peut pas être aligné sûrement sur ce match.")
-    roster = _league_roster(league_id)
-    home = _resolve_team(match.get("O1"), match.get("O1E"), roster)
-    away = _resolve_team(match.get("O2"), match.get("O2E"), roster)
-    if str(home.get("id")) == str(away.get("id")):
+    league_info = _confirm_real_league(league_id, league)
+    # Utiliser l'effectif s'il a déjà été chargé pour une analyse précédente,
+    # mais ne pas bloquer chaque match sur un appel réseau supplémentaire :
+    # /predire renvoie lui-même l'identité et le profil de chaque équipe.
+    now = time.monotonic()
+    with _LOCK:
+        cached_roster = _ROSTER_CACHE.get(league_id)
+        roster = ([dict(row) for row in cached_roster[1]]
+                  if cached_roster and now - cached_roster[0] < ROSTER_CACHE_SECONDS else [])
+    if any(_norm(name) in {"home", "away", "a domicile", "a l exterieur", "unknown"}
+           for name in (match.get("O1"), match.get("O2"))):
+        raise CalibreError("Le flux n’a pas fourni les noms réels des deux équipes.")
+    try:
+        home = _resolve_team(match.get("O1"), match.get("O1E"), roster) if roster else None
+    except CalibreError:
+        home = None
+    try:
+        away = _resolve_team(match.get("O2"), match.get("O2E"), roster) if roster else None
+    except CalibreError:
+        away = None
+    if home and away and str(home.get("id")) == str(away.get("id")):
         raise CalibreError("Les deux équipes correspondent à la même équipe CALIBRE.")
+    # Le catalogue a confirmé l'identifiant et le nom du championnat. En cas
+    # d'équipe absente, on demande la moyenne de cette ligue réelle; les équipes
+    # inconnues seront signalées par CALIBRE et la fiabilité restera faible.
+    home_name = str(home.get("nom") if home else (match.get("O1E") or match.get("O1")))
+    away_name = str(away.get("nom") if away else (match.get("O2E") or match.get("O2")))
     return {
-        "domicile": str(home["nom"]),
-        "exterieur": str(away["nom"]),
+        "domicile": home_name,
+        "exterieur": away_name,
         "ligue_id": league_id,
         "cotes": _decimal_odds(match),
         "marches": ["1x2", "double_chance", "total_buts", "total_equipe_domicile",
@@ -243,6 +297,11 @@ def prepare_match(match: dict[str, Any]) -> dict[str, Any]:
                     "pair_impair", "score_exact"],
         "nb_scores": 12,
         "_teams": {"home": home, "away": away},
+        "_source_names": {
+            "home": [str(name) for name in (match.get("O1"), match.get("O1E")) if name],
+            "away": [str(name) for name in (match.get("O2"), match.get("O2E")) if name],
+        },
+        "_league": league_info,
     }
 
 
@@ -253,12 +312,22 @@ def _validate_response(raw: dict[str, Any], prepared: dict[str, Any], meta: dict
     league = model_match.get("ligue") if isinstance(model_match.get("ligue"), dict) else {}
     expected_home = prepared["_teams"]["home"]
     expected_away = prepared["_teams"]["away"]
-    if home.get("inconnue") or away.get("inconnue") or not home.get("id") or not away.get("id"):
-        raise CalibreError("CALIBRE ne connaît pas les deux équipes ; la moyenne de ligue est refusée.")
     if str(league.get("id")) != prepared["ligue_id"]:
         raise CalibreError("CALIBRE a changé de ligue pour ce match ; prédiction refusée.")
-    if str(home.get("id")) != str(expected_home.get("id")) or str(away.get("id")) != str(expected_away.get("id")):
-        raise CalibreError("Les équipes renvoyées par CALIBRE ne correspondent pas à la ligue du flux.")
+    for side, result, expected in (("home", home, expected_home), ("away", away, expected_away)):
+        if expected:
+            if result.get("inconnue") or str(result.get("id")) != str(expected.get("id")):
+                raise CalibreError("Les équipes renvoyées par CALIBRE ne correspondent pas à la ligue du flux.")
+        elif not result.get("inconnue"):
+            if str(result.get("ligue_id")) != prepared["ligue_id"]:
+                raise CalibreError("CALIBRE a associé une équipe à une autre ligue.")
+            source_variants = set().union(*(
+                _variants(name) for name in prepared["_source_names"][side]))
+            api_variants = _variants(result.get("nom"))
+            score = max((difflib.SequenceMatcher(None, left, right).ratio()
+                         for left in source_variants for right in api_variants), default=0.0)
+            if not source_variants.intersection(api_variants) and score < MIN_TEAM_MATCH_SCORE:
+                raise CalibreError("CALIBRE a rapproché un nom d’équipe ambigu.")
     reliability = raw.get("fiabilite") if isinstance(raw.get("fiabilite"), dict) else {}
     return {
         "ok": True,
@@ -272,8 +341,14 @@ def _validate_response(raw: dict[str, Any], prepared: dict[str, Any], meta: dict
         "marches": raw.get("marches") if isinstance(raw.get("marches"), dict) else {},
         "suggestions": raw.get("suggestions"),
         "cotes_envoyees": prepared.get("cotes") or {},
-        "equipe_domicile_source": expected_home.get("nom"),
-        "equipe_exterieure_source": expected_away.get("nom"),
+        "equipe_domicile_source": (expected_home.get("nom") if expected_home
+                                    else prepared["_source_names"]["home"][0]),
+        "equipe_exterieure_source": (expected_away.get("nom") if expected_away
+                                     else prepared["_source_names"]["away"][0]),
+        "profils_equipes": {
+            "domicile": "moyenne_ligue" if home.get("inconnue") else "equipe_connue",
+            "exterieur": "moyenne_ligue" if away.get("inconnue") else "equipe_connue",
+        },
         "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
     }
 
@@ -306,19 +381,27 @@ def predict_batch(matches: list[dict[str, Any]], *, common: dict[str, Any] | Non
     if len(matches) > 50:
         raise CalibreError("CALIBRE accepte au maximum 50 matchs par lot.")
     meta = health()
-    # Préchauffer les effectifs en parallèle : une demande portant sur des
-    # championnats différents ne doit pas attendre un aller-retour réseau par
-    # affiche avant de pouvoir appeler l'endpoint de prédiction par lot.
+    # Confirmer les ligues en parallèle : une demande couvrant plusieurs
+    # championnats n'attend pas un aller-retour réseau séquentiel par ligue.
     league_ids = sorted({str(match.get("LI")) for match in matches
                          if isinstance(match, dict) and str(match.get("LI") or "").isdigit()})
     if league_ids:
-        with ThreadPoolExecutor(max_workers=min(8, len(league_ids))) as pool:
-            futures = {pool.submit(_league_roster, league_id): league_id for league_id in league_ids}
+        labels_by_id = {}
+        for match in matches:
+            if not isinstance(match, dict):
+                continue
+            league_id = str(match.get("LI") or "")
+            label = str(match.get("LE") or match.get("L") or "").strip()
+            if league_id in league_ids and label:
+                labels_by_id.setdefault(league_id, label)
+        with ThreadPoolExecutor(max_workers=min(8, len(labels_by_id))) as pool:
+            futures = [pool.submit(_confirm_real_league, league_id, label)
+                       for league_id, label in labels_by_id.items()]
             for future in as_completed(futures):
                 try:
                     future.result()
                 except CalibreError:
-                    # prepare_match associera l'erreur à chaque match concerné.
+                    # La préparation individuelle conserve le motif précis.
                     pass
     prepared = []
     errors: dict[int, str] = {}
@@ -431,10 +514,14 @@ def recommendations(prediction: dict[str, Any]) -> list[dict[str, Any]]:
                 "calibre_choice": str(row.get("choix") or key),
                 "calibre_value": row.get("valeur"), "calibre_playable": bool(row.get("jouable")),
                 "provider_count": 1, "provider_total": 1,
-                "single_source_ok": level in {"elevee", "haute", "high", "high reliability"},
+                # CALIBRE est le moteur explicitement sélectionné et chaque
+                # réponse a passé les contrôles de ligue. Les niveaux bas
+                # restent proposés, mais sont signalés comme moyenne de ligue.
+                "single_source_ok": True,
                 "confidence": confidence, "providers": ["CALIBRE"],
                 "evidence": {"source": "CALIBRE", "reliability": level,
                              "reliability_score": score,
+                             "team_profiles": prediction.get("profils_equipes") or {},
                              "data_updated_at": (prediction.get("model") or {}).get("data_updated_at")},
             })
     return output

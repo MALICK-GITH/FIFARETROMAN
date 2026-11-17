@@ -1946,13 +1946,12 @@ class MainActivity : Activity() {
         }
 
         if (realWorld) {
-            // Le moteur réel s'entraîne : à la place des deux actions, un repère
-            // unique, non cliquable, à la même place et de la même hauteur.
-            card.addView(label("Moteur de prédiction en cours d'entraînement", 12f, MUTED, bold = true).apply {
-                gravity = Gravity.CENTER
-                setPadding(dp(12), dp(13), dp(12), dp(13))
-                background = softBox(10)
-            }, fullWidth().also { it.topMargin = dp(11) })
+            val cardActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            cardActions.addView(actionButton("Analyser ce match") { showRealMatchDetail(match, includePrediction = true) },
+                LinearLayout.LayoutParams(0, dp(48), 1f))
+            cardActions.addView(secondaryButton("Détails") { showRealMatchDetail(match, includePrediction = false) },
+                LinearLayout.LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(8) })
+            card.addView(cardActions, fullWidth().also { it.topMargin = dp(11) })
         } else {
             val cardActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             cardActions.addView(actionButton("Analyser ce match") { requestMatchAnalysis(match) },
@@ -1966,10 +1965,10 @@ class MainActivity : Activity() {
         card.isClickable = true
         card.isFocusable = true
         card.contentDescription = "Match $home contre $away, $league, $status, " +
-            (if (realWorld) "football réel. Ouvrir le direct et les statistiques."
+            (if (realWorld) "football réel. Analyser avec CALIBRE ou ouvrir le direct et les statistiques."
             else "FIFA virtuel. Analyser ou ouvrir le détail.")
         card.setOnClickListener {
-            if (realWorld) showRealMatchDetail(match) else showMatchDetail(match)
+            if (realWorld) showRealMatchDetail(match, includePrediction = false) else showMatchDetail(match)
         }
         card.tactile(0.985f)
         return card
@@ -2174,10 +2173,10 @@ class MainActivity : Activity() {
     }.getOrNull()
 
     /** Fiche du match réel et prédictions CALIBRE quand l'identité est vérifiée. */
-    private fun showRealMatchDetail(match: JSONObject) {
+    private fun showRealMatchDetail(match: JSONObject, includePrediction: Boolean = true) {
         val id = match.optString("I")
         if (id.isBlank()) return
-        noteScreen("real:$id") { showRealMatchDetail(match) }
+        noteScreen("real:$id:${if (includePrediction) "prediction" else "details"}") { showRealMatchDetail(match, includePrediction) }
         request("Chargement du direct…", task = { api.get("/api/real/match/$id") }) { result ->
             val payload = result.jsonOrNull()?.optJSONObject("Value")
             if (!result.ok || payload == null) {
@@ -2189,7 +2188,7 @@ class MainActivity : Activity() {
                 return@request
             }
             renderRealMatch(payload)
-            loadCalibrePrediction(id)
+            if (includePrediction) loadCalibrePrediction(id)
         }
     }
 
@@ -2360,6 +2359,9 @@ class MainActivity : Activity() {
                 13f, WHITE, bold = true))
             summary.addView(label("Modèle ${model.optString("model_version", "—")} · données ${model.optString("data_updated_at", "—")}",
                 10f, MUTED).withMargin(top = 5))
+            reliability.optString("explication").takeIf { it.isNotBlank() && it != "null" }?.let { explanation ->
+                summary.addView(label(explanation, 10f, MUTED).withMargin(top = 5))
+            }
             prediction.optJSONObject("buts_attendus")?.let { goals ->
                 summary.addView(label("Buts attendus ${goals.optString("domicile", "—")} – ${goals.optString("exterieur", "—")}",
                     12f, WHITE).withMargin(top = 5))
@@ -4899,7 +4901,16 @@ class MainActivity : Activity() {
                 }
             }
             val autoReason = pick.optString("auto_reason").takeIf { it.isNotBlank() && it != "null" }
-            card.addView(label("Confiance ${pick.optString("confidence", "—")} · moteur ${pick.optString("prediction_engine", pick.optString("actual_engine", "—"))}${if (pick.optBoolean("used_fallback") || pick.optBoolean("fallback_used")) " · repli moteur utilisé" else ""}${if (autoReason != null) " · $autoReason" else ""}", 10f, MUTED).withMargin(top = 4))
+            val evidence = pick.optJSONObject("evidence")
+            val calibreNote = if (evidence?.optString("source") == "CALIBRE") {
+                val profiles = evidence.optJSONObject("team_profiles") ?: JSONObject()
+                val profileNames = profiles.names()
+                val leagueAverage = profileNames != null && (0 until profileNames.length()).any { index ->
+                    profiles.optString(profileNames.optString(index)) == "moyenne_ligue"
+                }
+                " · CALIBRE ${evidence.optString("reliability", "—")}${if (leagueAverage) " · moyenne de ligue" else ""}"
+            } else ""
+            card.addView(label("Confiance ${pick.optString("confidence", "—")} · moteur ${pick.optString("prediction_engine", pick.optString("actual_engine", "—"))}$calibreNote${if (pick.optBoolean("used_fallback") || pick.optBoolean("fallback_used")) " · repli moteur utilisé" else ""}${if (autoReason != null) " · $autoReason" else ""}", 10f, MUTED).withMargin(top = 4))
             content.addView(card, fullWidth().also { it.bottomMargin = dp(11) })
         }
         val totalOdds = json.optString("total_odds").takeIf { it.isNotBlank() && it != "null" }

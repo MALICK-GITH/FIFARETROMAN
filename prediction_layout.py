@@ -673,6 +673,7 @@ def _pitch_oracle_detail(block, home, away):
 
 def render_match_section(analysis, home, away, match_id=None):
     safe = html.escape
+    single_engine = str(analysis.get("single_engine") or "").strip()
     providers = analysis.get("providers") or []
     recommendations = analysis.get("recommendations") or []
     markets = analysis.get("market_probabilities") or recommendations
@@ -774,17 +775,22 @@ def render_match_section(analysis, home, away, match_id=None):
 
     consensus_candidates = [p for p in recommendations if p.get("provider_count", 0) >= 2]
     top = max(consensus_candidates, key=lambda p: (p.get("provider_count", 0), pct(p))) if consensus_candidates else None
+    if top is None and single_engine and recommendations:
+        top = max(recommendations, key=pct)
     if top:
         fair = top.get("fair_odds")
         fair_label = f"{float(fair):.2f}" if fair is not None else "—"
+        consensus_detail = ("Estimation " + safe(single_engine) if single_engine else
+                            f"Accord {top.get('provider_count', 0)}/{top.get('provider_total', 0)} moteurs")
         consensus = (
-            "<article class='pl-consensus'><small>CHOIX DU CONSENSUS</small>"
+            f"<article class='pl-consensus'><small>{'PRONOSTIC DU MOTEUR' if single_engine else 'CHOIX DU CONSENSUS'}</small>"
             f"<b>{safe(selection(top.get('selection')))}</b>"
-            f"<span>{safe(family_title(top))} · Accord {top.get('provider_count', 0)}/{top.get('provider_total', 0)} moteurs</span>"
+            f"<span>{safe(family_title(top))} · {consensus_detail}</span>"
             f"<em>{pct(top):.1f}% · Cote juste {safe(fair_label)}</em></article>"
         )
     else:
-        consensus = "<article class='pl-consensus empty'><small>CHOIX DU CONSENSUS</small><b>Pas de choix commun</b><span>Accord entre deux moteurs minimum requis.</span></article>"
+        consensus = (f"<article class='pl-consensus empty'><small>PRONOSTIC DU MOTEUR</small><b>Aucune estimation disponible</b><span>{safe(single_engine)} n’a pas renvoyé de sélection.</span></article>"
+                     if single_engine else "<article class='pl-consensus empty'><small>CHOIX DU CONSENSUS</small><b>Pas de choix commun</b><span>Accord entre deux moteurs minimum requis.</span></article>")
 
     def plain_bet(pick):
         """Traduit un choix technique en une phrase comprise par tous."""
@@ -866,13 +872,15 @@ def render_match_section(analysis, home, away, match_id=None):
         agreed = int(top.get("provider_count", 0) or 0)
         available = int(top.get("provider_total", 0) or 0)
         chances = max(1, min(9, int(round(confidence / 10))))
+        engine_line = (f"<span>Estimation du moteur <b>{safe(single_engine)}</b></span>" if single_engine else
+                       f"<span><b>{agreed} moteur{'s' if agreed > 1 else ''} sur {available}</b> vont dans ce sens</span>")
         reading = (
             "<article class='pl-reading'>"
             "<small>LECTURE EN CLAIR</small>"
             f"<p class='pl-reading-verdict'>Notre lecture : <b>{safe(bet)}</b>.</p>"
             "<div class='pl-reading-facts'>"
             f"<span><b>{chances} chances sur 10</b> · {safe(confidence_words(confidence))} ({confidence:.0f}%)</span>"
-            f"<span><b>{agreed} moteur{'s' if agreed > 1 else ''} sur {available}</b> vont dans ce sens</span>"
+            f"{engine_line}"
             f"<span>Le pari « {safe(family_title(top))} · {safe(selection(top.get('selection')))} » se lit : <b>{safe(bet)}</b></span>"
             f"{form_check_html}"
             "</div>"
@@ -949,6 +957,11 @@ def render_match_section(analysis, home, away, match_id=None):
             return "goals"
         return "other"
 
+    def support_label(pick, suffix=""):
+        if single_engine:
+            return safe(single_engine) + suffix
+        return f"Accord {pick.get('provider_count', 0)}/{pick.get('provider_total', 0)} moteurs" + suffix
+
     supported_graph_candidates = [
         pick for pick in markets if isinstance(pick, dict)
         and int(pick.get("provider_count", 0) or 0) >= 2
@@ -980,11 +993,11 @@ def render_match_section(analysis, home, away, match_id=None):
             f"<div class='pl-graph-label'><span>{safe(label)}</span><b class='pl-graph-value'>{probability:.1f}%</b></div>"
             f"<div class='pl-graph-track' role='img' aria-label='Probabilité estimée {probability:.1f}%'>"
             f"<i style='width:{probability:.1f}%'></i></div>"
-            f"<small>Accord {agreement}/{provider_total} · Cote juste {safe(fair_label)}</small></div>"
+            f"<small>{support_label(pick)} · Cote juste {safe(fair_label)}</small></div>"
         )
     advanced_graph_html = (
         "<details class='pl-advanced-chart'><summary>Graphiques avancés · comparer les marchés</summary>"
-        "<p>Compare les estimations réelles des moteurs. Le mode accord montre la part des moteurs qui soutiennent chaque choix.</p>"
+        f"<p>{'Compare les probabilités estimées par CALIBRE pour les marchés du match.' if single_engine else 'Compare les estimations réelles des moteurs. Le mode accord montre la part des moteurs qui soutiennent chaque choix.'}</p>"
         "<div class='pl-graph-controls' role='group' aria-label='Filtrer les marchés'>"
         "<button type='button' data-filter='all' aria-pressed='true'>Tous</button>"
         "<button type='button' data-filter='1x2' aria-pressed='false'>1X2</button>"
@@ -993,7 +1006,7 @@ def render_match_section(analysis, home, away, match_id=None):
         "<button type='button' data-filter='score' aria-pressed='false'>Score exact</button></div>"
         "<div class='pl-graph-controls pl-graph-modes' role='group' aria-label='Mesure du graphique'>"
         "<button type='button' data-mode='probability' aria-pressed='true'>Probabilité</button>"
-        "<button type='button' data-mode='agreement' aria-pressed='false'>Accord des moteurs</button></div>"
+        + ("" if single_engine else "<button type='button' data-mode='agreement' aria-pressed='false'>Accord des moteurs</button>") + "</div>"
         f"<div class='pl-graph-rows'>{''.join(graph_rows) or '<div class=\"pl-empty\">Aucune estimation disponible pour tracer le graphique.</div>'}</div>"
         "</details>"
     )
@@ -1033,8 +1046,8 @@ def render_match_section(analysis, home, away, match_id=None):
                 + (f" · {safe(str(pick['line']))}" if pick.get("line") not in (None, "") else "")
                 + "</span><b>"
                 + f"{pct(pick):.1f}%"
-                + "</b><small>Accord "
-                + f"{pick.get('provider_count', 0)}/{pick.get('provider_total', 0)}"
+                + "</b><small>"
+                + support_label(pick)
                 + " · Cote juste "
                 + (f"{float(pick['fair_odds']):.2f}" if pick.get("fair_odds") is not None else "—")
                 + "</small></div>"
@@ -1058,7 +1071,7 @@ def render_match_section(analysis, home, away, match_id=None):
     playable = sorted(recommendations, key=lambda p: (p.get("provider_count", 0), pct(p)), reverse=True)
     playable_rows = "".join(
         f"<div class='pl-pick'><div><b>{safe(family_title(p))} · {safe(selection(p.get('selection')))}</b>"
-        f"<small>Accord {p.get('provider_count', 0)}/{p.get('provider_total', 0)} moteurs</small></div>"
+        f"<small>{support_label(p)}</small></div>"
         f"<strong>{pct(p):.1f}%<small>Cote juste {f'{float(p["fair_odds"]):.2f}' if p.get('fair_odds') is not None else '—'}</small></strong></div>"
         for p in playable[:16]
     )
@@ -1104,7 +1117,7 @@ def render_match_section(analysis, home, away, match_id=None):
         @media(max-width:640px){{.match-prediction-layout{{margin:13px 0;padding:11px;border-radius:15px}}.pl-head h3{{font-size:17px}}.pl-head p{{font-size:9px}}.pl-count{{font-size:8px;padding:6px 7px}}.pl-model-grid,.pl-market-grid,.pl-provenance{{grid-template-columns:1fr}}.pl-section,.pl-market-grid>.pl-section{{margin-top:9px;padding:11px}}.pl-reading{{padding:12px}}.pl-reading-verdict{{font-size:14px}}}}
         .pl-quick-markets{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:12px}}.pl-quick-title{{grid-column:1/-1;margin:0;color:#dce8f1;font-size:11px}}.pl-quick-market{{min-width:0;padding:12px;border:1px solid #ffffff20;border-radius:13px;background:#ffffff0b}}.pl-quick-market h4{{margin:0 0 9px;color:#dce8f1;font-size:11px}}.pl-quick-pick{{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 8px;padding:7px 0;border-top:1px solid #ffffff12}}.pl-quick-pick span{{color:#f4f7fb;font-size:10px;font-weight:750;overflow-wrap:anywhere}}.pl-quick-pick>b{{color:#78e8c1;font-size:11px}}.pl-quick-pick small{{grid-column:1/-1;color:#9eb1c1;font-size:9px}}.pl-quick-unavailable{{margin:0;color:#abb8c8;font-size:10px}}.pl-explain{{margin-top:12px;border:1px solid #6ee7c044;border-radius:13px;background:#ffffff08;overflow:hidden}}.pl-explain>summary{{padding:12px;color:#dff8ee;font-size:11px;font-weight:800;cursor:pointer}}.pl-explain-form{{display:grid;gap:8px;padding:0 12px 12px}}.pl-explain-form label{{color:#a9bdd0;font-size:10px}}.pl-explain-form textarea{{width:100%;resize:vertical;padding:10px;border:1px solid #ffffff24;border-radius:9px;background:#07101b;color:#edf4ff;font:inherit;font-size:11px}}.pl-explain-form button{{justify-self:start;min-height:36px;padding:8px 12px;border:0;border-radius:9px;background:#37c995;color:#071b16;font-weight:800;cursor:pointer}}.pl-explain-form button:disabled{{opacity:.6;cursor:wait}}.pl-explain-result{{padding:0 12px 12px;color:#c6d6e3;font-size:11px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}}.pl-deep-dive{{margin-top:12px;border:1px solid #ffffff20;border-radius:13px;background:#ffffff08;overflow:hidden}}.pl-deep-dive>summary{{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:14px;color:#f4f7fb;font-size:12px;font-weight:800;cursor:pointer;list-style:none}}.pl-deep-dive>summary::-webkit-details-marker{{display:none}}.pl-deep-dive>summary::after{{content:'＋';color:#79edc6;font-size:17px}}.pl-deep-dive[open]>summary::after{{content:'−'}}.pl-deep-dive[open]>:not(summary){{margin-left:12px;margin-right:12px}}@media(max-width:640px){{.pl-quick-markets{{grid-template-columns:1fr}}.pl-deep-dive>summary{{padding:12px}}}}
       </style>
-      <header class="pl-head"><div><small>Conseil de prédiction · moteurs</small><h3>Prédictions du match</h3><p>Le verdict des moteurs, expliqué simplement.</p></div>
+      <header class="pl-head"><div><small>{safe(single_engine or 'Conseil de prédiction · moteurs')}</small><h3>Prédictions du match</h3><p>{'L’estimation CALIBRE pour le football réel.' if single_engine else 'Le verdict des moteurs, expliqué simplement.'}</p></div>
         <span class="pl-count">{analysis.get('providers_ok', 0)}/{analysis.get('providers_total', 0)} actifs</span></header>
       {reading}
       {consensus}
