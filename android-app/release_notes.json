@@ -1,4 +1,8 @@
 {
+  "1.5.60": [
+    "L’analyse CALIBRE affiche immédiatement son indicateur de démarrage, puis le pronostic principal et les neuf marchés",
+    "Les boutons Analyser ce match et Détails ouvrent chacun le bon écran pour les matchs réels"
+  ],
   "1.5.59": [
     "L’analyse des matchs réels démarre avec un indicateur de chargement et affiche maintenant le pronostic principal CALIBRE en tête des marchés",
     "Les prédictions principales correspondent au choix automatique du moteur, sur le site comme dans l’application"

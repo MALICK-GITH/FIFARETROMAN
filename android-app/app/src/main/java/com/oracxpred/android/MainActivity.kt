@@ -2178,7 +2178,7 @@ class MainActivity : Activity() {
         if (id.isBlank()) return
         noteScreen("real:$id:${if (includePrediction) "prediction" else "details"}") { showRealMatchDetail(match, includePrediction) }
         request(if (includePrediction) "Démarrage de l’analyse CALIBRE…" else "Chargement du direct…",
-            task = { api.get("/api/real/match/$id") }) { result ->
+            showImmediately = includePrediction, task = { api.get("/api/real/match/$id") }) { result ->
             val payload = result.jsonOrNull()?.optJSONObject("Value")
             if (!result.ok || payload == null) {
                 clearContent()
@@ -2340,7 +2340,7 @@ class MainActivity : Activity() {
     }
 
     private fun loadCalibrePrediction(matchId: String) {
-        request("Vérification du match avec CALIBRE…", task = {
+        request("Vérification du match avec CALIBRE…", showImmediately = true, task = {
             api.get("/api/real/match/$matchId/prediction")
         }) { result ->
             val response = result.jsonOrNull()
@@ -9894,6 +9894,7 @@ class MainActivity : Activity() {
         message: String,
         task: () -> ApiResult,
         longRunning: Boolean = false,
+        showImmediately: Boolean = false,
         cancelNote: String? = null,
         done: (ApiResult) -> Unit
     ) {
@@ -9901,6 +9902,10 @@ class MainActivity : Activity() {
         val token = CancelToken()
         val requestId = ++requestCounter
         showBusy(requestId, message, token, cancelNote)
+        if (showImmediately) {
+            mainHandler.removeCallbacks(busyAttach)
+            attachBusyOverlay()
+        }
         // Les calculs longs ont leur propre file pour ne pas geler le reste.
         (if (longRunning) longExecutor else executor).execute {
             val result = runCatching { api.withCancellation(token) { task() } }
