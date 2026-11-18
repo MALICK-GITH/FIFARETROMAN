@@ -30,6 +30,7 @@ from tracking_service import (market_key_for, refresh_saved_results,
                               _settle_saved_rows, notify_match_results, notify_settled_coupons)
 from veritas import collector as feed_rules
 import sport_reel
+import top_leagues
 import calibre_api
 import solana_api
 import fotmob
@@ -1174,14 +1175,70 @@ def api_live_feed():
         return response
 
 
+def real_feed_matches():
+    """Flux réel général + grandes ligues, fusionnés sans doublon.
+
+    Les grandes ligues (Premier League, Liga, Serie A, Bundesliga, Ligue 1,
+    coupes européennes, Eredivisie) viennent d'un flux séparé 888starz et
+    complètent la liste. Un match déjà publié par le flux général garde sa
+    version (et ses cotes) ; la comparaison se fait sur les deux noms et
+    l'horaire, à une demi-heure près.
+    """
+    try:
+        matches, is_stale, updated_at, source = sport_reel.fetch_real_matches(
+            with_metadata=True)
+    except requests.RequestException:
+        try:
+            extra = top_leagues.fetch_matches()
+        except Exception:
+            extra = []
+        if not extra:
+            raise
+        return ([dict(item) for item in sorted(extra, key=lambda row: row.get("S") or 0)],
+                False, top_leagues.utcnow(), "Grandes ligues 888starz")
+    try:
+        extra = top_leagues.fetch_matches()
+    except Exception:
+        extra = []
+    if not extra:
+        return matches, is_stale, updated_at, source
+    # `sport_reel` rend sa liste de cache : on travaille sur une copie pour
+    # ne pas y injecter les grandes ligues (le coupon lit le même cache).
+    matches = list(matches)
+    known_ids = {item.get("I") for item in matches}
+    index = {}
+    for item in matches:
+        index.setdefault(top_leagues.fixture_key(item), []).append(item.get("S") or 0)
+    added = 0
+    for match in extra:
+        if match.get("I") in known_ids:
+            continue
+        slots = index.get(top_leagues.fixture_key(match)) or []
+        if any(abs(slot - (match.get("S") or 0)) <= top_leagues.WINDOW for slot in slots):
+            continue
+        matches.append(match)
+        known_ids.add(match.get("I"))
+        slots.append(match.get("S") or 0)
+        index[top_leagues.fixture_key(match)] = slots
+        added += 1
+    if not added:
+        return matches, is_stale, updated_at, source
+    ordered = sorted(
+        matches,
+        key=lambda item: (0 if item.get("SC", {}).get("CPS") else 1, item.get("S") or 0),
+    )
+    return ordered, is_stale, updated_at, f"{source} + grandes ligues 888starz"
+
+
 def fetch_world_matches(world):
     """Flux du monde demandé : « real » (football réel) ou « fifa » (virtuel).
 
     Le foot réel est déjà réécrit au schéma de la carte par `sport_reel`, pour
     que l'accueil, l'API et l'application lisent exactement les mêmes champs.
+    Les grandes ligues s'ajoutent avec le même schéma.
     """
     if world == "real":
-        return sport_reel.fetch_real_matches(with_metadata=True)
+        return real_feed_matches()
     return fetch_live_matches(with_metadata=True)
 
 
@@ -1189,7 +1246,7 @@ def fetch_world_matches(world):
 def api_real_feed():
     """Matchs de football réel dans le schéma compact de la carte."""
     try:
-        matches, is_stale, updated_at, source = sport_reel.fetch_real_matches(with_metadata=True)
+        matches, is_stale, updated_at, source = real_feed_matches()
     except requests.RequestException as feed_error:
         response = jsonify(Success=False, Value=[], error=str(feed_error))
         response.status_code = 503
@@ -1925,6 +1982,10 @@ def api_real_match(match_id):
         response.headers["Cache-Control"] = "no-store"
         return response
     if not payload:
+        # Un match de grande ligue n'existe pas dans le flux général : sa
+        # fiche se limite à ce que GetChampZip publie, sans cotes inventées.
+        payload = top_leagues.detail(match_id)
+    if not payload:
         return jsonify(Success=False, Value=None,
                        error="Ce match n'est plus dans le flux"), 404
     # Le complément FotMob (xG, compositions, confrontations) suit la même
@@ -1954,6 +2015,11 @@ def api_real_match_prediction(match_id):
         return jsonify(success=False,
                        error="Aucun crédit de prédiction disponible. Contactez l’administrateur pour recharger votre solde.",
                        credits_remaining=prediction_credit_balance(user.id)), 403
+    # Analyse servie sans nouveau débit : le client doit dire pourquoi, au lieu
+    # de laisser croire que la prédiction est devenue gratuite.
+    free_reason = {"unlimited": "admin",
+                   "same_trial": "trial_used",
+                   "same_credit": "already_unlocked"}.get(access)
 
     confirmation_key = f"real_prediction_confirmation_{match_id}"
     if access in ("trial", "credit") and request.method == "GET":
@@ -1992,6 +2058,11 @@ def api_real_match_prediction(match_id):
     except requests.RequestException:
         return jsonify(success=False, error="Le flux du match réel est momentanément indisponible."), 503
     if not payload:
+        if top_leagues.detail(match_id):
+            return jsonify(success=False,
+                           error="Ce match est publié par les grandes ligues sans cotes : "
+                                 "l’analyse CALIBRE nécessite des cotes disponibles. "
+                                 "Aucun crédit n’a été débité."), 422
         return jsonify(success=False, error="Ce match n'est plus dans le flux réel."), 404
     if payload.get("stale"):
         return jsonify(success=False, error="Le flux du match est ancien ; l’analyse est suspendue."), 503
@@ -2045,6 +2116,7 @@ def api_real_match_prediction(match_id):
     response = jsonify(success=True, prediction=prediction, recommendations=recommendations,
                        prediction_html=prediction_html,
                        credit_charged=access == "credit", trial_prediction=access == "trial",
+                       access=access, free_reason=free_reason,
                        credits_remaining=prediction_credit_balance(user.id))
     response.headers["Cache-Control"] = "private, max-age=60"
     return response
@@ -2058,6 +2130,8 @@ def real_match_details(match_id):
         payload = sport_reel.fetch_real_detail(match_id)
     except requests.RequestException:
         payload = None
+    if not payload:
+        payload = top_leagues.detail(match_id)
     if not payload:
         response = Response(render_template_string(
             REAL_MATCH_MISSING_TEMPLATE, back=url_for('home', world='real')),
@@ -2944,6 +3018,95 @@ MODEL_QUOTE_NOTICE = (
     "Ces jambes affichent la cote modèle et ne sont pas jouables telles quelles "
     "chez le bookmaker ; les autres marchés gardent une cote réelle.")
 
+# Le coupon réel ne pose plus de question d'heure : il couvre la journée. On
+# écarte seulement les coups d'envoi trop proches (le temps de générer le code
+# et de le poser chez le bookmaker) et ceux au-delà d'un jour, pour que le
+# coupon puisse encore être suivi.
+REAL_COUPON_MIN_LEAD_SECONDS = 15 * 60
+REAL_COUPON_HORIZON_SECONDS = 24 * 3600
+
+
+def spread_over_day(matches, limit):
+    """Échantillon réparti sur toute la journée, un match par heure d'abord.
+
+    Les premiers matchs de la liste sont tous ceux de l'après-midi : les
+    prendre tels quels revient à ignorer la soirée. On alterne donc les heures
+    de coup d'envoi, puis on complète par les seconds matchs de chaque heure,
+    et ainsi de suite jusqu'à la limite.
+    """
+    if limit <= 0 or len(matches) <= limit:
+        return list(matches)
+    buckets = {}
+    for match in matches:
+        try:
+            hour = int(float(match.get("S") or 0)) // 3600
+        except (TypeError, ValueError):
+            hour = 0
+        buckets.setdefault(hour, []).append(match)
+    hours = sorted(buckets)
+    if limit < len(hours):
+        # Plus d'heures que de places : on choisit des heures réparties sur
+        # toute la plage, sans laisser la soirée de côté.
+        span = (len(hours) - 1) / (limit - 1)
+        chosen = [buckets[hours[int(round(index * span))]][0]
+                  for index in range(limit)]
+        chosen.sort(key=lambda item: float(item.get("S") or 0))
+        return chosen
+    chosen = []
+    position = 0
+    while len(chosen) < limit:
+        added = False
+        for hour in sorted(buckets):
+            bucket = buckets[hour]
+            if position < len(bucket) and len(chosen) < limit:
+                chosen.append(bucket[position])
+                added = True
+        if not added:
+            break
+        position += 1
+    chosen.sort(key=lambda item: float(item.get("S") or 0))
+    return chosen
+
+
+def best_spread_selection(candidates, count):
+    """Meilleures lectures de la journée, une jambe par heure en priorité.
+
+    Une fois le vivier analysé, l'ordre chronologique ne décide plus : la
+    jambe retenue est la plus probable. Pour que le coupon s'étale sur la
+    soirée, on prend d'abord une jambe par heure de coup d'envoi, puis on
+    complète avec les meilleures restantes quand les heures manquent.
+    """
+    ranked = sorted(
+        candidates,
+        key=lambda pick: (
+            float(pick.get("probability") or 0),
+            float(pick.get("edge") or -1),
+        ),
+        reverse=True,
+    )
+    chosen = []
+    chosen_ids = set()
+    used_hours = set()
+    for pick in ranked:
+        hour = int(pick.get("kickoff_ts") or 0) // 3600
+        if hour in used_hours:
+            continue
+        chosen.append(pick)
+        chosen_ids.add(id(pick))
+        used_hours.add(hour)
+        if len(chosen) >= count:
+            break
+    if len(chosen) < count:
+        for pick in ranked:
+            if id(pick) in chosen_ids:
+                continue
+            chosen.append(pick)
+            chosen_ids.add(id(pick))
+            if len(chosen) >= count:
+                break
+    chosen.sort(key=lambda pick: int(pick.get("kickoff_ts") or 0))
+    return chosen
+
 
 def _coupon_market_key(value):
     """Normalize a market or family name for comparisons."""
@@ -3211,6 +3374,12 @@ def api_generate_coupon():
         "updated_at": feed_updated_at.isoformat() if feed_updated_at else None,
     }
     now = datetime.datetime.now(datetime.timezone.utc).timestamp()
+    # Monde réel : plus de plage horaire choisie par l'utilisateur. Le coupon
+    # couvre la journée, en écartant les matchs qui commencent dans moins de
+    # quinze minutes et ceux qui sont au-delà de vingt-quatre heures.
+    real_day_coupon = prediction_engine == "calibre"
+    implicit_floor = now + REAL_COUPON_MIN_LEAD_SECONDS if real_day_coupon else None
+    implicit_ceiling = now + REAL_COUPON_HORIZON_SECONDS if real_day_coupon else None
     if prediction_engine != "calibre":
         matches = coupon_league_matches(matches, league_family)
     if access_state == "no_credits":
@@ -3229,6 +3398,12 @@ def api_generate_coupon():
         except (TypeError, ValueError):
             kickoff = 0
         if kickoff and kickoff >= now and not feed_rules.finish_evidence(match):
+            if implicit_floor is not None and kickoff < implicit_floor:
+                continue
+            if implicit_ceiling is not None and kickoff > implicit_ceiling:
+                continue
+            # Les versions installées qui envoient encore une plage horaire
+            # gardent leur choix, sans jamais passer sous le plancher implicite.
             if kickoff_from is not None and kickoff < kickoff_from:
                 continue
             if kickoff_to is not None and kickoff > kickoff_to:
@@ -3241,7 +3416,10 @@ def api_generate_coupon():
     # sur la cote modèle et le coupon l'indique, au lieu de bloquer la demande.
     target_key = " ".join(str(target_market).strip().lower().split())
     if not upcoming:
-        if kickoff_from is not None or kickoff_to is not None:
+        if real_day_coupon:
+            message = ("Aucun match ne commence dans les prochaines 24 heures ; "
+                       "les coups d’envoi à moins de 15 minutes sont écartés.")
+        elif kickoff_from is not None or kickoff_to is not None:
             message = "Aucun match ne commence dans la plage horaire demandée."
         else:
             message = "Aucun match à venir ne correspond à cette famille de ligue."
@@ -3401,8 +3579,14 @@ def api_generate_coupon():
 
     # Libérer la connexion SQL avant les appels CALIBRE externes.
     db.session.remove()
+    real_walk_pool = None
     if prediction_engine == "calibre":
-        calibre_batch = upcoming[:max(12, min(50, match_count * 10))]
+        pool_limit = max(12, min(50, match_count * 10))
+        # Couvrir toute la journée, pas seulement les premiers coups d'envoi :
+        # à 8 h du matin, la liste commence par les matchs de l'après-midi.
+        calibre_batch = (spread_over_day(upcoming, pool_limit)
+                         if real_day_coupon else upcoming[:pool_limit])
+        real_walk_pool = calibre_batch if real_day_coupon else None
         try:
             batch_predictions = calibre_api.predict_batch(
                 calibre_batch,
@@ -3480,10 +3664,17 @@ def api_generate_coupon():
     # évite de dépasser le délai d'attente du client quand le marché n'est pas
     # coté par le relais.
     max_analyzed_matches = max(12, min(50, match_count * 10))
-    while (offset < len(upcoming) and len(picks) < match_count
-           and analyzed_count < max_analyzed_matches):
-        batch_size = min(3, match_count - len(picks))
-        batch = upcoming[offset:offset + batch_size]
+    # Le monde réel examine tout le vivier réparti sur la journée, puis garde
+    # les meilleures lectures : s'arrêter aux premiers matchs voudrait dire
+    # ignorer la soirée. Les autres moteurs conservent leur parcours borné.
+    collect_full_board = real_walk_pool is not None
+    walk_pool = real_walk_pool if collect_full_board else upcoming
+    analyzed_limit = len(walk_pool) if collect_full_board else max_analyzed_matches
+    while (offset < len(walk_pool)
+           and (collect_full_board or len(picks) < match_count)
+           and analyzed_count < analyzed_limit):
+        batch_size = 3 if collect_full_board else min(3, match_count - len(picks))
+        batch = walk_pool[offset:offset + batch_size]
         offset += len(batch)
         # Auto choisit son moteur match par match : aucune analyse n'est lancée
         # ici pour lui, sinon « auto » serait passé au routeur comme un moteur.
@@ -3745,8 +3936,10 @@ def api_generate_coupon():
                     "total", "total de buts", "total goals", "total buts",
                     "over under", "over/under", "over / under", "plus / moins"):
                 taken_totals.add((league_label, line, selection.lower()))
-        if len(picks) >= match_count:
+        if not collect_full_board and len(picks) >= match_count:
             break
+    if collect_full_board and len(picks) > match_count:
+        picks = best_spread_selection(picks, match_count)
     picks = picks[:match_count]
     # Répartition réelle des moteurs sur les jambes retenues : avec Auto, un même
     # coupon peut mêler Pitch Oracle et le consensus, et le coupon doit le dire.

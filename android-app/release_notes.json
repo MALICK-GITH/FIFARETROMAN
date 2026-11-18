@@ -1,4 +1,10 @@
 {
+  "1.5.64": [
+    "Le coupon de football réel ne demande plus d’heure : il couvre toute la journée et garde les meilleures lectures, une jambe par heure de coup d’envoi",
+    "Les matchs qui commencent dans moins de 15 minutes sont écartés, et rien au-delà de 24 heures",
+    "La carte d’un match réel dit désormais pourquoi une analyse ne débite rien : compte administrateur, match déjà débloqué ou essai déjà utilisé",
+    "Les grandes ligues (Premier League, Liga, Serie A, Bundesliga, Ligue 1, coupes européennes, Eredivisie) apparaissent dans le flux réel"
+  ],
   "1.5.63": [
     "Le coupon du football réel obéit enfin à l’heure : un nouveau choix « Quand » ne retient que les matchs qui commencent à partir de 14 h, 16 h, 18 h ou 20 h, jusqu’à la fin de la journée",
     "Le même choix existe sur le site ; sans plage horaire, le coupon garde son comportement habituel, et les coupons FIFA virtuels ne changent pas"

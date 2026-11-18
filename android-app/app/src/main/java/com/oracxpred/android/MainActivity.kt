@@ -2398,6 +2398,16 @@ class MainActivity : Activity() {
             } else if (response.optBoolean("trial_prediction")) {
                 summary.addView(label("Prédiction d’essai utilisée · aucun crédit débité", 10f, LIME, bold = true)
                     .withMargin(top = 5))
+            } else {
+                // Analyse servie sans nouveau débit : dire pourquoi, au lieu de
+                // laisser croire que la prédiction réelle est devenue gratuite.
+                val freeNote = when (response.optString("free_reason")) {
+                    "admin" -> "Compte administrateur · analyse sans débit"
+                    "already_unlocked" -> "Prédiction déjà débloquée pour ce match · aucun nouveau crédit"
+                    "trial_used" -> "Prédiction d’essai déjà utilisée pour ce match · aucun crédit débité"
+                    else -> null
+                }
+                if (freeNote != null) summary.addView(label(freeNote, 10f, LIME, bold = true).withMargin(top = 5))
             }
             reliability.optString("explication").takeIf { it.isNotBlank() && it != "null" }?.let { explanation ->
                 summary.addView(label(explanation, 10f, MUTED).withMargin(top = 5))
@@ -5091,13 +5101,6 @@ class MainActivity : Activity() {
         }
         fun currentEngineKey(): String = if (couponWorld == "real") "calibre" else
             fifaEngines[engineFifa.selectedItemPosition.coerceIn(0, fifaEngines.lastIndex)].second
-        val windows = listOf("Dès maintenant" to 0, "Dès 14 h" to 14, "Dès 16 h" to 16, "Dès 18 h" to 18, "Dès 20 h" to 20)
-        val windowGroup = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        windowGroup.addView(fieldLabel("Quand"))
-        val kickoffWindow = spinner(windows.map { it.first }, "Coup d’envoi à partir de")
-        kickoffWindow.setSelection(windows.indexOfFirst { it.second == lastCouponSettings.optInt("kickoff_hour", 0) }.coerceAtLeast(0))
-        windowGroup.addView(kickoffWindow, fullWidth())
-        windowGroup.addView(label("Dès maintenant garde les prochains matchs. Les autres choix ne prennent que les matchs qui commencent à partir de cette heure, jusqu’à la fin de la journée.", 10f, MUTED).withMargin(top = 4))
         fun renderCouponWorld() {
             worldRow.removeAllViews()
             worldRow.addView(
@@ -5118,7 +5121,6 @@ class MainActivity : Activity() {
             leagueGroup.visibility = if (real) View.GONE else View.VISIBLE
             engineRealNote.visibility = if (real) View.VISIBLE else View.GONE
             engineFifa.visibility = if (real) View.GONE else View.VISIBLE
-            windowGroup.visibility = if (real) View.VISIBLE else View.GONE
             engineHelp.text = engineHelpText(currentEngineKey())
         }
         renderCouponWorld()
@@ -5133,7 +5135,6 @@ class MainActivity : Activity() {
         count.contentDescription = "Nombre de matchs, de 1 à 10"
         count.setSelection(lastCouponSettings.optInt("count", 3).coerceIn(1, 10) - 1)
         form.addView(count, fullWidth())
-        form.addView(windowGroup)
         content.addView(form, fullWidth().also { it.bottomMargin = dp(12) })
         val generate = actionButton(if (loggedIn) "✦   Générer le coupon" else "Se connecter pour générer le coupon") {
             if (!hasSession()) {
@@ -5147,7 +5148,6 @@ class MainActivity : Activity() {
             }
             val engineKey = currentEngineKey()
             if (engineKey != "calibre") couponVirtualEngine = engineKey
-            val windowHour = windows[kickoffWindow.selectedItemPosition.coerceIn(0, windows.lastIndex)].second
             val payload = JSONObject()
                 .put("league", if (couponWorld == "real") "Toutes"
                     else leagueFamilies[leagueFamily.selectedItemPosition].second)
@@ -5158,26 +5158,6 @@ class MainActivity : Activity() {
                 .put("prediction_engine", engineKey)
                 .put("world", couponWorld)
                 .put("virtual_engine", couponVirtualEngine)
-                .put("kickoff_hour", windowHour)
-            if (couponWorld == "real" && windowHour > 0) {
-                val from = java.util.Calendar.getInstance().apply {
-                    set(java.util.Calendar.HOUR_OF_DAY, windowHour)
-                    set(java.util.Calendar.MINUTE, 0)
-                    set(java.util.Calendar.SECOND, 0)
-                    set(java.util.Calendar.MILLISECOND, 0)
-                }
-                val end = java.util.Calendar.getInstance().apply {
-                    set(java.util.Calendar.HOUR_OF_DAY, 23)
-                    set(java.util.Calendar.MINUTE, 59)
-                    set(java.util.Calendar.SECOND, 59)
-                    set(java.util.Calendar.MILLISECOND, 999)
-                }
-                val fromMs = maxOf(from.timeInMillis, System.currentTimeMillis())
-                if (end.timeInMillis > fromMs) {
-                    payload.put("kickoff_from", fromMs / 1000L)
-                    payload.put("kickoff_to", end.timeInMillis / 1000L)
-                }
-            }
             lastCouponSettings = JSONObject(payload.toString())
             generateCoupon(payload)
         }
