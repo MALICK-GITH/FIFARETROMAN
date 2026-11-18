@@ -1266,6 +1266,38 @@ def api_real_feed():
     return response
 
 
+@app.route("/api/real/leagues")
+def api_real_leagues():
+    """Ligues qui ont au moins un match réel dans la fenêtre du coupon.
+
+    Sert au formulaire du coupon : l'utilisateur ne peut cocher qu'une ligue
+    qui a réellement une rencontre à venir dans les 24 heures, avec le nombre
+    de matchs disponibles. Une ligue absente ici ne peut pas produire de jambe.
+    """
+    try:
+        matches, is_stale, updated_at, source = real_feed_matches()
+    except requests.RequestException as feed_error:
+        response = jsonify(Success=False, Value=[], error=str(feed_error))
+        response.status_code = 503
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Retry-After"] = "5"
+        return response
+    now = datetime.datetime.now(datetime.timezone.utc).timestamp()
+    rows = league_match_counts(matches,
+                               now + REAL_COUPON_MIN_LEAD_SECONDS,
+                               now + REAL_COUPON_HORIZON_SECONDS)
+    response = jsonify(
+        Success=True,
+        Value=rows,
+        window_hours=REAL_COUPON_HORIZON_SECONDS // 3600,
+        min_lead_minutes=REAL_COUPON_MIN_LEAD_SECONDS // 60,
+        stale=is_stale,
+        updated_at=updated_at.isoformat() if updated_at else None,
+    )
+    response.headers["Cache-Control"] = "public, max-age=30"
+    return response
+
+
 @app.route("/healthz", methods=["GET", "HEAD"])
 def render_health_check():
     """Render liveness check: keep platform health independent from 888Starz."""
@@ -3108,6 +3140,58 @@ def best_spread_selection(candidates, count):
     return chosen
 
 
+def coupon_league_labels(raw):
+    """Ligues choisies dans le formulaire du coupon, sans doublon.
+
+    Une liste vide (ou « Toutes ») signifie : aucune restriction, tout le
+    vivier réel est disponible.
+    """
+    labels = []
+    seen = set()
+    if not isinstance(raw, (list, tuple)):
+        return labels
+    for item in raw:
+        label = str(item or "").strip()
+        if not label:
+            continue
+        if label.casefold() in ("toutes", "toutes les ligues"):
+            continue
+        if label not in seen:
+            seen.add(label)
+            labels.append(label[:120])
+    return labels
+
+
+def coupon_league_board(matches, labels):
+    """Ne garde que les matchs des ligues choisies ; liste vide = toutes."""
+    if not labels:
+        return list(matches)
+    wanted = set(labels)
+    return [match for match in matches if _match_competition(match) in wanted]
+
+
+def league_match_counts(matches, floor, ceiling):
+    """Nombre de matchs réels à venir par ligue, dans la fenêtre du coupon."""
+    counts = {}
+    for match in matches:
+        if not isinstance(match, dict) or not match.get("REAL"):
+            continue
+        try:
+            kickoff = float(match.get("S") or 0)
+        except (TypeError, ValueError):
+            continue
+        if not kickoff or kickoff < floor or kickoff > ceiling:
+            continue
+        if feed_rules.finish_evidence(match):
+            continue
+        label = _match_competition(match)
+        counts[label] = counts.get(label, 0) + 1
+    rows = [{"league": label, "matches": count}
+            for label, count in counts.items()]
+    rows.sort(key=lambda row: (-row["matches"], row["league"]))
+    return rows
+
+
 def _coupon_market_key(value):
     """Normalize a market or family name for comparisons."""
     return " ".join(str(value or "").strip().lower().replace("_", " ").split())
@@ -3382,6 +3466,12 @@ def api_generate_coupon():
     implicit_ceiling = now + REAL_COUPON_HORIZON_SECONDS if real_day_coupon else None
     if prediction_engine != "calibre":
         matches = coupon_league_matches(matches, league_family)
+    # Monde réel : les ligues cochées dans le formulaire restreignent le vivier
+    # avant la répartition de la journée. Sans choix, tout le flux reste ouvert.
+    real_leagues = (coupon_league_labels(payload.get("leagues"))
+                    if real_day_coupon else [])
+    if real_leagues:
+        matches = coupon_league_board(matches, real_leagues)
     if access_state == "no_credits":
         contact = prediction_contact_details()
         return jsonify(success=False,
@@ -3416,7 +3506,10 @@ def api_generate_coupon():
     # sur la cote modèle et le coupon l'indique, au lieu de bloquer la demande.
     target_key = " ".join(str(target_market).strip().lower().split())
     if not upcoming:
-        if real_day_coupon:
+        if real_day_coupon and real_leagues:
+            message = ("Aucun match à venir dans les ligues choisies sur les prochaines "
+                       "24 heures ; les coups d’envoi à moins de 15 minutes sont écartés.")
+        elif real_day_coupon:
             message = ("Aucun match ne commence dans les prochaines 24 heures ; "
                        "les coups d’envoi à moins de 15 minutes sont écartés.")
         elif kickoff_from is not None or kickoff_to is not None:

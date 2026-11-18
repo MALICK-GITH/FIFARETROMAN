@@ -1,4 +1,9 @@
 {
+  "1.5.65": [
+    "Le générateur de coupon réel laisse maintenant choisir les ligues : la feuille « Ligues » liste celles qui ont un match dans les 24 heures, avec leur nombre de matchs",
+    "Seuls les matchs des ligues cochées entrent dans le coupon, avant la répartition sur la journée ; aucune coche garde tout le football réel",
+    "La même carte « Ligues du coupon » existe sur le site, avec les compteurs de matchs et le choix mémorisé"
+  ],
   "1.5.64": [
     "Le coupon de football réel ne demande plus d’heure : il couvre toute la journée et garde les meilleures lectures, une jambe par heure de coup d’envoi",
     "Les matchs qui commencent dans moins de 15 minutes sont écartés, et rien au-delà de 24 heures",

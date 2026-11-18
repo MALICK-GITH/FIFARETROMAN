@@ -5038,6 +5038,194 @@ class MainActivity : Activity() {
         leagueGroup.addView(leagueFamily, fullWidth())
         leagueGroup.addView(label("Toutes inclut chaque ligue; les autres choix limitent le générateur à cette famille.", 10f, MUTED).withMargin(top = 4))
         form.addView(leagueGroup)
+        // Coupon réel : les ligues cochées restreignent le vivier des 24 h
+        // avant la répartition de la journée. Aucune coche = tout le flux.
+        val savedLeagues = lastCouponSettings.optJSONArray("leagues")
+        val couponRealLeagues = linkedSetOf<String>().apply {
+            if (savedLeagues != null) {
+                for (i in 0 until savedLeagues.length()) {
+                    savedLeagues.optString(i).trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+                }
+            }
+        }
+        var realLeagueOptions: List<Pair<String, Int>> = emptyList()
+        var realLeagueLoading = false
+        val realLeagueSummary = label("Toutes les ligues", 14f, ACCENT_DARK, bold = true)
+        fun realLeagueSummaryText(): String {
+            if (couponRealLeagues.isEmpty()) return "Toutes les ligues"
+            val total = realLeagueOptions.filter { it.first in couponRealLeagues }.sumOf { it.second }
+            val count = couponRealLeagues.size
+            return "$count ligue${if (count > 1) "s" else ""} · $total match${if (total != 1) "s" else ""} sur 24 h"
+        }
+        fun refreshRealLeagueSummary() {
+            realLeagueSummary.text = realLeagueSummaryText()
+        }
+        val realLeagueRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), 0, dp(12), 0)
+            minimumHeight = dp(52)
+            isClickable = true
+            isFocusable = true
+            background = softBox(13)
+            tactile(0.98f)
+            contentDescription = "Choisir les ligues du coupon réel"
+        }
+        realLeagueRow.addView(iconView(R.drawable.ic_trophy, 18, ACCENT_DARK), LinearLayout.LayoutParams(dp(18), dp(18)))
+        realLeagueRow.addView(realLeagueSummary, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(9) })
+        realLeagueRow.addView(
+            iconView(R.drawable.ic_chevron, 16, MUTED).apply { rotation = 90f },
+            LinearLayout.LayoutParams(dp(16), dp(16)).apply { leftMargin = dp(6) }
+        )
+        fun openRealLeagueSheet() {
+            if (realLeagueLoading) return
+            if (realLeagueOptions.isEmpty()) {
+                realLeagueLoading = true
+                val generation = contentGeneration
+                executor.execute {
+                    val result = runCatching { api.get("/api/real/leagues") }.getOrNull()
+                    val json = result?.jsonOrNull()
+                    val rows = mutableListOf<Pair<String, Int>>()
+                    if (json?.optBoolean("Success") == true) {
+                        val value = json.optJSONArray("Value") ?: JSONArray()
+                        for (i in 0 until value.length()) {
+                            val row = value.optJSONObject(i) ?: continue
+                            val league = row.optString("league").trim()
+                            if (league.isNotEmpty()) rows.add(league to row.optInt("matches", 0))
+                        }
+                    }
+                    mainHandler.post {
+                        realLeagueLoading = false
+                        if (generation != contentGeneration) return@post
+                        if (rows.isEmpty()) {
+                            Toast.makeText(this, "Ligues indisponibles pour le moment. Le coupon reste sur toutes les ligues.", Toast.LENGTH_LONG).show()
+                            return@post
+                        }
+                        realLeagueOptions = rows
+                        // Une ligue qui n'a plus de match n'est plus proposée :
+                        // la garder cochée ferait un coupon vide sans explication.
+                        couponRealLeagues.retainAll(rows.map { it.first }.toSet())
+                        refreshRealLeagueSummary()
+                        openRealLeagueSheet()
+                    }
+                }
+                return
+            }
+            val dialog = SheetDialog()
+            val sheet = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(18), dp(10), dp(18), dp(14))
+                background = GradientDrawable().apply {
+                    setColor(PANEL)
+                    val radius = dp(26).toFloat()
+                    cornerRadii = floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f)
+                }
+            }
+            dialog.sheetView = sheet
+            sheet.addView(View(this).apply { background = pillBackground(LINE) }, LinearLayout.LayoutParams(dp(44), dp(4)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = dp(12)
+            })
+            val heading = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            heading.addView(label("Ligues du coupon", 19f, WHITE, bold = true), LinearLayout.LayoutParams(0, -2, 1f))
+            heading.addView(label("Fermer", 12f, MUTED, bold = true).apply {
+                setPadding(dp(12), dp(8), 0, dp(8))
+                isClickable = true
+                isFocusable = true
+                contentDescription = "Fermer sans changer les ligues"
+                setOnClickListener { dialog.dismiss() }
+            }, LinearLayout.LayoutParams(-2, -2))
+            sheet.addView(heading)
+            sheet.addView(label("Seuls les matchs de ces ligues peuvent entrer dans le coupon des 24 h. Aucune coche garde tout le flux.", 11f, MUTED).withMargin(top = 3, bottom = 8))
+
+            val draft = couponRealLeagues.toMutableSet()
+            val summary = label("", 11f, MUTED)
+            fun draftSummary() {
+                summary.text = if (draft.isEmpty()) {
+                    "Toutes les ligues"
+                } else {
+                    val total = realLeagueOptions.filter { it.first in draft }.sumOf { it.second }
+                    "${draft.size} ligue${if (draft.size > 1) "s" else ""} · $total match${if (total != 1) "s" else ""} disponibles"
+                }
+            }
+            val rowsHost = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            var query = ""
+            val search = EditText(this).apply {
+                hint = "Rechercher une ligue"
+                textSize = 13f
+                setTextColor(WHITE)
+                setHintTextColor(INPUT_HINT)
+                maxLines = 1
+                background = softBox(12)
+                setPadding(dp(12), dp(9), dp(12), dp(9))
+                imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+                contentDescription = "Rechercher une ligue"
+            }
+            fun rebuildRows() {
+                rowsHost.removeAllViews()
+                rowsHost.addView(leagueRow("Toutes les ligues", null, draft.isEmpty(), R.drawable.ic_layers) {
+                    draft.clear()
+                    rebuildRows()
+                    draftSummary()
+                }.apply { tag = null }, fullWidth())
+                realLeagueOptions.forEach { (league, total) ->
+                    val selected = league in draft
+                    val row = leagueRow("$league · $total match${if (total > 1) "s" else ""}", null, selected, R.drawable.ic_trophy) {
+                        if (selected) draft.remove(league) else draft.add(league)
+                        rebuildRows()
+                        draftSummary()
+                    }
+                    row.visibility = if (query.isBlank() || league.contains(query, ignoreCase = true)) View.VISIBLE else View.GONE
+                    rowsHost.addView(row, fullWidth())
+                }
+                draftSummary()
+            }
+            search.addTextChangedListener(object : android.text.TextWatcher {
+                override fun afterTextChanged(s: android.text.Editable?) {
+                    query = s?.toString()?.trim().orEmpty()
+                    for (i in 0 until rowsHost.childCount) {
+                        val row = rowsHost.getChildAt(i)
+                        val name = row.tag as? String
+                        row.visibility = if (name == null || query.isBlank() || name.contains(query, ignoreCase = true)) {
+                            View.VISIBLE
+                        } else {
+                            View.GONE
+                        }
+                    }
+                }
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            })
+            rebuildRows()
+            sheet.addView(search, fullWidth())
+            val scroll = ScrollView(this).apply {
+                clipToPadding = false
+                addView(rowsHost, LinearLayout.LayoutParams(-1, -2))
+            }
+            sheet.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(6) })
+            sheet.addView(summary, fullWidth().also { it.topMargin = dp(6) })
+            val footer = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            footer.addView(secondaryButton("Toutes les ligues") {
+                couponRealLeagues.clear()
+                refreshRealLeagueSummary()
+                dialog.dismiss()
+            }, LinearLayout.LayoutParams(0, dp(50), 1f))
+            footer.addView(actionButton("Valider ces ligues") {
+                couponRealLeagues.clear()
+                couponRealLeagues.addAll(draft)
+                refreshRealLeagueSummary()
+                dialog.dismiss()
+            }, LinearLayout.LayoutParams(0, dp(50), 1.6f).apply { leftMargin = dp(8) })
+            sheet.addView(footer, fullWidth().also { it.topMargin = dp(12) })
+            dialog.setContentView(sheet)
+            dialog.show()
+        }
+        realLeagueRow.setOnClickListener { openRealLeagueSheet() }
+        val realLeagueGroup = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        realLeagueGroup.addView(fieldLabel("Ligues"))
+        realLeagueGroup.addView(realLeagueRow, fullWidth())
+        realLeagueGroup.addView(label("Les ligues cochées limitent le coupon à leurs matchs des 24 prochaines heures. S’il n’y en a pas assez, le coupon aura moins de jambes.", 10f, MUTED).withMargin(top = 4))
+        form.addView(realLeagueGroup)
         form.addView(fieldLabel("Marché"))
         val market = spinner(listOf("Jouables ≥1.50", "Auto", "1X2", "Over / Under", "Pair / Impair", "Score exact",
             "Double chance", "Total individuel domicile", "Total individuel extérieur", "Les deux marquent", "Handicap"), "Marché du coupon")
@@ -5119,6 +5307,7 @@ class MainActivity : Activity() {
                 }, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(4) })
             val real = couponWorld == "real"
             leagueGroup.visibility = if (real) View.GONE else View.VISIBLE
+            realLeagueGroup.visibility = if (real) View.VISIBLE else View.GONE
             engineRealNote.visibility = if (real) View.VISIBLE else View.GONE
             engineFifa.visibility = if (real) View.GONE else View.VISIBLE
             engineHelp.text = engineHelpText(currentEngineKey())
@@ -5151,6 +5340,7 @@ class MainActivity : Activity() {
             val payload = JSONObject()
                 .put("league", if (couponWorld == "real") "Toutes"
                     else leagueFamilies[leagueFamily.selectedItemPosition].second)
+                .put("leagues", if (couponWorld == "real") JSONArray(couponRealLeagues.toList()) else JSONArray())
                 .put("market", market.selectedItem.toString())
                 .put("auto_type", auto.selectedItem.toString())
                 .put("count", count.selectedItemPosition + 1)
