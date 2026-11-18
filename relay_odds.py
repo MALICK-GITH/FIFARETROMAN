@@ -23,7 +23,11 @@ def handicap_quotes(match: Dict[str, Any], selection: Any) -> List[Dict[str, Any
     side = _side(match, selection)
     if not side:
         return []
-    expected_type = 7 if side == "HOME" else 8
+    expected = {(2, 7 if side == "HOME" else 8)}
+    if match.get("REAL"):
+        # Le pré-match réel range les handicaps quart dans G2854/T3829-3830,
+        # au lieu d'une ligne décimale dans G2/T7-8.
+        expected.add((2854, 3829 if side == "HOME" else 3830))
     found = {}
     for container in (match.get("E"), match.get("AE")):
         if not isinstance(container, list):
@@ -42,7 +46,7 @@ def handicap_quotes(match: Dict[str, Any], selection: Any) -> List[Dict[str, Any
                     price = float(odd.get("C"))
                 except (TypeError, ValueError):
                     continue
-                if group_id != 2 or type_id != expected_type or price <= 1:
+                if (group_id, type_id) not in expected or price <= 1:
                     continue
                 key = (type_id, line, price)
                 found[key] = {
@@ -219,7 +223,15 @@ def resolve_market_quote(
             type_ids = {"HOME": {1}, "AWAY": {3}}.get(side, set())
     elif market in {"total de buts", "total goals", "total", "over / under"}:
         group_ids, needs_line = {17, 18}, True
-        type_ids = {9, 7} if outcome in {"over", "plus"} else {10, 8} if outcome in {"under", "moins"} else set()
+        over_types, under_types = {9, 7}, {10, 8}
+        if match.get("REAL"):
+            # Les totaux quart du pré-match réel vivent dans G99/T3827-3828,
+            # absents du direct et du monde virtuel.
+            group_ids.add(99)
+            over_types.add(3827)
+            under_types.add(3828)
+        type_ids = (over_types if outcome in {"over", "plus"}
+                    else under_types if outcome in {"under", "moins"} else set())
     elif market in {"pair / impair", "parity"}:
         group_ids = {74, 75}
         type_ids = {1, 4, 180} if outcome in {"even", "pair"} else {2, 5, 181} if outcome in {"odd", "impair"} else set()

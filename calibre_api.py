@@ -11,6 +11,7 @@ from __future__ import annotations
 import datetime as dt
 import difflib
 import json
+import math
 import os
 import re
 import threading
@@ -235,18 +236,92 @@ def _resolve_team(source_name: Any, source_alt_name: Any, roster: list[dict[str,
     return dict(best)
 
 
-def _decimal_odds(match: dict[str, Any]) -> dict[str, float]:
-    odds = {}
-    for entry in match.get("E") or []:
-        if not isinstance(entry, dict) or entry.get("G") != 1:
+# Every market the real feed publishes, keyed by its Relay G/T identity.
+# The third flag marks the CALIBRE keys that carry a signed line: handicap
+# lines keep the bookmaker sign, totals are always quoted as positive lines.
+_FEED_MARKETS: dict[tuple[int, int], tuple[str, bool, bool]] = {
+    (1, 1): ("W1", False, False),
+    (1, 2): ("X", False, False),
+    (1, 3): ("W2", False, False),
+    # Double chance is published as G=8/T=4-6; some feeds alias it on G=3.
+    (8, 4): ("1X", False, False),
+    (8, 5): ("12", False, False),
+    (8, 6): ("X2", False, False),
+    (3, 4): ("1X", False, False),
+    (3, 5): ("12", False, False),
+    (3, 6): ("X2", False, False),
+    (19, 180): ("BTTS-OUI", False, False),
+    (19, 181): ("BTTS-NON", False, False),
+    (20, 180): ("BTTS-OUI", False, False),
+    (20, 181): ("BTTS-NON", False, False),
+    # Total goals: G=17 (line feed) / G=18 (alias), line in P.
+    (17, 9): ("TO", True, False),
+    (17, 10): ("TU", True, False),
+    (18, 9): ("TO", True, False),
+    (18, 10): ("TU", True, False),
+    # Team totals: home on G=15/T=11-12, away on G=62/T=13-14.
+    (15, 11): ("IT1O", True, False),
+    (15, 12): ("IT1U", True, False),
+    (62, 13): ("IT2O", True, False),
+    (62, 14): ("IT2U", True, False),
+    # Main Asian handicap (G=2) and its quarter-line twin (G=2854).
+    (2, 7): ("H1", True, True),
+    (2, 8): ("H2", True, True),
+    (2854, 3829): ("H1", True, True),
+    (2854, 3830): ("H2", True, True),
+    # Alternate quarter/half total lines.
+    (99, 3827): ("TO", True, False),
+    (99, 3828): ("TU", True, False),
+}
+
+
+def _format_line(value: float, signed: bool) -> str:
+    rounded = round(float(value), 2)
+    if abs(rounded - round(rounded)) < 1e-9:
+        text = str(int(round(rounded)))
+    else:
+        text = f"{rounded:g}"
+    if signed and rounded > 0:
+        text = f"+{text}"
+    return text
+
+
+def _book_odds(match: dict[str, Any]) -> dict[str, float]:
+    """Map every published feed quote to the CALIBRE `cotes` key it prices.
+
+    CALIBRE prices a market only when it receives that market's odds, so the
+    adapter forwards the whole book (1X2, double chance, totals, team totals,
+    BTTS, handicap and quarter lines) instead of the 1X2 trio alone. Parity
+    and exact score are not published by the feed and stay model-priced.
+    """
+    odds: dict[str, float] = {}
+    seen: set[tuple[str, float]] = set()
+    for container in ("AE", "E"):
+        rows = match.get(container)
+        if not isinstance(rows, list):
             continue
-        key = {"1": "W1", "2": "X", "3": "W2"}.get(str(entry.get("T")))
-        try:
-            value = float(entry.get("C"))
-        except (TypeError, ValueError):
-            continue
-        if key and value > 1:
-            odds[key] = value
+        for item in rows:
+            if not isinstance(item, dict):
+                continue
+            try:
+                group = int(item.get("G", -1))
+                type_id = int(item.get("T", -1))
+                price = float(item.get("C"))
+                line = float(item.get("P") or 0.0)
+            except (TypeError, ValueError):
+                continue
+            key_info = _FEED_MARKETS.get((group, type_id))
+            if not key_info or price <= 1 or not math.isfinite(price):
+                continue
+            prefix, carries_line, signed = key_info
+            key = f"{prefix}({_format_line(line, signed)})" if carries_line else prefix
+            # The first container and the first group win: AE precedes E and
+            # G=8 precedes the legacy G=3 alias.
+            marker = (key, round(line, 2) if carries_line else 0.0)
+            if marker in seen:
+                continue
+            seen.add(marker)
+            odds[key] = price
     return odds
 
 
@@ -291,7 +366,7 @@ def prepare_match(match: dict[str, Any]) -> dict[str, Any]:
         "domicile": home_name,
         "exterieur": away_name,
         "ligue_id": league_id,
-        "cotes": _decimal_odds(match),
+        "cotes": _book_odds(match),
         "marches": ["1x2", "double_chance", "total_buts", "total_equipe_domicile",
                     "total_equipe_exterieure", "les_deux_equipes_marquent", "handicap",
                     "pair_impair", "score_exact"],

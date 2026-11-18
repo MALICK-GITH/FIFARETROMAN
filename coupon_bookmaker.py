@@ -151,6 +151,12 @@ TEAM_TOTAL_TYPES = {
     ("tt_away", "UNDER"): 14,
 }
 
+# Lignes quart du pré-match réel : la plateforme les publie avec leur propre
+# identifiant (total G=99 T=3827/3828, handicap G=2854 T=3829/3830) et non
+# comme une ligne décimale des types standard. SaveCoupon attend cet
+# identifiant : sans lui, la cote existe dans le flux mais reste introuvable.
+QUARTER_LINE_TYPES = {9: 3827, 10: 3828, 7: 3829, 8: 3830}
+
 
 class CouponBuildError(ValueError):
     """Erreur de construction d'un coupon à partir des sélections locales."""
@@ -304,6 +310,10 @@ def selections_from_picks(picks: Iterable[Any]) -> Tuple[List[Dict[str, Any]], L
             "type": int(leg["type"]),
             "param": float(leg["param"]),
             "coef": coef,
+            # Les noms servent au monde réel : un match qui commence change
+            # d'identifiant dans le flux, pas de nom (voir _ladder_quote).
+            "home": home,
+            "away": away,
         })
     return selections, errors
 
@@ -455,12 +465,28 @@ class CouponManager:
             type_id = int(selection["type"])
             param = float(selection["param"])
             live_price = odds_map.get(game_id, {}).get((type_id, param))
+            if live_price is None and self.is_real:
+                # Une jambe quart (2.25, 2.75, 3.25…) est rangée dans le flux
+                # sous son propre type : on reprend ce type pour que le code
+                # porte le marché réellement proposé par le bookmaker.
+                twin = QUARTER_LINE_TYPES.get(type_id)
+                twin_price = (odds_map.get(game_id, {}).get((twin, param))
+                              if twin is not None else None)
+                if twin_price is not None and twin_price > 1:
+                    type_id, live_price = twin, twin_price
+            if (live_price is None or live_price <= 1) and self.is_real:
+                # Le flux ne publie qu'une ligne par marché et retire le match
+                # avant le coup d'envoi : la fiche complète du match donne la
+                # ligne exacte, y compris après le passage en direct.
+                live_price, type_id, game_id = self._ladder_quote(
+                    game_id, type_id, param, selection)
+            label = self._leg_label(selection, game_id)
             if require_live_price and (live_price is None or live_price <= 1):
-                missing.append(f"{game_id} (T{type_id}/P{param:+g})")
+                missing.append(f"{label} (T{type_id}/P{param:+g})")
                 continue
             coef = live_price if live_price and live_price > 1 else selection.get("coef")
             if coef is None or float(coef) <= 1:
-                missing.append(f"{game_id} (T{type_id}/P{param:+g})")
+                missing.append(f"{label} (T{type_id}/P{param:+g})")
                 continue
             prepared.append({
                 "game_id": game_id,
@@ -469,6 +495,61 @@ class CouponManager:
                 "coef": float(coef),
             })
         return prepared, missing
+
+    @staticmethod
+    def _leg_label(selection: Dict[str, Any], game_id: int) -> str:
+        """Nom lisible d'une jambe, pour un message qui parle au parieur."""
+        home = str(selection.get("home") or "").strip()
+        away = str(selection.get("away") or "").strip()
+        if home and away:
+            return f"{home} – {away} [{game_id}]"
+        return str(game_id)
+
+    def _ladder_quote(
+        self,
+        game_id: int,
+        type_id: int,
+        param: float,
+        selection: Dict[str, Any],
+    ) -> Tuple[Optional[float], int, int]:
+        """Cote d'une ligne absente du flux, lue dans la fiche complète du match.
+
+        Le flux ``games1x2`` n'expose qu'une ligne par marché et cesse de
+        publier le match une vingtaine de minutes avant le coup d'envoi. La
+        fiche ``gameEvents`` garde toutes les lignes ; une fois le match lancé,
+        la plateforme lui donne un identifiant de direct différent, retrouvé
+        par les noms d'équipes (le seul repère stable du suivi).
+        """
+        try:
+            import sport_reel
+        except Exception:  # pragma: no cover - dépendance locale du site
+            return None, type_id, game_id
+
+        candidates: List[Tuple[int, Optional[bool]]] = [(game_id, None)]
+        try:
+            live_id = sport_reel.find_live_match(
+                selection.get("home"), selection.get("away"))
+        except Exception:  # pragma: no cover - réseau
+            live_id = None
+        if live_id is not None and int(live_id) != int(game_id):
+            candidates.append((int(live_id), True))
+
+        twins = (type_id, QUARTER_LINE_TYPES.get(type_id))
+        for candidate_id, live in candidates:
+            try:
+                rows = sport_reel.fetch_real_ladder(candidate_id, live=live)
+            except Exception:  # pragma: no cover - réseau
+                rows = {}
+            for twin in twins:
+                if twin is None:
+                    continue
+                price = rows.get((twin, param))
+                if price is not None and price > 1:
+                    if candidate_id != game_id:
+                        # Le code porte l'identifiant du direct : le Kind suit.
+                        self.real_match_kinds[candidate_id] = 1
+                    return price, twin, candidate_id
+        return None, type_id, game_id
 
     @staticmethod
     def _is_price_error(message: str) -> bool:
@@ -571,7 +652,9 @@ class CouponManager:
                 errors.append(f"sélection {index} : cote invalide")
             else:
                 base.append({"game_id": game_id, "type": type_id,
-                             "param": float(param), "coef": coef})
+                             "param": float(param), "coef": coef,
+                             "home": selection.get("home"),
+                             "away": selection.get("away")})
         if errors:
             return _failure("Sélections invalides : " + " ; ".join(errors),
                             bookmaker=self.bookmaker, partner=self.partner)
@@ -581,10 +664,16 @@ class CouponManager:
             prepared, missing = self._apply_live_odds(
                 base, self.fetch_live_odds(), require_live_price=self.is_real)
             if missing:
-                context = ("Cote de football réel introuvable ou non actualisée pour : "
-                           if self.is_real else "Cote indisponible pour : ")
+                if self.is_real:
+                    return _failure(
+                        "Aucune cote publiée à cet instant pour : "
+                        + ", ".join(missing)
+                        + ". Le bookmaker suspend ses cotes avant le coup d'envoi : "
+                          "relancez la création une fois le match lancé (il est "
+                          "alors recoté en direct) ou remplacez ce match.",
+                        bookmaker=self.bookmaker, partner=self.partner)
                 return _failure(
-                    context + ", ".join(missing)
+                    "Cote indisponible pour : " + ", ".join(missing)
                     + ". Relancez la génération du coupon.",
                     bookmaker=self.bookmaker, partner=self.partner)
             coupon_type = 2 if len(prepared) > 1 else 1

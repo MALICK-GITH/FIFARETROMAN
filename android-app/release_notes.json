@@ -1,4 +1,8 @@
 {
+  "1.5.62": [
+    "La fiche d’un match réel raconte désormais le match : feuille de match minute par minute (buts, cartons, changements, VAR) avec le score à chaque but",
+    "Deux nouvelles lectures du match réel : le momentum montre l’équipe qui pousse, et le plan de tir place chaque tir sur le terrain avec sa qualité (xG)"
+  ],
   "1.5.61": [
     "Une prédiction CALIBRE individuelle demande confirmation avant le premier essai ou le débit d’un crédit",
     "Le crédit est débité une seule fois après une analyse CALIBRE réussie; les consultations déjà autorisées ne sont pas refacturées"

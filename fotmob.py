@@ -1,7 +1,9 @@
 """Complément statistique FotMob — lecture seule.
 
 Rôle : retrouver un match du flux 1xPlatform chez FotMob et rapporter ce
-que le flux ne donne pas : xG, compositions et confrontations.
+que le flux ne donne pas : xG, compositions, confrontations, et — dans le
+même téléchargement de `matchDetails` — la feuille de match, les tirs avec
+leur xG individuel et le momentum minute par minute.
 
 Principes :
 - aucune écriture, aucun état partagé sur disque ;
@@ -286,6 +288,143 @@ def _h2h(content):
     return history
 
 
+def _clock(minute, added=None):
+    """Minute lisible : « 45 + 2 » quand le temps additionnel existe."""
+    if added:
+        try:
+            return f"{int(minute)} + {int(added)}"
+        except (TypeError, ValueError):
+            return str(minute or "")
+    try:
+        return str(int(minute))
+    except (TypeError, ValueError):
+        return str(minute or "")
+
+
+def _timeline(content):
+    """Faits du match, du coup d'envoi à la fin, dans l'ordre chronologique.
+
+    Seuls les faits qui racontent le score sont gardés : buts, cartons,
+    remplacements et interventions de la VAR. Les mentions « mi-temps » et
+    « temps additionnel » sont écartées, elles n'apportent rien.
+    """
+    events = (((content.get("matchFacts") or {}).get("events") or {})
+              .get("events") or [])
+    rows = []
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        kind = str(event.get("type") or "")
+        side = "home" if event.get("isHome") is True else (
+            "away" if event.get("isHome") is False else "")
+        player = str((event.get("player") or {}).get("name") or "").strip()
+        minute = _clock(event.get("time"), event.get("overloadTime"))
+        if kind == "Goal":
+            rows.append({"minute": minute,
+                         "kind": "own_goal" if event.get("ownGoal") else "goal",
+                         "side": side, "player": player, "detail": "",
+                         "home_score": event.get("homeScore"),
+                         "away_score": event.get("awayScore")})
+        elif kind == "Card":
+            card = str(event.get("card") or "").lower()
+            rows.append({"minute": minute,
+                         "kind": "red" if "red" in card else "yellow",
+                         "side": side, "player": player, "detail": "",
+                         "home_score": event.get("homeScore"),
+                         "away_score": event.get("awayScore")})
+        elif kind == "Substitution":
+            swap = event.get("swap") or []
+            names = [str((item or {}).get("name") or "").strip()
+                     for item in swap[:2]]
+            if not any(names):
+                continue
+            rows.append({"minute": minute, "kind": "sub", "side": side,
+                         "player": names[0],
+                         "detail": names[1] if len(names) > 1 else "",
+                         "home_score": event.get("homeScore"),
+                         "away_score": event.get("awayScore")})
+        elif kind == "VAR":
+            rows.append({"minute": minute, "kind": "var", "side": side,
+                         "player": player, "detail": "",
+                         "home_score": event.get("homeScore"),
+                         "away_score": event.get("awayScore")})
+    return rows[-40:]
+
+
+def _shots(content, header):
+    """Chaque tir du match, avec sa position et son xG individuel.
+
+    Les coordonnées FotMob sont en mètres : `x` avance vers le but adverse
+    (0 = son propre but, 105 = ligne de but adverse), `y` traverse le
+    terrain (0 = une touche, 68 = l'autre). Le rendu qui les exploite fait
+    la conversion ; ici on transmet les mètres bruts.
+    """
+    teams = (header.get("teams") or [])[:2]
+    if len(teams) < 2:
+        return None
+    home_id, away_id = teams[0].get("id"), teams[1].get("id")
+    payload = content.get("shotmap") or {}
+    raw = ((payload.get("Periods") or {}).get("All")
+           or payload.get("shots") or [])
+    rows = []
+    for shot in raw:
+        if not isinstance(shot, dict):
+            continue
+        team = shot.get("teamId")
+        side = "home" if team == home_id else ("away" if team == away_id else "")
+        if not side:
+            continue
+        try:
+            x = float(shot.get("x"))
+            y = float(shot.get("y"))
+        except (TypeError, ValueError):
+            continue
+        try:
+            xg = round(float(shot.get("expectedGoals") or 0.0), 3)
+        except (TypeError, ValueError):
+            xg = 0.0
+        rows.append({
+            "side": side,
+            "x": round(x, 1),
+            "y": round(y, 1),
+            "xg": xg,
+            "minute": _clock(shot.get("min"), shot.get("minAdded")),
+            "player": str(shot.get("playerName") or "").strip(),
+            "result": str(shot.get("eventType") or ""),
+            "situation": str(shot.get("situation") or ""),
+            "body": str(shot.get("shotType") or ""),
+            "on_target": bool(shot.get("isOnTarget")),
+            "blocked": bool(shot.get("isBlocked")),
+            "inside_box": bool(shot.get("isFromInsideBox")),
+        })
+    return rows or None
+
+
+def _momentum(content):
+    """Pression minute par minute : valeur positive pour le domicile.
+
+    FotMob renvoie une valeur entre -100 et +100 par minute. En dessous de
+    dix minutes exploitables on préfère ne rien dire : un direct qui vient
+    de commencer n'a pas encore de tendance.
+    """
+    payload = content.get("momentum")
+    if not isinstance(payload, dict):
+        return None
+    raw = ((payload.get("main") or {}).get("data")) or []
+    points = []
+    for point in raw:
+        if not isinstance(point, dict):
+            continue
+        try:
+            minute = float(point.get("minute"))
+            value = float(point.get("value"))
+        except (TypeError, ValueError):
+            continue
+        points.append({"minute": round(minute, 1),
+                       "value": max(-100, min(100, round(value)))})
+    return points if len(points) >= 10 else None
+
+
 def enrich(home, away, kickoff):
     """Bloc FotMob prêt à afficher, ou None pour ne rien ajouter."""
     found = find_match(home, away, kickoff)
@@ -306,8 +445,12 @@ def enrich(home, away, kickoff):
         "stats": _stat_groups(content),
         "lineups": _lineups(content),
         "h2h": _h2h(content),
+        "timeline": _timeline(content),
+        "shots": _shots(content, header),
+        "momentum": _momentum(content),
     }
-    if not (block["xg"] or block["stats"] or block["lineups"] or block["h2h"]):
+    if not (block["xg"] or block["stats"] or block["lineups"] or block["h2h"]
+            or block["timeline"] or block["shots"] or block["momentum"]):
         return None
     return block
 

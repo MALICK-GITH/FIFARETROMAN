@@ -113,7 +113,8 @@ class SelectionMappingTests(unittest.TestCase):
                             market_key="parity", side="PAIR", line=None, book_odds=1.9),
         ]
         selections, errors = cb.selections_from_picks(picks)
-        self.assertEqual(selections, [{"game_id": 123, "type": 1, "param": 0.0, "coef": 1.8}])
+        self.assertEqual(selections, [{"game_id": 123, "type": 1, "param": 0.0,
+                                       "coef": 1.8, "home": "A", "away": "B"}])
         self.assertEqual(len(errors), 2)
         self.assertTrue(any("identifiant" in error for error in errors))
         self.assertTrue(any("non compatible" in error for error in errors))
@@ -177,6 +178,7 @@ class TeamTotalConversionTests(unittest.TestCase):
         self.assertTrue(result["success"])
         self.assertEqual(mocked.call_args.args[0], [{
             "game_id": 777, "type": 11, "param": 1.5, "coef": 1.62,
+            "home": "A", "away": "B",
         }])
 
 
@@ -281,6 +283,38 @@ class CouponManagerTests(unittest.TestCase):
         self.assertFalse(result["success"])
         self.assertIn("Cote indisponible", result["error"])
 
+    def test_quarter_total_finds_its_feed_type_in_real_coupons(self):
+        def handler(url, payload):
+            if url.endswith("/SaveCoupon"):
+                return FakeResponse({"Success": True, "Value": "QUART"})
+            return FakeResponse({"Success": True, "Value": {"Events": [{}]}})
+
+        session = FakeSession(handler=handler)
+        manager = cb.CouponManager("888starz", session=session, is_real=True)
+        manager.hosts = ["https://fake"]
+        with patch.object(manager, "fetch_live_odds", return_value={
+            771488996: {(3827, 2.75): 1.81},
+        }):
+            result = manager.generate_coupon([
+                {"game_id": 771488996, "type": 9, "param": 2.75, "coef": 1.853}])
+
+        self.assertTrue(result["success"])
+        payload = next(call[2] for call in session.calls
+                       if call[1].endswith("/SaveCoupon"))
+        self.assertEqual(payload["Events"][0]["Type"], 3827)
+        self.assertEqual(payload["Events"][0]["Param"], 2.75)
+        self.assertEqual(payload["Events"][0]["Coef"], 1.81)
+        self.assertEqual(payload["Events"][0]["Kind"], 3)
+
+    def test_quarter_line_stays_standard_in_the_virtual_world(self):
+        manager = cb.CouponManager("888starz", session=FakeSession())
+        prepared, missing = manager._apply_live_odds(
+            [{"game_id": 111, "type": 9, "param": 2.75, "coef": 1.90}],
+            {111: {(3827, 2.75): 1.81}}, require_live_price=False)
+        self.assertEqual(missing, [])
+        self.assertEqual(prepared[0]["type"], 9)
+        self.assertEqual(prepared[0]["coef"], 1.90)
+
     def test_price_changed_triggers_one_fresh_odds_retry(self):
         state = {"save": 0}
 
@@ -332,6 +366,94 @@ class CouponManagerTests(unittest.TestCase):
         odds = cb._odds_map_from_payload(payload)
         self.assertEqual(odds[987][(9, 2.5)], 1.72)
         self.assertEqual(odds[987][(10, 2.5)], 2.05)
+
+
+class RealLadderPricingTests(unittest.TestCase):
+    """Le flux ne publie qu'une ligne par marché : la fiche du match complète."""
+
+    def _manager(self, session, **kwargs):
+        manager = cb.CouponManager("888starz", session=session, **kwargs)
+        manager.hosts = ["https://fake"]
+        return manager
+
+    def test_absent_line_is_priced_from_the_full_match_ladder(self):
+        import sport_reel
+
+        session = FakeSession(handler=coupon_handler)
+        manager = self._manager(session, is_real=True)
+        selection = {"game_id": 111, "type": 9, "param": 3.5, "coef": 1.70,
+                     "home": "A", "away": "B"}
+        with patch.object(manager, "fetch_live_odds", return_value={}), \
+                patch.object(sport_reel, "find_live_match", return_value=None), \
+                patch.object(sport_reel, "fetch_real_ladder",
+                             return_value={(9, 3.5): 1.76}):
+            result = manager.generate_coupon([selection])
+
+        self.assertTrue(result["success"])
+        payload = next(call[2] for call in session.calls
+                       if call[1].endswith("/SaveCoupon"))
+        self.assertEqual(payload["Events"][0]["GameId"], 111)
+        self.assertEqual(payload["Events"][0]["Kind"], 3)
+        self.assertEqual(payload["Events"][0]["Type"], 9)
+        self.assertEqual(payload["Events"][0]["Coef"], 1.76)
+
+    def test_started_match_is_repriced_on_its_live_game(self):
+        import sport_reel
+
+        session = FakeSession(handler=coupon_handler)
+        manager = self._manager(session, is_real=True)
+        selection = {"game_id": 771488996, "type": 9, "param": 2.75,
+                     "coef": 1.853, "home": "El Salvador", "away": "Saint Martin"}
+        with patch.object(manager, "fetch_live_odds", return_value={}), \
+                patch.object(sport_reel, "find_live_match", return_value=771866144), \
+                patch.object(sport_reel, "fetch_real_ladder",
+                             side_effect=[{}, {(3827, 2.75): 1.98}]) as ladder:
+            result = manager.generate_coupon([selection])
+
+        self.assertTrue(result["success"])
+        self.assertEqual(ladder.call_args_list[0].args[0], 771488996)
+        self.assertEqual(ladder.call_args_list[1].args, (771866144,))
+        self.assertTrue(ladder.call_args_list[1].kwargs["live"])
+        payload = next(call[2] for call in session.calls
+                       if call[1].endswith("/SaveCoupon"))
+        event = payload["Events"][0]
+        self.assertEqual(event["GameId"], 771866144)
+        self.assertEqual(event["Kind"], 1)
+        self.assertEqual(event["Type"], 3827)
+        self.assertEqual(event["Param"], 2.75)
+        self.assertEqual(event["Coef"], 1.98)
+
+    def test_virtual_coupon_never_reads_the_real_ladder(self):
+        import sport_reel
+
+        manager = cb.CouponManager("888starz", session=FakeSession())
+        manager.hosts = ["https://fake"]
+        with patch.object(manager, "fetch_live_odds", return_value={}), \
+                patch.object(sport_reel, "find_live_match",
+                             side_effect=AssertionError("monde réel appelé")), \
+                patch.object(sport_reel, "fetch_real_ladder",
+                             side_effect=AssertionError("monde réel appelé")):
+            result = manager.generate_coupon(
+                [{"game_id": 111, "type": 9, "param": 2.75, "coef": 1.90}])
+        self.assertFalse(result["success"])
+        # Les deux fonctions réelles lèvent si elles sont appelées : aucune
+        # ne doit l'être pour un coupon FIFA.
+        self.assertIsNone(result["code"])
+
+    def test_real_failure_names_the_match_and_the_suspension(self):
+        import sport_reel
+
+        manager = cb.CouponManager("888starz", session=FakeSession(), is_real=True)
+        manager.hosts = ["https://fake"]
+        with patch.object(manager, "fetch_live_odds", return_value={}), \
+                patch.object(sport_reel, "find_live_match", return_value=None), \
+                patch.object(sport_reel, "fetch_real_ladder", return_value={}):
+            result = manager.generate_coupon(
+                [{"game_id": 771488996, "type": 11, "param": 1.5, "coef": 1.52,
+                  "home": "El Salvador", "away": "Saint Martin"}])
+        self.assertFalse(result["success"])
+        self.assertIn("El Salvador – Saint Martin [771488996]", result["error"])
+        self.assertIn("suspend", result["error"])
 
 
 class ColdbetParipesaTests(unittest.TestCase):
@@ -439,6 +561,7 @@ class HighLevelEntryPointTests(unittest.TestCase):
         self.assertTrue(result["success"])
         self.assertEqual(mocked.call_args.args[0], [{
             "game_id": 321, "type": 1, "param": 0.0, "coef": 1.85,
+            "home": "Real Madrid", "away": "Bayern",
         }])
 
     def test_picks_are_converted_before_calling_the_manager(self):
@@ -453,6 +576,7 @@ class HighLevelEntryPointTests(unittest.TestCase):
         selections = mocked.call_args.args[0]
         self.assertEqual(selections, [{
             "game_id": 555, "type": 1, "param": 0.0, "coef": 1.77,
+            "home": "A", "away": "B",
         }])
 
     def test_unsupported_pick_blocks_the_whole_coupon(self):

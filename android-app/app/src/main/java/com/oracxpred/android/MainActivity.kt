@@ -1151,8 +1151,15 @@ class MainActivity : Activity() {
         return row
     }
 
-    private fun worldChip(text: String, world: String, accent: Int, ink: Int): LinearLayout {
-        val selected = feedWorld == world
+    private fun worldChip(
+        text: String,
+        world: String,
+        accent: Int,
+        ink: Int,
+        selectedWorld: String = feedWorld,
+        onPick: (String) -> Unit = { switchFeedWorld(it) }
+    ): LinearLayout {
+        val selected = selectedWorld == world
         val chip = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -1160,8 +1167,9 @@ class MainActivity : Activity() {
             background = if (selected) roundedFill(accent, 999) else GradientDrawable()
             isClickable = true
             isFocusable = true
-            contentDescription = "Afficher $text"
-            setOnClickListener { switchFeedWorld(world) }
+            isSelected = selected
+            contentDescription = text + if (selected) ", sélectionné" else ""
+            setOnClickListener { onPick(world) }
             tactile(0.97f)
         }
         chip.addView(View(this).apply { background = roundedFill(accent, 999) },
@@ -2537,6 +2545,26 @@ class MainActivity : Activity() {
             }
         }
 
+        // Le récit du match : l'ordre des faits compte plus que leur nombre,
+        // donc la feuille passe avant les compositions.
+        val timeline = block.optJSONArray("timeline") ?: JSONArray()
+        if (timeline.length() > 0) {
+            renderFotmobTimeline(timeline)
+            rendered = true
+        }
+
+        val momentum = block.optJSONArray("momentum") ?: JSONArray()
+        if (momentum.length() > 0) {
+            renderFotmobMomentum(momentum, home, away)
+            rendered = true
+        }
+
+        val shots = block.optJSONArray("shots") ?: JSONArray()
+        if (shots.length() > 0) {
+            renderFotmobShots(shots, home, away)
+            rendered = true
+        }
+
         val lineups = block.optJSONArray("lineups") ?: JSONArray()
         if (lineups.length() >= 2) {
             renderFotmobLineups(block, lineups)
@@ -2593,6 +2621,314 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(0, dp(5), (right / total).toFloat().coerceAtLeast(0.001f)))
         card.addView(bar, fullWidth().also { it.topMargin = dp(8) })
         return card
+    }
+
+    /* ---------------------------------------------------------------------
+     * Feuille de match, momentum et plan de tir.
+     * Trois lectures différentes du même match : ce qui s'est passé, qui
+     * poussait, et d'où sont partis les tirs. Chacune peut manquer seule.
+     * ------------------------------------------------------------------ */
+
+    private fun fotmobEventLabel(kind: String): String = when (kind) {
+        "goal" -> "But"
+        "own_goal" -> "CSC"
+        "yellow" -> "Jaune"
+        "red" -> "Rouge"
+        "sub" -> "Changement"
+        "var" -> "VAR"
+        else -> kind.replace('_', ' ').replaceFirstChar { it.uppercase() }
+    }
+
+    private fun fotmobEventColor(kind: String): Int = when (kind) {
+        "goal", "own_goal" -> WHITE
+        "yellow" -> WARN
+        "red" -> DANGER
+        else -> MUTED
+    }
+
+    private fun renderFotmobTimeline(rows: JSONArray) {
+        content.addView(realSectionTitle("Feuille de match"))
+        val card = cardColumn()
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val extra = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+
+        var homeGoals = 0
+        var awayGoals = 0
+        var total = 0
+        var placed = 0
+        val visibleLimit = 7
+
+        for (index in 0 until rows.length()) {
+            val row = rows.optJSONObject(index) ?: continue
+            val kind = row.optString("kind").trim()
+            val side = row.optString("side").trim()
+            val player = row.optString("player").trim()
+            val detail = row.optString("detail").trim()
+            val minuteText = row.optString("minute").trim().ifEmpty {
+                val raw = row.optDouble("minute", Double.NaN)
+                if (raw.isNaN()) "" else raw.toInt().toString()
+            }
+            if (kind.isEmpty() && player.isEmpty()) continue
+
+            val goal = kind == "goal" || kind == "own_goal"
+            if (goal) {
+                // Un CSC crédite le camp opposé au joueur qui le marque.
+                val scorerSide = if (kind == "own_goal") {
+                    if (side == "home") "away" else "home"
+                } else side
+                if (scorerSide == "home") homeGoals++ else awayGoals++
+            }
+
+            val line = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(7), 0, dp(7))
+            }
+
+            val stripeColor = when {
+                goal && kind == "own_goal" -> DANGER
+                side == "home" -> REAL_ACCENT
+                side == "away" -> Color.rgb(122, 160, 255)
+                else -> LINE
+            }
+            line.addView(View(this).apply { setBackgroundColor(stripeColor) },
+                LinearLayout.LayoutParams(dp(3), dp(16)).apply { rightMargin = dp(9) })
+
+            line.addView(label(if (minuteText.isEmpty()) "—" else "${minuteText.trimEnd('\'')}'", 11f, MUTED, bold = true).apply {
+                gravity = Gravity.RIGHT or Gravity.CENTER_VERTICAL
+            }, LinearLayout.LayoutParams(dp(32), -2).apply { rightMargin = dp(9) })
+
+            val text = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            val head = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            if (kind.isNotEmpty()) {
+                head.addView(label(fotmobEventLabel(kind), 11f, fotmobEventColor(kind), bold = true).apply {
+                    setPadding(0, 0, dp(6), 0)
+                })
+            }
+            if (player.isNotEmpty()) {
+                head.addView(label(player, 12f, WHITE).apply {
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+            } else {
+                head.addView(View(this), LinearLayout.LayoutParams(0, -2, 1f))
+            }
+            text.addView(head, fullWidth())
+            if (detail.isNotEmpty()) {
+                val detailText = if (kind == "sub") "Sortie : $detail" else detail
+                text.addView(label(detailText, 10f, MUTED).apply {
+                    maxLines = 2
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                }, fullWidth().also { it.topMargin = dp(2) })
+            }
+            line.addView(text, LinearLayout.LayoutParams(0, -2, 1f))
+
+            if (goal) {
+                line.addView(label("$homeGoals–$awayGoals", 10f, WHITE, bold = true).apply {
+                    setPadding(dp(7), dp(2), dp(7), dp(2))
+                    background = roundedFill(SOFT, 7)
+                }, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(8) })
+            }
+
+            val spoken = buildString {
+                if (minuteText.isNotEmpty()) append("${minuteText.trimEnd('\'')}e minute, ")
+                append(fotmobEventLabel(kind))
+                if (player.isNotEmpty()) append(", $player")
+                if (goal) append(", $homeGoals à $awayGoals")
+                if (detail.isNotEmpty()) append(", $detail")
+            }
+            line.contentDescription = spoken
+
+            val target = if (placed < visibleLimit) body else extra
+            if (placed > 0) {
+                target.addView(View(this).apply { setBackgroundColor(LINE) },
+                    LinearLayout.LayoutParams(-1, dp(1)))
+            }
+            target.addView(line, fullWidth())
+            placed++
+            total++
+        }
+
+        if (total == 0) return
+        card.addView(body, fullWidth())
+        card.addView(extra, fullWidth())
+
+        if (total > visibleLimit) {
+            val toggleText = label("Tous les faits du match", 12f, WHITE, bold = true)
+            val chevron = label("▾", 13f, MUTED, bold = true)
+            val toggle = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(12), dp(11), dp(12), dp(11))
+                background = softBox(12)
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    val open = extra.visibility != View.VISIBLE
+                    extra.visibility = if (open) View.VISIBLE else View.GONE
+                    toggleText.text = if (open) "Réduire la feuille de match" else "Tous les faits du match"
+                    chevron.text = if (open) "▴" else "▾"
+                }
+            }
+            toggle.addView(toggleText, LinearLayout.LayoutParams(0, -2, 1f))
+            toggle.addView(chevron)
+            card.addView(toggle, fullWidth().also { it.topMargin = dp(10) })
+        }
+        content.addView(card, fullWidth().also { it.bottomMargin = dp(4) })
+    }
+
+    private fun renderFotmobMomentum(rows: JSONArray, home: String, away: String) {
+        val values = ArrayList<Pair<Float, Float>>()
+        for (index in 0 until rows.length()) {
+            val point = rows.optJSONObject(index) ?: continue
+            val minute = point.optDouble("minute", Double.NaN)
+            val value = point.optDouble("value", Double.NaN)
+            if (minute.isNaN() || value.isNaN()) continue
+            values.add(minute.toFloat() to value.toFloat())
+        }
+        if (values.size < 10) return
+        values.sortBy { it.first }
+
+        content.addView(realSectionTitle("Momentum"))
+        val card = cardColumn()
+
+        card.addView(MomentumView(this).apply {
+            homeColor = REAL_ACCENT
+            awayColor = Color.rgb(122, 160, 255)
+            surfaceColor = SOFT
+            lineColor = LINE
+            setPoints(values)
+        }, fullWidth())
+
+        // Parts de temps fortes : au-dessus de +10 pour l'un, sous −10 pour
+        // l'autre. Le seuil évite de compter un frémissement comme une vague.
+        var homeStrong = 0
+        var awayStrong = 0
+        for ((_, value) in values) {
+            if (value >= 10f) homeStrong++
+            if (value <= -10f) awayStrong++
+        }
+        val strong = (homeStrong + awayStrong).coerceAtLeast(1)
+        val homePercent = Math.round(homeStrong * 100f / strong)
+        val awayPercent = Math.max(0, 100 - homePercent)
+
+        fun momentChip(name: String, percent: Int, color: Int): LinearLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            background = roundedFill(SOFT, 999)
+            addView(View(this@MainActivity).apply {
+                background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(color) }
+            }, LinearLayout.LayoutParams(dp(7), dp(7)).apply { rightMargin = dp(5) })
+            addView(label(name, 10f, MUTED, bold = true).apply {
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(label("$percent %", 10f, WHITE, bold = true).apply { setPadding(dp(5), 0, 0, 0) })
+        }
+        val legend = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        legend.addView(momentChip(home, homePercent, REAL_ACCENT),
+            LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6) })
+        legend.addView(momentChip(away, awayPercent, Color.rgb(122, 160, 255)),
+            LinearLayout.LayoutParams(0, -2, 1f))
+        card.addView(legend, fullWidth().also { it.topMargin = dp(10) })
+
+        val axis = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(8), dp(4), dp(8), 0)
+        }
+        axis.addView(label("0'", 9f, MUTED), LinearLayout.LayoutParams(0, -2, 1f))
+        axis.addView(label("${values.last().first.toInt()}'", 9f, MUTED).apply { gravity = Gravity.RIGHT },
+            LinearLayout.LayoutParams(0, -2, 1f))
+        card.addView(axis, fullWidth())
+        card.addView(label(
+            "Lecture : au-dessus du centre, la pression de $home ; en dessous, celle de $away.",
+            10f, MUTED
+        ).withMargin(top = 6), fullWidth())
+        content.addView(card, fullWidth().also { it.bottomMargin = dp(4) })
+    }
+
+    private fun renderFotmobShots(rows: JSONArray, home: String, away: String) {
+        val bySide = LinkedHashMap<String, MutableList<ShotMapView.Shot>>()
+        bySide["home"] = ArrayList()
+        bySide["away"] = ArrayList()
+        for (index in 0 until rows.length()) {
+            val row = rows.optJSONObject(index) ?: continue
+            val side = row.optString("side").trim()
+            val bucket = bySide[side] ?: continue
+            val x = row.optDouble("x", Double.NaN)
+            val y = row.optDouble("y", Double.NaN)
+            if (x.isNaN() || y.isNaN()) continue
+            val result = row.optString("result").trim().lowercase(java.util.Locale.ROOT)
+            bucket.add(
+                ShotMapView.Shot(
+                    x = x.toFloat(),
+                    y = y.toFloat(),
+                    xg = row.optDouble("xg", 0.0).takeUnless(Double::isNaN)?.toFloat() ?: 0f,
+                    goal = result == "goal" || result == "but",
+                    onTarget = row.optBoolean("on_target") || row.optInt("on_target") == 1
+                )
+            )
+        }
+        if (bySide.values.all { it.isEmpty() }) return
+
+        content.addView(realSectionTitle("Tirs"))
+        for (side in listOf("home", "away")) {
+            val shots = bySide[side] ?: continue
+            if (shots.isEmpty()) continue
+            val name = if (side == "home") home else away
+            val onTarget = shots.count { it.onTarget || it.goal }
+            val totalXg = shots.sumOf { it.xg.toDouble() }
+
+            val card = cardColumn()
+            val head = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            head.addView(label(name, 12f, WHITE, bold = true).apply {
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            head.addView(label(
+                "${shots.size} tirs · $onTarget cadrés · xG ${String.format(java.util.Locale.US, "%.2f", totalXg)}",
+                10f, MUTED, bold = true
+            ))
+            card.addView(head, fullWidth())
+
+            card.addView(ShotMapView(this).apply { setShots(shots) },
+                fullWidth().also { it.topMargin = dp(10) })
+
+            val legend = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(9), 0, 0)
+            }
+            fun shotLegend(filled: Boolean, color: Int, text: String) {
+                legend.addView(View(this).apply {
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        if (filled) setColor(color)
+                        else {
+                            setColor(Color.TRANSPARENT)
+                            setStroke(dp(1).coerceAtLeast(1), Color.WHITE)
+                        }
+                    }
+                }, LinearLayout.LayoutParams(dp(8), dp(8)).apply { rightMargin = dp(5) })
+                legend.addView(label(text, 9f, MUTED, bold = true).apply { setPadding(0, 0, dp(14), 0) })
+            }
+            shotLegend(true, Color.rgb(198, 245, 110), "But")
+            shotLegend(true, Color.WHITE, "Cadré")
+            shotLegend(false, Color.WHITE, "À côté")
+            card.addView(legend, fullWidth())
+
+            content.addView(card, fullWidth().also { it.bottomMargin = dp(4) })
+        }
     }
 
     /** Légende des deux camps, terrain en perspective, puis liste dépliable. */
@@ -4614,6 +4950,19 @@ class MainActivity : Activity() {
         val balanceCard = cardColumn().apply { addView(balanceLabel) }
         content.addView(balanceCard, fullWidth().also { it.bottomMargin = dp(10) })
         tutorialAnchors["coupon.balance"] = balanceCard
+        // Un coupon appartient à un seul monde, comme sur l'accueil : le réel
+        // passe par CALIBRE, le virtuel garde son moteur préféré en mémoire.
+        var couponWorld = lastCouponSettings.optString("world", feedWorld)
+        if (couponWorld != "fifa") couponWorld = "real"
+        var couponVirtualEngine = lastCouponSettings.optString("virtual_engine").let {
+            if (it in listOf("old", "auto", "oracxpred", "master", "pitch", "solana")) it else "auto"
+        }
+        val worldRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            background = softBox(999)
+        }
+        content.addView(worldRow, fullWidth().also { it.bottomMargin = dp(10) })
         if (loggedIn) request("Vérification du solde…", {
             // /api/account/summary expose aussi l'essai gratuit, indispensable
             // pour distinguer un compte autorisé d'un compte sans accès.
@@ -4671,12 +5020,14 @@ class MainActivity : Activity() {
             }
         }
         val form = cardColumn()
-        form.addView(fieldLabel("Famille de ligues"))
+        val leagueGroup = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        leagueGroup.addView(fieldLabel("Famille de ligues"))
         val leagueFamilies = listOf("Toutes" to "Toutes", "Penalty" to "Penalty", "Highscore" to "Highscore", "Rush" to "Rush", "Classic" to "Classic")
         val leagueFamily = spinner(leagueFamilies.map { it.first }, "Famille de ligues")
         leagueFamily.setSelection(leagueFamilies.indexOfFirst { it.second == lastCouponSettings.optString("league", "Toutes") }.coerceAtLeast(0))
-        form.addView(leagueFamily, fullWidth())
-        form.addView(label("Toutes inclut chaque ligue; les autres choix limitent le générateur à cette famille.", 10f, MUTED).withMargin(top = 4))
+        leagueGroup.addView(leagueFamily, fullWidth())
+        leagueGroup.addView(label("Toutes inclut chaque ligue; les autres choix limitent le générateur à cette famille.", 10f, MUTED).withMargin(top = 4))
+        form.addView(leagueGroup)
         form.addView(fieldLabel("Marché"))
         val market = spinner(listOf("Jouables ≥1.50", "Auto", "1X2", "Over / Under", "Pair / Impair", "Score exact",
             "Double chance", "Total individuel domicile", "Total individuel extérieur", "Les deux marquent", "Handicap"), "Marché du coupon")
@@ -4702,25 +5053,67 @@ class MainActivity : Activity() {
         }
         updateMarketControls()
         form.addView(fieldLabel("Moteur"))
-        val engines = listOf("CALIBRE ⚽ · football réel · 9 marchés" to "calibre", "Rapide ⚡ · FIFA virtuel · APIs en parallèle" to "old", "Auto 🧭 · meilleur moteur virtuel par match" to "auto", "Précis 🎯 · ORACXPRED + MASTER" to "oracxpred", "Ultra-rapide 🚀 · consensus maître" to "master", "Pitch Oracle 📊 · modèle par ligue + backtest" to "pitch")
-        val engine = spinner(engines.map { it.first }, "Moteur de prédiction")
-        engine.setSelection(engines.indexOfFirst { it.second == lastCouponSettings.optString("prediction_engine") }.coerceAtLeast(0))
-        form.addView(engine, fullWidth())
-        val engineHelp = label("Mode rapide · interroge les APIs de prédiction en parallèle.", 10f, MUTED).withMargin(top = 4)
+        val realEngines = listOf("CALIBRE ⚽ · football réel · 9 marchés · cotes du flux" to "calibre")
+        val fifaEngines = listOf(
+            "Rapide ⚡ · FIFA virtuel · APIs en parallèle" to "old",
+            "Auto 🧭 · meilleur moteur virtuel par match" to "auto",
+            "Précis 🎯 · ORACXPRED + MASTER" to "oracxpred",
+            "Ultra-rapide 🚀 · consensus maître" to "master",
+            "Pitch Oracle 📊 · modèle par ligue + backtest" to "pitch",
+            "Solana 1X 🧠 · probabilités mesurées · cotes du flux" to "solana"
+        )
+        val engineRealNote = label(realEngines[0].first, 13f, REAL_INK, bold = true).apply {
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            background = roundedFill(REAL_ACCENT, 12)
+        }
+        val engineFifa = spinner(fifaEngines.map { it.first }, "Moteur de prédiction")
+        engineFifa.setSelection(
+            fifaEngines.indexOfFirst { it.second == couponVirtualEngine }.coerceAtLeast(0))
+        form.addView(engineRealNote, fullWidth())
+        form.addView(engineFifa, fullWidth())
+        val engineHelp = label("", 10f, MUTED).withMargin(top = 4)
         form.addView(engineHelp)
-        engine.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+        fun engineHelpText(key: String): String = when (key) {
+            "calibre" -> "La ligue et les données du match sont vérifiées automatiquement; si les équipes ne sont pas sûres, le match est écarté. Chaque jambe porte la cote réellement proposée par le flux."
+            "auto" -> "Auto · choisit le meilleur moteur pour chaque match : Pitch Oracle d’abord s’il prouve sa fiabilité sur ce marché, puis le consensus précis, puis le moteur rapide. Un seul moteur par jambe, et le coupon indique lequel."
+            "oracxpred" -> "Mode précis ORACXPRED · moteur complet (Patterno, sources concordantes) puis consensus MASTER."
+            "master" -> "Mode ultra-rapide MASTER · consensus du moteur maître, sans détour par les autres modules."
+            "pitch" -> "Pitch Oracle · un modèle entraîné sur cette ligue seule. Une jambe n’est proposée que si le backtest du modèle bat la référence, sinon le moteur rapide complète."
+            "solana" -> "Solana 1X · probabilités recalculées match par match, avec une précision mesurée par ligue. Les compétitions Penalty sont écartées, et chaque jambe porte la cote réelle du flux."
+            else -> "Mode rapide · interroge les APIs de prédiction en parallèle."
+        }
+        engineFifa.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
-                engineHelp.text = when (engines[position].second) {
-                    "calibre" -> "CALIBRE analyse uniquement les matchs réels et peut proposer 9 marchés. La ligue est vérifiée automatiquement; si les équipes ou les données ne sont pas sûres, le match est écarté."
-                    "auto" -> "Auto · choisit le meilleur moteur pour chaque match : Pitch Oracle d’abord s’il prouve sa fiabilité sur ce marché, puis le consensus précis, puis le moteur rapide. Un seul moteur par jambe, et le coupon indique lequel."
-                    "oracxpred" -> "Mode précis ORACXPRED · moteur complet (Patterno, sources concordantes) puis consensus MASTER."
-                    "master" -> "Mode ultra-rapide MASTER · consensus du moteur maître, sans détour par les autres modules."
-                    "pitch" -> "Pitch Oracle · un modèle entraîné sur cette ligue seule. Une jambe n’est proposée que si le backtest du modèle bat la référence, sinon le moteur rapide complète."
-                    else -> "Mode rapide · interroge les APIs de prédiction en parallèle."
-                }
+                couponVirtualEngine = fifaEngines[position.coerceIn(0, fifaEngines.lastIndex)].second
+                if (couponWorld == "fifa") engineHelp.text = engineHelpText(couponVirtualEngine)
             }
             override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
         }
+        fun currentEngineKey(): String = if (couponWorld == "real") "calibre" else
+            fifaEngines[engineFifa.selectedItemPosition.coerceIn(0, fifaEngines.lastIndex)].second
+        fun renderCouponWorld() {
+            worldRow.removeAllViews()
+            worldRow.addView(
+                worldChip("Football réel", "real", REAL_ACCENT, REAL_INK, couponWorld) {
+                    if (couponWorld != "real") {
+                        couponWorld = "real"
+                        renderCouponWorld()
+                    }
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+            worldRow.addView(
+                worldChip("FIFA virtuel", "fifa", VIRTUAL_ACCENT, VIRTUAL_INK, couponWorld) {
+                    if (couponWorld != "fifa") {
+                        couponWorld = "fifa"
+                        renderCouponWorld()
+                    }
+                }, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(4) })
+            val real = couponWorld == "real"
+            leagueGroup.visibility = if (real) View.GONE else View.VISIBLE
+            engineRealNote.visibility = if (real) View.VISIBLE else View.GONE
+            engineFifa.visibility = if (real) View.GONE else View.VISIBLE
+            engineHelp.text = engineHelpText(currentEngineKey())
+        }
+        renderCouponWorld()
         form.addView(fieldLabel("Niveau de risque"))
         val risks = listOf("Super Safe · 70%" to 70, "Safe · 55%" to 55, "Agressif · 40%" to 40)
         val risk = spinner(risks.map { it.first }, "Niveau de risque")
@@ -4743,13 +5136,18 @@ class MainActivity : Activity() {
                 showOffers(origin = "coupon")
                 return@actionButton
             }
+            val engineKey = currentEngineKey()
+            if (engineKey != "calibre") couponVirtualEngine = engineKey
             val payload = JSONObject()
-                .put("league", leagueFamilies[leagueFamily.selectedItemPosition].second)
+                .put("league", if (couponWorld == "real") "Toutes"
+                    else leagueFamilies[leagueFamily.selectedItemPosition].second)
                 .put("market", market.selectedItem.toString())
                 .put("auto_type", auto.selectedItem.toString())
                 .put("count", count.selectedItemPosition + 1)
                 .put("risk_threshold", risks[risk.selectedItemPosition].second)
-                .put("prediction_engine", engines[engine.selectedItemPosition].second)
+                .put("prediction_engine", engineKey)
+                .put("world", couponWorld)
+                .put("virtual_engine", couponVirtualEngine)
             lastCouponSettings = JSONObject(payload.toString())
             generateCoupon(payload)
         }
@@ -4955,15 +5353,23 @@ class MainActivity : Activity() {
             }
             val autoReason = pick.optString("auto_reason").takeIf { it.isNotBlank() && it != "null" }
             val evidence = pick.optJSONObject("evidence")
-            val calibreNote = if (evidence?.optString("source") == "CALIBRE") {
-                val profiles = evidence.optJSONObject("team_profiles") ?: JSONObject()
-                val profileNames = profiles.names()
-                val leagueAverage = profileNames != null && (0 until profileNames.length()).any { index ->
-                    profiles.optString(profileNames.optString(index)) == "moyenne_ligue"
+            val engineNote = when {
+                evidence?.optString("source") == "CALIBRE" -> {
+                    val profiles = evidence.optJSONObject("team_profiles") ?: JSONObject()
+                    val profileNames = profiles.names()
+                    val leagueAverage = profileNames != null && (0 until profileNames.length()).any { index ->
+                        profiles.optString(profileNames.optString(index)) == "moyenne_ligue"
+                    }
+                    " · CALIBRE ${evidence.optString("reliability", "—")}${if (leagueAverage) " · moyenne de ligue" else ""}"
                 }
-                " · CALIBRE ${evidence.optString("reliability", "—")}${if (leagueAverage) " · moyenne de ligue" else ""}"
-            } else ""
-            card.addView(label("Confiance ${pick.optString("confidence", "—")} · moteur ${pick.optString("prediction_engine", pick.optString("actual_engine", "—"))}$calibreNote${if (pick.optBoolean("used_fallback") || pick.optBoolean("fallback_used")) " · repli moteur utilisé" else ""}${if (autoReason != null) " · $autoReason" else ""}", 10f, MUTED).withMargin(top = 4))
+                evidence?.optString("source") == "Solana 1X" -> {
+                    val accuracy = Math.round(evidence.optDouble("accuracy_1x2", 0.0) * 100)
+                    val baseline = Math.round(evidence.optDouble("baseline_1x2", 0.0) * 100)
+                    " · Solana 1X ${evidence.optString("reliability", "—")} · $accuracy% contre $baseline% de référence"
+                }
+                else -> ""
+            }
+            card.addView(label("Confiance ${pick.optString("confidence", "—")} · moteur ${pick.optString("prediction_engine", pick.optString("actual_engine", "—"))}$engineNote${if (pick.optBoolean("used_fallback") || pick.optBoolean("fallback_used")) " · repli moteur utilisé" else ""}${if (autoReason != null) " · $autoReason" else ""}", 10f, MUTED).withMargin(top = 4))
             content.addView(card, fullWidth().also { it.bottomMargin = dp(11) })
         }
         val totalOdds = json.optString("total_odds").takeIf { it.isNotBlank() && it != "null" }

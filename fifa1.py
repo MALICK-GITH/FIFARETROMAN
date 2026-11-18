@@ -31,6 +31,7 @@ from tracking_service import (market_key_for, refresh_saved_results,
 from veritas import collector as feed_rules
 import sport_reel
 import calibre_api
+import solana_api
 import fotmob
 from tracking_template import TRACKING_TEMPLATE
 from contest_template import CONTEST_TEMPLATE
@@ -1287,6 +1288,41 @@ REAL_MATCH_TEMPLATE = """
   .rm-xg b{display:block;font-size:23px;line-height:1.2}
   .rm-xg span{color:#657086;font-size:11px;font-weight:800}
   .rm-xg i{font-style:normal;color:#8992a6;font-size:10px;font-weight:900;letter-spacing:.1em;text-transform:uppercase}
+  .rm-tl{display:flex;flex-direction:column}
+  .rm-tl-row{display:flex;gap:8px;align-items:baseline;padding:6px 0 6px 8px;
+    border-bottom:1px solid #f0f2f7;font-size:12px;box-shadow:inset 3px 0 0 #d7dce8}
+  .rm-tl-row:last-child{border-bottom:0}
+  .rm-tl-row.home{box-shadow:inset 3px 0 0 #8ee04a}
+  .rm-tl-row.away{box-shadow:inset 3px 0 0 #7aa0ff}
+  .rm-tl-min{flex:none;width:40px;text-align:right;color:#8992a6;font-weight:900;
+    font-variant-numeric:tabular-nums}
+  .rm-tl-text{flex:1;min-width:0;color:#657086;line-height:1.35}
+  .rm-tl-text b{color:#303954}
+  .rm-tl-text i{font-style:normal;color:#8992a6}
+  .rm-tl-score{flex:none;font-style:normal;font-weight:900;color:#303954;
+    font-variant-numeric:tabular-nums}
+  .rm-mom-head{display:flex;justify-content:space-between;gap:8px;font-size:11px;font-weight:800;color:#657086}
+  .rm-mom-head b{color:#303954}
+  .rm-mom-svg{display:block;width:100%;height:64px;margin:8px 0 2px;border-radius:8px;
+    background:linear-gradient(180deg,#eef7ea 0 50%,#eef2fb 50% 100%)}
+  .rm-mom-zero{stroke:#d7dce8;stroke-width:1}
+  .rm-mom-seg{stroke-width:1.3;stroke-linecap:round}
+  .rm-mom-seg.up{stroke:#4fa92e}
+  .rm-mom-seg.down{stroke:#5a78d6}
+  .rm-mom-foot{display:flex;justify-content:space-between;font-size:10px;font-weight:800;color:#8992a6}
+  .rm-shots-head{display:flex;justify-content:space-between;gap:8px;font-size:11px;font-weight:800;
+    color:#657086;margin-bottom:6px}
+  .rm-shots-head b{color:#303954}
+  .rm-shot-svg{display:block;width:100%;height:auto;border-radius:12px}
+  .rm-shot-pitch{fill:#16703c}
+  .rm-shot-box,.rm-shot-six,.rm-shot-spot,.rm-shot-goal{fill:none;
+    stroke:rgba(255,255,255,.55);stroke-width:.8}
+  .rm-shot-spot{fill:rgba(255,255,255,.7);stroke:none}
+  .rm-shot-goal{stroke:#fff;stroke-width:1.6}
+  .rm-shot-dot{stroke-width:.9}
+  .rm-shot-dot.goal{fill:#c6f56e;stroke:#0f2a12}
+  .rm-shot-dot.on{fill:rgba(255,255,255,.18);stroke:#fff}
+  .rm-shot-dot.off{fill:rgba(255,255,255,.32);stroke:rgba(255,255,255,.6)}
   .rm-sub{margin:12px 0 6px;color:#657086;font-size:12px;font-weight:900}
   .rm-lineups summary{cursor:pointer;font-weight:900;font-size:13px;color:#303954}
   .rm-lineup-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
@@ -1348,6 +1384,15 @@ REAL_MATCH_TEMPLATE = """
   html[data-theme="dark"] .rm-lineup li em,html[data-theme="dark"] .rm-h2h-date{color:#7c88a0}
   html[data-theme="dark"] .rm-lineups summary{color:#eef2fb}
   html[data-theme="dark"] .rm-h2h{border-color:#202a42}
+  html[data-theme="dark"] .rm-tl-row{border-color:#202a42;box-shadow:inset 3px 0 0 #26304a}
+  html[data-theme="dark"] .rm-tl-row.home{box-shadow:inset 3px 0 0 #8ee04a}
+  html[data-theme="dark"] .rm-tl-row.away{box-shadow:inset 3px 0 0 #7aa0ff}
+  html[data-theme="dark"] .rm-tl-min{color:#7c88a0}
+  html[data-theme="dark"] .rm-tl-text{color:#94a0b6}
+  html[data-theme="dark"] .rm-tl-text b,html[data-theme="dark"] .rm-tl-score,
+  html[data-theme="dark"] .rm-mom-head b,html[data-theme="dark"] .rm-shots-head b{color:#eef2fb}
+  html[data-theme="dark"] .rm-mom-svg{background:linear-gradient(180deg,#14251a 0 50%,#131a2d 50% 100%)}
+  html[data-theme="dark"] .rm-mom-zero{stroke:#202a42}
 </style>
 </head>
 <body>
@@ -1400,6 +1445,45 @@ REAL_MATCH_TEMPLATE = """
     <div><span>{{ team2 }}</span><b>{{ '%.2f'|format(fotmob.xg.away) }}</b></div>
   </section>
   {% endif %}
+  {% if fotmob.timeline %}
+  <h3 class="rm-sub">Feuille de match</h3>
+  <section class="rm-panel rm-tl">
+    {% for item in fotmob.timeline %}
+    <div class="rm-tl-row {{ item.side }}">
+      <b class="rm-tl-min">{{ item.minute }}'</b>
+      <span class="rm-tl-text"><b>{{ item.label }}</b>{% if item.player %} {{ item.player }}{% endif %}{% if item.detail %} · <i>{{ item.detail }}</i>{% endif %}</span>
+      {% if item.score %}<em class="rm-tl-score">{{ item.score }}</em>{% endif %}
+    </div>
+    {% endfor %}
+  </section>
+  {% endif %}
+  {% if fotmob.momentum %}
+  <h3 class="rm-sub">Qui pousse</h3>
+  <section class="rm-panel rm-mom">
+    <div class="rm-mom-head">
+      <span>{{ team1 }}</span><b>{{ fotmob.momentum.home_share }} % du temps</b><span>{{ team2 }}</span>
+    </div>
+    <svg class="rm-mom-svg" viewBox="0 0 100 40" preserveAspectRatio="none" role="img" aria-label="Pression du match, minute par minute">
+      <line class="rm-mom-zero" x1="0" y1="20" x2="100" y2="20"></line>
+      {% for seg in fotmob.momentum.segments %}<line class="rm-mom-seg {{ seg.cls }}" x1="{{ seg.x1 }}" y1="{{ seg.y1 }}" x2="{{ seg.x2 }}" y2="{{ seg.y2 }}" vector-effect="non-scaling-stroke"></line>{% endfor %}
+    </svg>
+    <div class="rm-mom-foot"><span>0'</span><span>{{ fotmob.momentum.max_minute }}'</span></div>
+  </section>
+  {% endif %}
+  {% for side in fotmob.shots or [] %}
+  <h3 class="rm-sub">Tirs · {{ side.team }}</h3>
+  <section class="rm-panel rm-shots">
+    <div class="rm-shots-head"><span>{{ side.count }} tirs · {{ side.on_target }} cadrés</span><b>xG {{ '%.2f'|format(side.xg) }}</b></div>
+    <svg class="rm-shot-svg" viewBox="0 0 100 68" role="img" aria-label="Carte des tirs de {{ side.team }}">
+      <rect class="rm-shot-pitch" x="0" y="0" width="100" height="68" rx="6"></rect>
+      <rect class="rm-shot-box" x="68.6" y="13.8" width="31.4" height="40.4"></rect>
+      <rect class="rm-shot-six" x="89.5" y="24.8" width="10.5" height="18.4"></rect>
+      <circle class="rm-shot-spot" cx="79.05" cy="34" r="0.9"></circle>
+      <line class="rm-shot-goal" x1="100" y1="30.3" x2="100" y2="37.7"></line>
+      {% for point in side.points %}<circle class="rm-shot-dot {{ point.cls }}" cx="{{ point.x }}" cy="{{ point.y }}" r="{{ point.r }}"><title>{{ point.label }}</title></circle>{% endfor %}
+    </svg>
+  </section>
+  {% endfor %}
   {% for group in fotmob.groups %}
   <h3 class="rm-sub">{{ group.title }}</h3>
   <section class="rm-panel">
@@ -1576,6 +1660,136 @@ def _real_odds_rows(match):
             {"label": "2", "value": odds.get("3")}]
 
 
+FOTMOB_LABELS = {
+    "goal": "But",
+    "own_goal": "But contre son camp",
+    "yellow": "Carton jaune",
+    "red": "Carton rouge",
+    "sub": "Entrée",
+    "var": "VAR",
+}
+
+
+def _fotmob_timeline(events):
+    """Feuille de match : minute, fait, joueur et score après le but.
+
+    Les scores publiés par FotMob sont ceux d'avant le fait : on les avance
+    nous-mêmes sur les buts pour que la ligne raconte le score réel.
+    """
+    rows = []
+    score_home = score_away = None
+    for event in events or []:
+        home, away = event.get("home_score"), event.get("away_score")
+        if isinstance(home, int) and isinstance(away, int):
+            score_home, score_away = home, away
+        kind = event.get("kind")
+        label = FOTMOB_LABELS.get(kind)
+        if not label:
+            continue
+        score = ""
+        if kind in ("goal", "own_goal") and score_home is not None:
+            scoring = event.get("side")
+            if kind == "own_goal":
+                scoring = "away" if scoring == "home" else "home"
+            if scoring == "home":
+                score_home += 1
+            elif scoring == "away":
+                score_away += 1
+            score = f"{score_home}–{score_away}"
+        detail = event.get("detail") or ""
+        rows.append({
+            "minute": event.get("minute") or "",
+            "kind": kind,
+            "label": label,
+            "player": event.get("player") or "",
+            "detail": f"sortie de {detail}" if kind == "sub" and detail else "",
+            "side": event.get("side") or "",
+            "score": score,
+        })
+    return rows
+
+
+def _fotmob_momentum(points):
+    """Tracé de la pression : un segment par minute, vert au domicile.
+
+    On ne compte comme « dominées » que les minutes franches (±10) pour ne
+    pas appeler domination un match où les deux camps se neutralisent.
+    """
+    if not points:
+        return None
+    home_minutes = sum(1 for point in points if point["value"] >= 10)
+    away_minutes = sum(1 for point in points if point["value"] <= -10)
+    decided = home_minutes + away_minutes
+    last = max(90.0, max(float(point["minute"]) for point in points))
+    segments = []
+    for before, after in zip(points, points[1:]):
+        value = before["value"] + after["value"]
+        segments.append({
+            "x1": round(before["minute"] / last * 100, 1),
+            "y1": round(20 - before["value"] * 0.2, 1),
+            "x2": round(after["minute"] / last * 100, 1),
+            "y2": round(20 - after["value"] * 0.2, 1),
+            "cls": "up" if value >= 0 else "down",
+        })
+    return {
+        "segments": segments,
+        "home_share": round(home_minutes / decided * 100) if decided else 50,
+        "max_minute": int(round(last)),
+    }
+
+
+def _fotmob_shots(shots, team1, team2):
+    """Tirs convertis pour un demi-terrain : but à droite, xG = taille.
+
+    FotMob donne des mètres : x avance vers le but adverse (105 = ligne de
+    but), y traverse le terrain (68 = largeur). On ramène x à 0-100 depuis
+    la ligne médiane et on garde y tel quel, dans un cadre 100 × 68.
+    """
+    if not shots:
+        return None
+    sides = []
+    for side, name in (("home", team1), ("away", team2)):
+        items = [shot for shot in shots if shot.get("side") == side]
+        if not items:
+            continue
+        points = []
+        total = 0.0
+        on_target = 0
+        for shot in items:
+            try:
+                xg = max(0.0, float(shot.get("xg") or 0.0))
+                depth = (float(shot.get("x") or 0) - 52.5) / 52.5 * 100
+                width = float(shot.get("y") or 0)
+            except (TypeError, ValueError):
+                continue
+            total += xg
+            result = shot.get("result")
+            reached = bool(shot.get("on_target")) or result in ("Goal", "Post")
+            if result == "Goal":
+                cls = "goal"
+            elif reached:
+                cls = "on"
+            else:
+                cls = "off"
+            if reached or result == "Goal":
+                on_target += 1
+            points.append({
+                "x": round(min(100.0, max(0.0, depth)), 1),
+                "y": round(min(68.0, max(0.0, width)), 1),
+                "r": round(1.3 + min(xg, 1.0) * 4.4, 2),
+                "cls": cls,
+                "label": f"{shot.get('minute') or ''}' {shot.get('player') or ''} · xG {xg:.2f}",
+            })
+        sides.append({
+            "team": name,
+            "count": len(items),
+            "on_target": on_target,
+            "xg": round(total, 2),
+            "points": points,
+        })
+    return sides or None
+
+
 def _real_fotmob_context(match, detail):
     """Complément FotMob : xG, statistiques, compositions et confrontations.
 
@@ -1641,6 +1855,11 @@ def _real_fotmob_context(match, detail):
         "lineups": lineups,
         "pitch": bool(pitch_ready),
         "h2h": block.get("h2h") or [],
+        "timeline": _fotmob_timeline(block.get("timeline")),
+        "momentum": _fotmob_momentum(block.get("momentum")),
+        "shots": _fotmob_shots(block.get("shots"),
+                               str(match.get("O1") or "Domicile"),
+                               str(match.get("O2") or "Extérieur")),
         "confidence": block.get("confidence"),
         "league": block.get("league") or "",
     }
@@ -2781,7 +3000,7 @@ def api_generate_coupon():
         match_count = max(1, min(10, int(payload.get("count", 3))))
         minimum_probability = max(0.0, min(1.0, float(payload.get("risk_threshold", 55)) / 100))
         prediction_engine = str(payload.get("prediction_engine", "old")).strip().lower()
-        if prediction_engine not in {"old", "oracxpred", "master", "pitch", "auto", "calibre"}:
+        if prediction_engine not in {"old", "oracxpred", "master", "pitch", "auto", "calibre", "solana"}:
             raise ValueError("Moteur de prédiction inconnu")
     except (TypeError, ValueError):
         return jsonify(success=False, error="Paramètres de coupon invalides."), 400
@@ -2996,6 +3215,7 @@ def api_generate_coupon():
     market_diagnostics = []
     model_quote_exception = False
     calibre_analyses = {}
+    solana_analyses = {}
     # Un modèle de ligue publie la même table de total pour tous ses matchs : la
     # répéter sur trois rencontres du même championnat ne donne pas trois
     # informations, mais une seule habillée trois fois. Une ligne de total est
@@ -3074,6 +3294,17 @@ def api_generate_coupon():
                 "fallback_used": False, "status": "error",
                 "error": "CALIBRE n’a pas fourni de résultat validé pour ce match.",
             }
+        if engine == "solana":
+            analysis = solana_analyses.get(str(match.get("I")))
+            if analysis is not None:
+                return analysis
+            return {
+                "providers": [{"name": "Solana 1X", "ok": False}],
+                "recommendations": [], "engine": "Solana 1X",
+                "requested_engine": "solana", "actual_engine": "solana",
+                "fallback_used": False, "status": "error",
+                "error": "Solana 1X ne suit pas ce match pour le moment.",
+            }
         enriched_match = dict(match)
         enriched_match["_odds_1x2"] = _match_1x2_odds_map(match)
         try:
@@ -3105,7 +3336,7 @@ def api_generate_coupon():
         """Attache la cote Relay réelle à chaque sélection avant tout filtrage."""
         rows = analysis.get("recommendations", [])
         for item in rows:
-            item["book_odds"] = (item.get("book_odds") if prediction_engine == "calibre" else None) or _match_bookmaker_odds(
+            item["book_odds"] = (item.get("book_odds") if prediction_engine in {"calibre", "solana"} else None) or _match_bookmaker_odds(
                 match, item.get("family"), item.get("selection"), item.get("line"))
         return rows
 
@@ -3167,6 +3398,37 @@ def api_generate_coupon():
                     "fallback_used": False, "status": "error", "error": str(exc),
                 }
 
+    # Solana 1X publie ses probabilités par le même identifiant de match que le
+    # flux : un seul appel couvre tout le lot, et l'analyse de chaque affiche
+    # reste un simple appariement, sans requête supplémentaire.
+    if prediction_engine == "solana":
+        try:
+            solana_feed = solana_api.predictions("prematch")
+        except solana_api.SolanaError as exc:
+            app.logger.warning("Solana 1X lot indisponible: %s", exc)
+            solana_feed = None
+            solana_failure = str(exc)
+        else:
+            solana_failure = None
+        solana_model = (solana_feed or {}).get("model") or {}
+        solana_meta = {
+            "version": solana_model.get("version"),
+            "generated_at": (solana_feed or {}).get("generated_at"),
+            "model": solana_model,
+        }
+        for match in upcoming:
+            if solana_failure:
+                solana_analyses[str(match.get("I"))] = {
+                    "providers": [{"name": "Solana 1X", "ok": False}],
+                    "recommendations": [], "engine": "Solana 1X",
+                    "requested_engine": "solana", "actual_engine": "solana",
+                    "fallback_used": False, "status": "error",
+                    "error": solana_failure,
+                }
+            else:
+                solana_analyses[str(match.get("I"))] = solana_api.analysis_for(
+                    match, solana_feed.get("index") or {}, solana_meta)
+
     # La session SQL tient une connexion Supabase pendant toute la requête.
     # On la rend avant les appels externes, sinon le pool (2+3) sature
     # et la génération répond 500. Les matchs sont analysés un par un :
@@ -3216,7 +3478,7 @@ def api_generate_coupon():
                 # Les moteurs avancés ne couvrent pas tous les marchés. Pour les filtres
                 # absents ou sans sélection admissible, compléter par le moteur partagé.
                 # Le quorum, le seuil de risque et le marché restent vérifiés ensuite.
-                if prediction_engine not in {"old", "calibre"} and not market_candidates_with_quorum:
+                if prediction_engine not in {"old", "calibre", "solana"} and not market_candidates_with_quorum:
                     requested_status = analysis.get("status", "unavailable")
                     fallback_analysis = analyze_for_coupon(match, "old")
                     fallback_candidates = [item for item in fallback_analysis.get("recommendations", [])
@@ -3296,14 +3558,15 @@ def api_generate_coupon():
             })
             if not usable:
                 continue
-            # Une jambe apportée par une source qui se prouve elle-même est
-            # jugée sur ce qu'elle rapporte réellement contre la cote du
-            # relais ; sinon l'ordre historique du coupon est conservé.
-            if prediction_engine == "calibre":
+            # CALIBRE et Solana classent leurs sélections par valeur
+            # (cote x probabilité - 1), ce qui pousse au coupon vers les grosses
+            # cotes. Au coupon, la jambe retenue est la plus probable du vivier
+            # déjà filtré ; la valeur ne départage plus que les égalités.
+            if prediction_engine in {"calibre", "solana"}:
                 selected = max(usable, key=lambda item: (
+                    float(item.get("probability") or 0),
                     1 if (item.get("calibre_value") or 0) > 0 else 0,
                     float(item.get("calibre_value") or -1),
-                    float(item.get("probability") or 0),
                 ), default=None)
             else:
                 selected = rank_for_coupon(
@@ -3333,11 +3596,20 @@ def api_generate_coupon():
             is_handicap = "handicap" in str(selected.get("family") or "").lower()
             if is_handicap and line is not None:
                 try:
-                    display_selection = f"{display_selection} ({float(line):+g})"
+                    numeric_line = float(line)
+                    display_selection = (f"{display_selection} (0)"
+                                         if abs(numeric_line) < 1e-9
+                                         else f"{display_selection} ({numeric_line:+g})")
                 except (TypeError, ValueError):
                     display_selection = f"{display_selection} ({line})"
             fair_odds = selected.get("fair_odds")
-            bookmaker_odds = _match_bookmaker_odds(
+            # CALIBRE et Solana renvoient la cote réelle qu'on leur a transmise
+            # (flux du bookmaker) ; le Relay ne connaît pas toutes les lignes
+            # (handicap quart, total quart) et laisserait alors la jambe sans
+            # prix.
+            bookmaker_odds = (
+                selected.get("book_odds") if prediction_engine in {"calibre", "solana"} else None
+            ) or _match_bookmaker_odds(
                 match, selected.get("family"), selection, selected.get("line"))
             if market_quote.get("status") == "matched":
                 bookmaker_odds = market_quote.get("odds")
@@ -8115,7 +8387,7 @@ TEMPLATE = """<!DOCTYPE html>
         .fixture-odd { display:flex; justify-content:space-between; align-items:center; gap:5px; padding:7px 9px; border:1px solid #e9eaf2; border-radius:9px; background:#f8f9fc; color:#657086; font-size:11px; }
         .fixture-odd b { color:#515db3; font-size:12px; }
         .fixture-detail { display:flex; justify-content:center; align-items:center; gap:7px; margin-top:10px; padding:9px 12px; border-radius:10px; background:linear-gradient(135deg,#667eea,#764ba2); color:#fff; font-size:12px; font-weight:800; text-decoration:none; }
-        .fixture-actions { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:10px; }
+        .fixture-actions { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:10px; position:relative; z-index:2; }
         .fixture-actions .fixture-detail { margin-top:0; }
         .fixture-actions .fixture-detail.secondary { background:#eef0f5; color:#59657a; }
         .fixture-detail:hover { color:#fff; filter:brightness(1.05); }
@@ -8708,12 +8980,11 @@ TEMPLATE = """<!DOCTYPE html>
                 <div class="fixture-odd"><span>X</span><b>{{ m.odds_by_type['X'] or '—' }}</b></div>
                 <div class="fixture-odd"><span>2</span><b>{{ m.odds_by_type['2'] or '—' }}</b></div>
             </div>
-            {% if m.id and selected_world == 'real' %}<div class="fixture-actions">
-                <a class="fixture-detail" href="/real/{{ m.id }}#calibre-prediction">Analyser ce match <span aria-hidden="true">→</span></a>
-                <a class="fixture-detail secondary" href="/real/{{ m.id }}">Détails <span aria-hidden="true">→</span></a>
+            {% if selected_world == 'real' and m.real_id %}<div class="fixture-actions">
+                <a class="fixture-detail" href="/real/{{ m.real_id }}#calibre-prediction">Analyser ce match <span aria-hidden="true">→</span></a>
+                <a class="fixture-detail secondary" href="/real/{{ m.real_id }}">Détails <span aria-hidden="true">→</span></a>
             </div>
             {% elif m.id %}<a class="fixture-detail" href="/match/{{ m.id }}">PRÉDICTIONS <span aria-hidden="true">→</span></a>
-            {% elif selected_world == 'real' %}<span class="fixture-detail disabled">Analyse CALIBRE indisponible pour ce match</span>
             {% else %}<span class="fixture-detail disabled">Détails indisponibles</span>{% endif %}
         </article>
         {% endfor %}

@@ -175,5 +175,51 @@ class DetailTest(unittest.TestCase):
         self.assertIsNone(sport_reel.fetch_real_detail(999))
 
 
+class LadderTest(unittest.TestCase):
+    """La fiche complète du match garde toutes les lignes de chaque marché."""
+
+    def test_lignes_du_marche_conservees_avec_leur_type_et_ligne(self):
+        groups = [
+            {"groupId": 17, "events": [[
+                {"type": 9, "parameter": 2.5, "cf": 1.81},
+                {"type": 9, "parameter": 3.5, "cf": 2.65, "isCenter": True},
+            ]]},
+            {"groupId": 99, "events": [[
+                {"type": 3827, "parameter": 2.75, "cf": 1.98},
+            ]]},
+            {"groupId": 2854, "events": [
+                {"type": 3829, "parameter": -1.25, "cf": 2.08},
+            ]},
+        ]
+        prices = sport_reel.ladder_prices(groups)
+        self.assertEqual(prices[(9, 3.5)], 2.65)
+        self.assertEqual(prices[(3827, 2.75)], 1.98)
+        self.assertEqual(prices[(3829, -1.25)], 2.08)
+
+    def test_groupes_hors_coupon_et_cotes_vides_ignores(self):
+        groups = [
+            {"groupId": 136, "events": [[{"type": 731, "cf": 8.5}]]},
+            {"groupId": 17, "events": [[{"type": 9, "parameter": 2.5, "cf": 1.0}]]},
+        ]
+        self.assertEqual(sport_reel.ladder_prices(groups), {})
+        self.assertEqual(sport_reel.ladder_prices(None), {})
+
+    def test_match_direct_retrouve_par_les_equipes(self):
+        live = sport_reel.normalise(
+            {**game(), "id": 771866144, "scores": {"scoreOpp1": 1, "scoreOpp2": 0,
+                                                  "currentPeriod": 1}},
+            live=True)
+        pending = sport_reel.normalise(
+            {**game(), "id": 771488996, "scores": {}}, live=False)
+        with sport_reel._LOCK:
+            sport_reel._CACHE.update(matches=[live, pending], games={},
+                                     at=time.monotonic(), stale=False,
+                                     updated_at=None)
+        self.assertEqual(
+            sport_reel.find_live_match("Club Atlético Banfield", "Boca Juniors"),
+            771866144)
+        self.assertIsNone(sport_reel.find_live_match("Autre", "Équipe"))
+
+
 if __name__ == "__main__":
     unittest.main()

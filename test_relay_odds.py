@@ -1,6 +1,7 @@
 import unittest
 
-from relay_odds import handicap_quotes, resolve_btts_quote, resolve_handicap_quote
+from relay_odds import (handicap_quotes, resolve_btts_quote, resolve_handicap_quote,
+                        resolve_market_quote)
 
 
 class RelayHandicapOddsTests(unittest.TestCase):
@@ -72,6 +73,50 @@ class RelayBttsOddsTests(unittest.TestCase):
         quote = resolve_btts_quote({}, "Oui")
         self.assertEqual(quote["status"], "quote_not_found")
         self.assertIsNone(quote["odds"])
+
+
+class RelayQuarterLineOddsTests(unittest.TestCase):
+    """Lignes quart : publiées dans G99/G2854 du pré-match réel seulement."""
+
+    def setUp(self):
+        self.match = {
+            "REAL": True, "O1": "El Salvador", "O2": "Saint Martin",
+            "AE": [
+                {"G": 17, "T": 9, "P": 2.5, "C": 1.64},
+                {"G": 99, "T": 3827, "P": 2.75, "C": 1.81},
+                {"G": 99, "T": 3828, "P": 2.75, "C": 1.922},
+                {"G": 2854, "T": 3829, "P": -1.25, "C": 1.861},
+                {"G": 2854, "T": 3830, "P": 1.25, "C": 1.761},
+            ],
+        }
+
+    def test_quarter_total_over_uses_g99_t3827(self):
+        quote = resolve_market_quote(self.match, "Total de buts", "plus", 2.75)
+        self.assertEqual(quote["status"], "matched")
+        self.assertEqual(quote["indicator"], "G99/T3827/P+2.75")
+        self.assertEqual(quote["odds"], 1.81)
+
+    def test_quarter_total_under_uses_g99_t3828(self):
+        quote = resolve_market_quote(self.match, "Total de buts", "moins", 2.75)
+        self.assertEqual(quote["status"], "matched")
+        self.assertEqual(quote["indicator"], "G99/T3828/P+2.75")
+        self.assertEqual(quote["odds"], 1.922)
+
+    def test_quarter_handicap_uses_g2854_types(self):
+        home = resolve_handicap_quote(self.match, "home", -1.25)
+        self.assertEqual(home["status"], "matched")
+        self.assertEqual(home["indicator"], "G2854/T3829/P-1.25")
+        self.assertEqual(home["odds"], 1.861)
+        away = resolve_handicap_quote(self.match, "away", 1.25)
+        self.assertEqual(away["indicator"], "G2854/T3830/P+1.25")
+
+    def test_virtual_matches_ignore_quarter_groups(self):
+        virtual = dict(self.match)
+        virtual.pop("REAL")
+        quote = resolve_market_quote(virtual, "Total de buts", "plus", 2.75)
+        self.assertEqual(quote["status"], "quote_not_found")
+        self.assertIsNone(quote["odds"])
+        self.assertIsNone(resolve_handicap_quote(virtual, "home", -1.25)["odds"])
 
 
 if __name__ == "__main__":

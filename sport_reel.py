@@ -19,6 +19,7 @@ import datetime as dt
 import re
 import threading
 import time
+import unicodedata
 import urllib.parse
 
 import requests
@@ -33,6 +34,18 @@ SOURCES = (
 SPORT_ID = 1
 LIVE_PATH = "/service-api/main-live-feed/v3/games1x2"
 LINE_PATH = "/service-api/main-line-feed/v3/games1x2"
+# La fiche complète d'un match : toutes les lignes de chaque marché, là où
+# `games1x2` n'en publie qu'une seule (la ligne centrale).
+GAME_EVENTS_PATHS = {
+    True: "/service-api/main-live-feed/v3/gameEvents",
+    False: "/service-api/main-line-feed/v3/gameEvents",
+}
+LADDER_COUNT = 500
+LADDER_SECONDS = 20.0
+# Marchés que le générateur de code sait convertir ; les identifiants de
+# groupe viennent du flux 1xPlatform (1x2, handicap, double chance, totaux
+# d'équipe, total, les deux marquent, totale et handicap quart).
+MARKET_GROUPS = frozenset({1, 2, 8, 15, 17, 19, 62, 99, 2854})
 MARKETS = "1.1,2.1,10.1"
 CACHE_SECONDS = 10.0
 TIMEOUT = (4, 12)
@@ -52,7 +65,9 @@ LOGO_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
 _LOCK = threading.Lock()
 _CACHE = {"matches": None, "games": {}, "at": 0.0, "source": "", "stale": False,
-          "updated_at": None}
+          "updated_at": None, "source_spec": None}
+_LADDER_LOCK = threading.Lock()
+_LADDER: dict = {}
 
 
 class RealFeedError(requests.RequestException):
@@ -365,6 +380,121 @@ def _payload(response):
     return games
 
 
+def _name_key(value):
+    """Nom comparable : sans accents, sans casse, espaces normalisés."""
+    text = unicodedata.normalize("NFKD", str(value or ""))
+    text = text.encode("ascii", "ignore").decode("ascii")
+    return " ".join(text.casefold().split())
+
+
+def ladder_prices(groups):
+    """``{(Type, Param): cote}`` des marchés que le code coupon sait convertir.
+
+    Les types sont uniques d'un groupe à l'autre dans la fiche d'un match :
+    ``(T, P)`` suffit donc à retrouver la ligne exacte choisie.
+    """
+    prices = {}
+    for group in groups if isinstance(groups, list) else []:
+        if not isinstance(group, dict):
+            continue
+        if _as_int(group.get("groupId")) not in MARKET_GROUPS:
+            continue
+        for event in group.get("events") or []:
+            parent = event.get("parameter") if isinstance(event, dict) else None
+            for entry in (event if isinstance(event, list) else [event]):
+                if not isinstance(entry, dict):
+                    continue
+                type_id = _as_int(entry.get("type"))
+                price = _as_float(entry.get("cf"))
+                if type_id is None or price is None or price <= 1:
+                    continue
+                try:
+                    param = float(entry.get("parameter", parent) or 0)
+                except (TypeError, ValueError):
+                    param = 0.0
+                prices[(type_id, param)] = price
+    return prices
+
+
+def fetch_real_ladder(match_id, live=None):
+    """Toutes les lignes d'un match réel, ou ``{}`` si elles ne sont plus publiées.
+
+    `games1x2` n'expose que la ligne centrale de chaque marché et retire le
+    match une vingtaine de minutes avant le coup d'envoi ; `gameEvents` garde
+    la fiche complète (lignes quart comprises) tant que le match est coté.
+    Le direct et le pré-match ont deux identifiants distincts : l'appelant
+    fournit le bon ``match_id`` (voir ``find_live_match``).
+    """
+    wanted = _as_int(match_id)
+    if wanted is None:
+        return {}
+    if live is None:
+        try:
+            matches = fetch_real_matches()
+        except RealFeedError:
+            return {}
+        match = next((item for item in matches if item.get("I") == wanted), None)
+        if match is None:
+            return {}
+        live = bool(match.get("SC", {}).get("CPS"))
+    with _LOCK:
+        spec = _CACHE.get("source_spec")
+    if not spec:
+        return {}
+    host, group, ref = spec
+    key = (host, wanted, bool(live))
+    with _LADDER_LOCK:
+        cached = _LADDER.get(key)
+        if cached and time.monotonic() - cached["at"] < LADDER_SECONDS:
+            return dict(cached["rows"])
+    params = {
+        "cfView": "3",
+        "countEvents": str(LADDER_COUNT),
+        "fcountry": "96",
+        "gameId": str(wanted),
+        "gr": group,
+        "grMode": "4",
+        "lng": "fr",
+        "ref": ref,
+    }
+    url = f"{host}{GAME_EVENTS_PATHS[bool(live)]}?{urllib.parse.urlencode(params)}"
+    session = requests.Session()
+    session.headers.update(HEADERS)
+    try:
+        response = session.get(url, timeout=TIMEOUT)
+        body = response.json() if response.status_code == 200 else None
+    except (requests.RequestException, ValueError):
+        return {}
+    rows = ladder_prices((body or {}).get("eventGroups")) if isinstance(body, dict) else {}
+    with _LADDER_LOCK:
+        _LADDER[key] = {"rows": rows, "at": time.monotonic()}
+    return dict(rows)
+
+
+def find_live_match(home, away):
+    """Identifiant du match en direct qui porte ces deux équipes, sinon ``None``.
+
+    Un match qui commence change d'identifiant dans le flux : le code coupon
+    construit sur le pré-match ne le retrouve plus. Les noms d'équipes, eux,
+    ne changent pas.
+    """
+    left, right = _name_key(home), _name_key(away)
+    if not left or not right:
+        return None
+    try:
+        matches = fetch_real_matches()
+    except RealFeedError:
+        return None
+    for match in matches:
+        if not match.get("SC", {}).get("CPS"):
+            continue
+        names = (_name_key(match.get("O1")), _name_key(match.get("O2")))
+        english = (_name_key(match.get("O1E")), _name_key(match.get("O2E")))
+        if (left, right) in (names, english):
+            return match.get("I")
+    return None
+
+
 def _download():
     """Direct + matchs à venir, fusionnés sans doublon. Le direct est obligatoire."""
     errors = []
@@ -399,7 +529,7 @@ def _download():
             matches.values(),
             key=lambda item: (0 if item.get("SC", {}).get("CPS") else 1, item.get("S") or 0),
         )
-        return ordered, games, f"1xPlatform · {urllib.parse.urlparse(host).hostname}"
+        return ordered, games, f"1xPlatform · {urllib.parse.urlparse(host).hostname}", (host, group, ref)
     raise RealFeedError("flux football réel injoignable : " + " | ".join(errors))
 
 
@@ -420,7 +550,7 @@ def fetch_real_matches(with_metadata=False):
         return _response(with_metadata)
 
     try:
-        matches, games, source = _download()
+        matches, games, source, spec = _download()
     except (RealFeedError, ValueError) as exc:
         if has_previous:
             with _LOCK:
@@ -430,7 +560,8 @@ def fetch_real_matches(with_metadata=False):
 
     with _LOCK:
         _CACHE.update(matches=matches, games=games, at=time.monotonic(),
-                      source=source, stale=False, updated_at=utcnow())
+                      source=source, stale=False, updated_at=utcnow(),
+                      source_spec=spec)
     return _response(with_metadata)
 
 
