@@ -1,4 +1,9 @@
 {
+  "1.5.66": [
+    "La feuille « Ligues » du coupon réel s’ouvre instantanément : la dernière liste connue s’affiche, puis se met à jour en arrière-plan",
+    "Au tout premier chargement, l’application annonce « Chargement des ligues… » au lieu de laisser croire qu’il n’existe qu’une ligue",
+    "Le site affiche la même liste mise en cache et le même message d’attente"
+  ],
   "1.5.65": [
     "Le générateur de coupon réel laisse maintenant choisir les ligues : la feuille « Ligues » liste celles qui ont un match dans les 24 heures, avec leur nombre de matchs",
     "Seuls les matchs des ligues cochées entrent dans le coupon, avant la répartition sur la journée ; aucune coche garde tout le football réel",

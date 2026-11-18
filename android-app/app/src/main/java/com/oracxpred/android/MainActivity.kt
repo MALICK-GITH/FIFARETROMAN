@@ -5048,8 +5048,32 @@ class MainActivity : Activity() {
                 }
             }
         }
-        var realLeagueOptions: List<Pair<String, Int>> = emptyList()
+        // La dernière liste reçue est gardée pour ouvrir la feuille sans attente ;
+        // elle est rafraîchie à la première ouverture de chaque formulaire.
+        val leaguePrefs = getSharedPreferences("coupon_leagues", MODE_PRIVATE)
+        fun cachedRealLeagues(): List<Pair<String, Int>> = try {
+            val raw = leaguePrefs.getString("list", null)
+            if (raw.isNullOrBlank()) {
+                emptyList()
+            } else {
+                val arr = JSONArray(raw)
+                val rows = mutableListOf<Pair<String, Int>>()
+                for (i in 0 until arr.length()) {
+                    val row = arr.optJSONObject(i) ?: continue
+                    val name = row.optString("league").trim()
+                    if (name.isNotEmpty()) rows.add(name to row.optInt("matches", 0))
+                }
+                rows
+            }
+        } catch (e: Exception) {
+            emptyList()
+        }
+        var realLeagueOptions: List<Pair<String, Int>> = cachedRealLeagues()
         var realLeagueLoading = false
+        var realLeaguesFresh = false
+        if (realLeagueOptions.isNotEmpty()) {
+            couponRealLeagues.retainAll(realLeagueOptions.map { it.first }.toSet())
+        }
         val realLeagueSummary = label("Toutes les ligues", 14f, ACCENT_DARK, bold = true)
         fun realLeagueSummaryText(): String {
             if (couponRealLeagues.isEmpty()) return "Toutes les ligues"
@@ -5078,39 +5102,6 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(dp(16), dp(16)).apply { leftMargin = dp(6) }
         )
         fun openRealLeagueSheet() {
-            if (realLeagueLoading) return
-            if (realLeagueOptions.isEmpty()) {
-                realLeagueLoading = true
-                val generation = contentGeneration
-                executor.execute {
-                    val result = runCatching { api.get("/api/real/leagues") }.getOrNull()
-                    val json = result?.jsonOrNull()
-                    val rows = mutableListOf<Pair<String, Int>>()
-                    if (json?.optBoolean("Success") == true) {
-                        val value = json.optJSONArray("Value") ?: JSONArray()
-                        for (i in 0 until value.length()) {
-                            val row = value.optJSONObject(i) ?: continue
-                            val league = row.optString("league").trim()
-                            if (league.isNotEmpty()) rows.add(league to row.optInt("matches", 0))
-                        }
-                    }
-                    mainHandler.post {
-                        realLeagueLoading = false
-                        if (generation != contentGeneration) return@post
-                        if (rows.isEmpty()) {
-                            Toast.makeText(this, "Ligues indisponibles pour le moment. Le coupon reste sur toutes les ligues.", Toast.LENGTH_LONG).show()
-                            return@post
-                        }
-                        realLeagueOptions = rows
-                        // Une ligue qui n'a plus de match n'est plus proposée :
-                        // la garder cochée ferait un coupon vide sans explication.
-                        couponRealLeagues.retainAll(rows.map { it.first }.toSet())
-                        refreshRealLeagueSummary()
-                        openRealLeagueSheet()
-                    }
-                }
-                return
-            }
             val dialog = SheetDialog()
             val sheet = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -5168,15 +5159,26 @@ class MainActivity : Activity() {
                     rebuildRows()
                     draftSummary()
                 }.apply { tag = null }, fullWidth())
-                realLeagueOptions.forEach { (league, total) ->
-                    val selected = league in draft
-                    val row = leagueRow("$league · $total match${if (total > 1) "s" else ""}", null, selected, R.drawable.ic_trophy) {
-                        if (selected) draft.remove(league) else draft.add(league)
-                        rebuildRows()
-                        draftSummary()
+                if (realLeagueOptions.isEmpty()) {
+                    val note = when {
+                        realLeagueLoading -> "Chargement des ligues…"
+                        realLeaguesFresh -> "Aucune ligue n’a de match dans les 24 prochaines heures."
+                        else -> "Liste indisponible pour le moment."
                     }
-                    row.visibility = if (query.isBlank() || league.contains(query, ignoreCase = true)) View.VISIBLE else View.GONE
-                    rowsHost.addView(row, fullWidth())
+                    rowsHost.addView(label(note, 13f, MUTED).apply {
+                        setPadding(dp(10), dp(16), dp(10), dp(16))
+                    }, fullWidth())
+                } else {
+                    realLeagueOptions.forEach { (league, total) ->
+                        val selected = league in draft
+                        val row = leagueRow("$league · $total match${if (total > 1) "s" else ""}", null, selected, R.drawable.ic_trophy) {
+                            if (selected) draft.remove(league) else draft.add(league)
+                            rebuildRows()
+                            draftSummary()
+                        }
+                        row.visibility = if (query.isBlank() || league.contains(query, ignoreCase = true)) View.VISIBLE else View.GONE
+                        rowsHost.addView(row, fullWidth())
+                    }
                 }
                 draftSummary()
             }
@@ -5217,8 +5219,47 @@ class MainActivity : Activity() {
                 dialog.dismiss()
             }, LinearLayout.LayoutParams(0, dp(50), 1.6f).apply { leftMargin = dp(8) })
             sheet.addView(footer, fullWidth().also { it.topMargin = dp(12) })
+            fun loadRealLeaguesInBackground() {
+                if (realLeaguesFresh || realLeagueLoading) return
+                realLeagueLoading = true
+                rebuildRows()
+                executor.execute {
+                    val result = runCatching { api.get("/api/real/leagues") }.getOrNull()
+                    val json = result?.takeIf { it.ok }?.jsonOrNull()
+                    val fetched = json?.optBoolean("Success") == true
+                    val rows = mutableListOf<Pair<String, Int>>()
+                    if (fetched) {
+                        val value = json?.optJSONArray("Value") ?: JSONArray()
+                        for (i in 0 until value.length()) {
+                            val row = value.optJSONObject(i) ?: continue
+                            val league = row.optString("league").trim()
+                            if (league.isNotEmpty()) rows.add(league to row.optInt("matches", 0))
+                        }
+                    }
+                    mainHandler.post {
+                        realLeagueLoading = false
+                        if (fetched) {
+                            realLeaguesFresh = true
+                            realLeagueOptions = rows
+                            if (rows.isNotEmpty()) {
+                                // Une ligue absente du flux ne reste pas cochée : elle
+                                // viderait le coupon sans que l'écran dise pourquoi.
+                                couponRealLeagues.retainAll(rows.map { it.first }.toSet())
+                                val stored = JSONArray()
+                                rows.forEach { stored.put(JSONObject().put("league", it.first).put("matches", it.second)) }
+                                leaguePrefs.edit().putString("list", stored.toString()).apply()
+                            }
+                            refreshRealLeagueSummary()
+                        } else if (realLeagueOptions.isEmpty() && dialog.isShowing) {
+                            Toast.makeText(this, "Ligues indisponibles pour le moment. Le coupon reste sur toutes les ligues.", Toast.LENGTH_LONG).show()
+                        }
+                        if (dialog.isShowing) rebuildRows()
+                    }
+                }
+            }
             dialog.setContentView(sheet)
             dialog.show()
+            loadRealLeaguesInBackground()
         }
         realLeagueRow.setOnClickListener { openRealLeagueSheet() }
         val realLeagueGroup = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
