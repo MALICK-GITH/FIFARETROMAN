@@ -52,6 +52,10 @@ class NormaliseTest(unittest.TestCase):
         self.assertEqual(match["L"], "Angleterre. Premier League")
         self.assertEqual(match["LE"], "England. Premier League")
 
+    def test_apostrophe_accent_grave_devient_apostrophe(self):
+        match = top_leagues.normalise(_game(), 127759, {"L": "Coupe d`Italie"})
+        self.assertEqual(match["L"], "Coupe d’Italie")
+
 
 class FixtureTest(unittest.TestCase):
     def test_meme_rencontre_malgre_trois_quarts_dheure(self):
@@ -65,6 +69,47 @@ class FixtureTest(unittest.TestCase):
             left, {"O1E": "Manchester City", "O2E": "Arsenal", "S": 1795264200}))
         self.assertFalse(top_leagues.matches_same_fixture(
             left, {"O1E": "Manchester City", "O2E": "Fulham", "S": 1795264200 + 7200}))
+
+
+class SourceFallbackTest(unittest.TestCase):
+    def setUp(self):
+        top_leagues._SOURCE["index"] = 0
+
+    def tearDown(self):
+        top_leagues._SOURCE["index"] = 0
+
+    def test_bascule_sur_coldbet_et_y_reste(self):
+        calls = []
+
+        class FakeResponse:
+            status_code = 200
+
+            def json(self):
+                return {"Success": True, "Value": []}
+
+        def fake_get(url, params=None, headers=None, timeout=None):
+            calls.append((url, (params or {}).get("partner")))
+            if "888starz" in url:
+                raise top_leagues.requests.ConnectionError("injoignable")
+            return FakeResponse()
+
+        with mock.patch.object(top_leagues.requests, "get", side_effect=fake_get):
+            body = top_leagues._get(top_leagues.CATALOGUE_PATH, {"sport": 1, "lng": "fr"})
+            self.assertTrue(body["Success"])
+            second = top_leagues._get(top_leagues.CHAMP_PATH, {"champ": 88637, "lng": "fr"})
+            self.assertTrue(second["Success"])
+
+        self.assertEqual([partner for _url, partner in calls], ["233", "421", "421"])
+        self.assertIn("coldbet", calls[1][0])
+        self.assertEqual(top_leagues._SOURCE["index"], 1)
+
+    def test_toutes_les_sources_en_echec_levent_une_erreur_claire(self):
+        with mock.patch.object(top_leagues.requests, "get",
+                               side_effect=top_leagues.requests.ConnectionError("hors ligne")):
+            with self.assertRaises(top_leagues.TopLeagueError) as context:
+                top_leagues._get(top_leagues.CHAMP_PATH, {"champ": 88637})
+        self.assertIn("888starz", str(context.exception))
+        self.assertIn("coldbet", str(context.exception))
 
 
 class CacheTest(unittest.TestCase):

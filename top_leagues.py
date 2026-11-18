@@ -4,9 +4,15 @@ Rôle : compléter le flux réel général (1xPlatform · games1x2) avec les
 rencontres des grandes compétitions, qui n'y apparaissent pas. Le catalogue
 `GetChampsZip` fournit les noms officiels ; chaque ligue est ensuite
 interrogée séparément avec son identifiant (`GetChampZip?champ=...`), comme
-le demande le service.
+le demande le service. Le périmètre (`LEAGUES`) couvre les compétitions que
+le catalogue classe au-dessus du poids 150.
 
 Principes :
+- deux sources pour le même groupe : 888starz.bet (`partner=233`) puis
+  coldbet1f.com (`partner=421`) ; les identifiants de compétition et de match
+  sont communs. Render n'atteint pas toujours 888starz, et sans repli les
+  grandes ligues disparaissaient du flux alors que le flux général, lui,
+  basculait déjà sur coldbet1f ;
 - aucune cote n'est inventée : `GetChampZip` ne publie pas les marchés, la
   carte sort donc avec `E` vide (les cotes éventuelles viendraient plus tard
   de l'endpoint de détail du match) ;
@@ -29,13 +35,19 @@ from concurrent.futures import ThreadPoolExecutor
 
 import requests
 
-BASE = "https://888starz.bet"
+# La source qui répond est réessayée en premier au chargement suivant, pour ne
+# pas repayer l'attente de la source injoignable à chaque rafraîchissement.
+SOURCES = (
+    ("https://888starz.bet", "233"),
+    ("https://coldbet1f.com", "421"),
+)
 CATALOGUE_PATH = "/service-api/LineFeed/GetChampsZip"
 CHAMP_PATH = "/service-api/LineFeed/GetChampZip"
-PARTNER = "233"
 SPORT_ID = 1
 
 # Ligues demandées : (identifiant, nom français de secours, nom anglais).
+# Périmètre retenu : les compétitions que le catalogue classe au-dessus du
+# poids 150 (T >= 300), hors « matchs alternatifs » et hors matchs amicaux.
 LEAGUES = (
     (88637, "Angleterre. Premier League", "England. Premier League"),
     (127733, "Espagne. La Liga", "Spain. La Liga"),
@@ -44,7 +56,16 @@ LEAGUES = (
     (12821, "France. Ligue 1", "France. Ligue 1"),
     (118587, "Ligue des champions de l'UEFA", "UEFA Champions League"),
     (118593, "Ligue Europa de l'UEFA", "UEFA Europa League"),
+    (225733, "Championnat de Russie. Première Ligue", "Russia. Premier League"),
+    (119237, "Angleterre. Coupe de la Ligue", "England. League Cup"),
+    (127759, "Coupe d’Italie", "Italy. Cup"),
     (2018750, "Pays-Bas. Eredivisie", "Netherlands. Eredivisie"),
+    (2252762, "Ligue Conférence de l'UEFA", "UEFA Conference League"),
+    (119599, "Championnat d'Argentine. Primera Division", "Argentina. Primera Division"),
+    (828065, "Championnat des États-Unis. MLS", "USA. MLS"),
+    (3007689, "Portugal. Primeira Liga", "Portugal. Primeira Liga"),
+    (119235, "Coupe d’Allemagne - DFB Pokal", "Germany. DFB Pokal"),
+    (142091, "Copa Libertadores", "Copa Libertadores"),
 )
 
 CACHE_SECONDS = 180.0       # relecture au plus toutes les trois minutes
@@ -76,6 +97,7 @@ class TopLeagueError(requests.RequestException):
 
 _LOCK = threading.Lock()
 _REFRESHING = False
+_SOURCE = {"index": 0}
 _CACHE = {"matches": [], "at": 0.0, "updated_at": None, "stale": False,
           "errors": [], "failed_at": 0.0}
 _CATALOGUE = {"names": {}, "at": 0.0}
@@ -105,22 +127,45 @@ def _image_file(value):
 
 
 def _get(path, params):
-    try:
-        response = requests.get(BASE + path, params=params, headers=HEADERS,
-                                timeout=TIMEOUT)
-    except requests.RequestException as exc:
-        raise TopLeagueError(str(exc)) from exc
-    if response.status_code != 200:
-        raise TopLeagueError(f"HTTP {response.status_code}")
-    try:
-        body = response.json()
-    except ValueError as exc:
-        raise TopLeagueError("réponse illisible") from exc
-    if not isinstance(body, dict):
-        raise TopLeagueError("réponse inattendue")
-    if body.get("Success") is False:
-        raise TopLeagueError(str(body.get("Error") or "refus du service"))
-    return body
+    """Lit une route chez la première source joignable.
+
+    La source qui a répondu au chargement précédent est essayée d'abord ; les
+    autres servent de repli. Un refus, une erreur HTTP ou une réponse
+    illisible fait passer à la suivante, et le détail de chaque échec est
+    remonté pour le diagnostic.
+    """
+    with _LOCK:
+        start = _SOURCE["index"]
+    order = [start] + [index for index in range(len(SOURCES)) if index != start]
+    errors = []
+    for index in order:
+        base, partner = SOURCES[index]
+        headers = dict(HEADERS, Referer=base + "/")
+        try:
+            response = requests.get(base + path, params=dict(params, partner=partner),
+                                    headers=headers, timeout=TIMEOUT)
+        except requests.RequestException as exc:
+            errors.append(f"{base}: {exc}")
+            continue
+        if response.status_code != 200:
+            errors.append(f"{base}: HTTP {response.status_code}")
+            continue
+        try:
+            body = response.json()
+        except ValueError:
+            errors.append(f"{base}: réponse illisible")
+            continue
+        if not isinstance(body, dict):
+            errors.append(f"{base}: réponse inattendue")
+            continue
+        if body.get("Success") is False:
+            errors.append(f"{base}: {body.get('Error') or 'refus du service'}")
+            continue
+        if index != start:
+            with _LOCK:
+                _SOURCE["index"] = index
+        return body
+    raise TopLeagueError(" | ".join(errors) or "service injoignable")
 
 
 def _catalogue():
@@ -132,8 +177,7 @@ def _catalogue():
         return cached
     names = dict(cached)
     try:
-        body = _get(CATALOGUE_PATH, {"sport": SPORT_ID, "lng": "fr",
-                                     "partner": PARTNER})
+        body = _get(CATALOGUE_PATH, {"sport": SPORT_ID, "lng": "fr"})
         wanted = {item[0] for item in LEAGUES}
         for champ in body.get("Value") or []:
             if not isinstance(champ, dict):
@@ -155,8 +199,7 @@ def _catalogue():
 
 
 def _league_payload(champ_id):
-    body = _get(CHAMP_PATH, {"champ": champ_id, "lng": "fr",
-                             "partner": PARTNER})
+    body = _get(CHAMP_PATH, {"champ": champ_id, "lng": "fr"})
     value = body.get("Value")
     games = value.get("G") if isinstance(value, dict) else None
     return games if isinstance(games, list) else []
@@ -175,8 +218,8 @@ def normalise(game, champ_id, meta):
     if not home or not away:
         return None
     meta = meta or {}
-    league_fr = meta.get("L") or str(game.get("L") or "").strip()
-    league_en = meta.get("LE") or str(game.get("LE") or "").strip()
+    league_fr = _clean_name(meta.get("L") or game.get("L"))
+    league_en = _clean_name(meta.get("LE") or game.get("LE"))
     league_id = _as_int(game.get("LI")) or champ_id
     return {
         "I": match_id,
@@ -204,6 +247,11 @@ def normalise(game, champ_id, meta):
     }
 
 
+def _clean_name(value):
+    """Nom lisible : le flux écrit l'apostrophe française avec un accent grave."""
+    return " ".join(str(value or "").replace("`", "’").split())
+
+
 def _name_key(value):
     text = " ".join(str(value or "").split()).casefold()
     return text
@@ -226,7 +274,7 @@ def matches_same_fixture(left, right):
 
 
 def _refresh():
-    """Relit les huit ligues, chacune par son propre appel, en parallèle."""
+    """Relit chaque grande ligue par son propre appel, en parallèle."""
     catalogue = _catalogue()
 
     def load(item):

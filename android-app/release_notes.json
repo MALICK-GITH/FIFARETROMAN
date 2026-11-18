@@ -1,4 +1,9 @@
 {
+  "1.5.67": [
+    "Les grandes ligues reviennent dans le flux réel : Premier League, Liga, Serie A, Bundesliga, Ligue 1 et douze autres compétitions, même quand 888starz ne répond pas",
+    "Le serveur bascule alors sur le miroir coldbet, qui publie le même catalogue : les rencontres réapparaissent avec leurs équipes, leur horaire et leur identifiant",
+    "Ces matchs restent sans cotes dans la liste ; la fiche du match le dit, aucune cote n’est inventée"
+  ],
   "1.5.66": [
     "La feuille « Ligues » du coupon réel s’ouvre instantanément : la dernière liste connue s’affiche, puis se met à jour en arrière-plan",
     "Au tout premier chargement, l’application annonce « Chargement des ligues… » au lieu de laisser croire qu’il n’existe qu’une ligue",
