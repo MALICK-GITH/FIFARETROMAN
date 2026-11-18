@@ -2985,6 +2985,28 @@ def coupon_market_eligible(recommendation, market, auto_type):
     return True
 
 
+def _optional_epoch(value):
+    """Borne epoch optionnelle du coupon : secondes finies, sinon ``None``.
+
+    Le client envoie la fenêtre dans son propre fuseau (« dès 14 h » veut dire
+    14 h chez lui) ; le serveur ne compare que des nombres.
+    """
+    if value in (None, ""):
+        return None
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return None
+    return seconds if math.isfinite(seconds) else None
+
+
+def _kickoff_window_payload(kickoff_from, kickoff_to):
+    """Fenêtre horaire telle que le client l'a demandée, pour l'afficher."""
+    if kickoff_from is None and kickoff_to is None:
+        return None
+    return {"from": kickoff_from, "to": kickoff_to}
+
+
 @app.route('/api/coupon/generate', methods=['POST'])
 @limiter.limit("10 per minute")
 def api_generate_coupon():
@@ -3004,6 +3026,16 @@ def api_generate_coupon():
             raise ValueError("Moteur de prédiction inconnu")
     except (TypeError, ValueError):
         return jsonify(success=False, error="Paramètres de coupon invalides."), 400
+    # Plage de coups d'envoi demandée (« dès 14 h » jusqu'à la fin de la
+    # journée locale). Absente, le coupon garde son comportement d'avant.
+    kickoff_from = _optional_epoch(payload.get("kickoff_from"))
+    kickoff_to = _optional_epoch(payload.get("kickoff_to"))
+    for raw, parsed in ((payload.get("kickoff_from"), kickoff_from),
+                        (payload.get("kickoff_to"), kickoff_to)):
+        if raw not in (None, "") and parsed is None:
+            return jsonify(success=False, error="Fenêtre horaire invalide."), 400
+    if kickoff_from is not None and kickoff_to is not None and kickoff_to <= kickoff_from:
+        return jsonify(success=False, error="Fenêtre horaire invalide."), 400
 
     if payload.get("confirm") is True:
         token = str(payload.get("confirmation_token") or "")
@@ -3197,6 +3229,10 @@ def api_generate_coupon():
         except (TypeError, ValueError):
             kickoff = 0
         if kickoff and kickoff >= now and not feed_rules.finish_evidence(match):
+            if kickoff_from is not None and kickoff < kickoff_from:
+                continue
+            if kickoff_to is not None and kickoff > kickoff_to:
+                continue
             upcoming.append(match)
     upcoming.sort(key=lambda match: float(match.get("S") or 0))
     # Pair/Impair et Score exact ne sont jamais publiés par le flux 888starz
@@ -3205,9 +3241,14 @@ def api_generate_coupon():
     # sur la cote modèle et le coupon l'indique, au lieu de bloquer la demande.
     target_key = " ".join(str(target_market).strip().lower().split())
     if not upcoming:
+        if kickoff_from is not None or kickoff_to is not None:
+            message = "Aucun match ne commence dans la plage horaire demandée."
+        else:
+            message = "Aucun match à venir ne correspond à cette famille de ligue."
         return jsonify(success=True, picks=[], providers=[], feed=feed_metadata, total_odds=None,
                        requested_engine=prediction_engine,
-                       message="Aucun match à venir ne correspond à cette famille de ligue.")
+                       kickoff_window=kickoff_window_payload(kickoff_from, kickoff_to),
+                       message=message)
 
     picks = []
     provider_summary = {}
@@ -3794,6 +3835,7 @@ def api_generate_coupon():
     return jsonify(success=True, picks=picks, providers=providers, feed=feed_metadata,
                    engine=engine_trace,
                    market_diagnostics=market_diagnostics,
+                   kickoff_window=kickoff_window_payload(kickoff_from, kickoff_to),
                    analyzed=analyzed_count, total_odds=round(total_odds, 2) if total_odds else None,
                    fair_total_odds=round(fair_total_odds, 2) if fair_total_odds else None,
                    total_odds_source="Starz Relay Dash" if total_odds else None,

@@ -1,4 +1,8 @@
 {
+  "1.5.63": [
+    "Le coupon du football réel obéit enfin à l’heure : un nouveau choix « Quand » ne retient que les matchs qui commencent à partir de 14 h, 16 h, 18 h ou 20 h, jusqu’à la fin de la journée",
+    "Le même choix existe sur le site ; sans plage horaire, le coupon garde son comportement habituel, et les coupons FIFA virtuels ne changent pas"
+  ],
   "1.5.62": [
     "La fiche d’un match réel raconte désormais le match : feuille de match minute par minute (buts, cartons, changements, VAR) avec le score à chaque but",
     "Deux nouvelles lectures du match réel : le momentum montre l’équipe qui pousse, et le plan de tir place chaque tir sur le terrain avec sa qualité (xG)"
