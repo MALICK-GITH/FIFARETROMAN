@@ -509,6 +509,8 @@ private val REAL_ACCENT: Int get() = Color.rgb(142, 224, 74)
 private val REAL_INK: Int get() = Color.rgb(31, 52, 14)
 private val VIRTUAL_ACCENT: Int get() = Color.rgb(139, 108, 245)
 private val VIRTUAL_INK: Int get() = Color.WHITE
+private val PES_ACCENT: Int get() = Color.rgb(240, 168, 60)
+private val PES_INK: Int get() = Color.rgb(60, 38, 0)
 
 // États du flux lus en texte exact, comme le collecteur VERITAS : HS et l'heure
 // théorique ne prouvent ni un direct ni une fin.
@@ -542,6 +544,9 @@ class MainActivity : Activity() {
     private val cookies = CookieManager(null, CookiePolicy.ACCEPT_ORIGINAL_SERVER)
     private lateinit var api: ApiClient
     private lateinit var content: LinearLayout
+    // Sélecteur réel / virtuel ancré sous l'en-tête : il ne défile pas avec la
+    // liste, et n'existe que sur l'accueil.
+    private var worldDock: LinearLayout? = null
     private lateinit var statusText: TextView
     private var busyOverlay: View? = null
     private var busyMessageView: TextView? = null
@@ -849,6 +854,15 @@ class MainActivity : Activity() {
         statusText.setOnClickListener { if (hasSession()) showMore() else showLogin() }
         header.addView(statusText, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(10) })
         root.addView(header, LinearLayout.LayoutParams(-1, headerHeightPx))
+        // Barre fixe des deux mondes : elle reste sous l'en-tête pendant que la
+        // liste défile, et les autres écrans la masquent via clearContent().
+        val dock = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(sidePadding, dp(2), sidePadding, dp(8))
+            visibility = View.GONE
+        }
+        worldDock = dock
+        root.addView(dock, LinearLayout.LayoutParams(-1, -2))
 
         val scroll = PullRefreshScrollView(this).apply {
             setFillViewport(true)
@@ -1109,12 +1123,19 @@ class MainActivity : Activity() {
         restorePreviousScreen()
     }
 
-    /** Adresse du flux du monde actif : réel et virtuel ont chacun la leur. */
-    private fun feedEndpoint(): String = if (feedWorld == "real") "/api/feed/real" else "/api/feed"
+    /** Adresse du flux du monde actif : réel, FIFA et PES ont chacun la leur. */
+    private fun feedEndpoint(): String = when (feedWorld) {
+        "real" -> "/api/feed/real"
+        "pes" -> "/api/feed/pes"
+        else -> "/api/feed"
+    }
 
     /** Le cache disque est propre à chaque monde : jamais de liste mixte. */
-    private fun feedCacheFile(): File =
-        File(filesDir, if (feedWorld == "real") "feed_cache_real.json" else FEED_DISK_CACHE_FILE)
+    private fun feedCacheFile(): File = File(filesDir, when (feedWorld) {
+        "real" -> "feed_cache_real.json"
+        "pes" -> "feed_cache_pes.json"
+        else -> FEED_DISK_CACHE_FILE
+    })
 
     /** Bascule de monde : caches et filtres repartent de zéro, puis rechargement. */
     private fun switchFeedWorld(world: String) {
@@ -1130,14 +1151,20 @@ class MainActivity : Activity() {
         showMatches(load = true, force = true)
     }
 
-    private fun feedWorldSubtitle(): String =
-        if (feedWorld == "real") "Football réel · cotes 1X2" else "FIFA virtuel · cotes 1X2"
-
-    private fun addWorldSwitch() {
-        content.addView(worldSwitch(), fullWidth().also { it.topMargin = dp(2); it.bottomMargin = dp(12) })
+    private fun feedWorldSubtitle(): String = when (feedWorld) {
+        "real" -> "Football réel · cotes 1X2"
+        "pes" -> "PES virtuel · cotes du flux · modèle Solana"
+        else -> "FIFA virtuel · cotes 1X2"
     }
 
-    /** Sélecteur des deux mondes : la liste, elle, garde sa carte habituelle. */
+    private fun addWorldSwitch() {
+        val dock = worldDock ?: return
+        dock.removeAllViews()
+        dock.addView(worldSwitch())
+        dock.visibility = View.VISIBLE
+    }
+
+    /** Sélecteur des trois mondes : la liste, elle, garde sa carte habituelle. */
     private fun worldSwitch(): View {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1147,6 +1174,8 @@ class MainActivity : Activity() {
         row.addView(worldChip("Football réel", "real", REAL_ACCENT, REAL_INK),
             LinearLayout.LayoutParams(0, -2, 1f))
         row.addView(worldChip("FIFA virtuel", "fifa", VIRTUAL_ACCENT, VIRTUAL_INK),
+            LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(4) })
+        row.addView(worldChip("PES virtuel", "pes", PES_ACCENT, PES_INK),
             LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(4) })
         return row
     }
@@ -1887,8 +1916,14 @@ class MainActivity : Activity() {
         // La carte garde exactement son dessin ; seuls le filet de gauche et la
         // pastille RÉEL / VIRTUEL rappellent le monde dont vient le match.
         val realWorld = match.optBoolean("REAL")
+        val pesWorld = match.optBoolean("PES")
         val card = cardColumn().apply {
-            background = worldCardBackground(if (realWorld) REAL_ACCENT else VIRTUAL_ACCENT)
+            background = worldCardBackground(
+                when {
+                    realWorld -> REAL_ACCENT
+                    pesWorld -> PES_ACCENT
+                    else -> VIRTUAL_ACCENT
+                })
         }
         val league = leagueOf(match)
         val home = match.optString("O1", "Domicile")
@@ -1904,7 +1939,7 @@ class MainActivity : Activity() {
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
         }, LinearLayout.LayoutParams(0, -2, 1f))
-        leagueRow.addView(worldPill(realWorld), LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
+        leagueRow.addView(worldPill(realWorld, pesWorld), LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
         leagueRow.addView(statusPill(status), LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
         card.addView(leagueRow)
         card.addView(label(kickoff(match.optLong("S", 0)), 10f, MUTED).withMargin(top = 3))
@@ -1953,7 +1988,12 @@ class MainActivity : Activity() {
             card.addView(oddsRow, fullWidth())
         }
 
-        if (realWorld) {
+        if (pesWorld) {
+            // La liste PES montre les cotes du flux ; les probabilités du
+            // moteur Solana PES n'apparaissent que sur le coupon généré.
+            card.addView(label("Cotes du flux · probabilités Solana PES dans le coupon", 11f, MUTED)
+                .withMargin(top = 11))
+        } else if (realWorld) {
             val cardActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             cardActions.addView(actionButton("Analyser ce match") { showRealMatchDetail(match, includePrediction = true) },
                 LinearLayout.LayoutParams(0, dp(48), 1f))
@@ -1973,9 +2013,13 @@ class MainActivity : Activity() {
         card.isClickable = true
         card.isFocusable = true
         card.contentDescription = "Match $home contre $away, $league, $status, " +
-            (if (realWorld) "football réel. Analyser avec CALIBRE ou ouvrir le direct et les statistiques."
+            (if (pesWorld) "PES virtuel. Cotes du flux ; le coupon affiche les probabilités Solana PES."
+            else if (realWorld) "football réel. Analyser avec CALIBRE ou ouvrir le direct et les statistiques."
             else "FIFA virtuel. Analyser ou ouvrir le détail.")
-        card.setOnClickListener {
+        if (pesWorld) {
+            card.isClickable = false
+            card.isFocusable = false
+        } else card.setOnClickListener {
             if (realWorld) showRealMatchDetail(match, includePrediction = false) else showMatchDetail(match)
         }
         card.tactile(0.985f)
@@ -2014,11 +2058,20 @@ class MainActivity : Activity() {
     }
 
     /** Pastille du monde, à côté du statut : lime pour le réel, violet pour le virtuel. */
-    private fun worldPill(realWorld: Boolean): TextView =
-        label(if (realWorld) "RÉEL" else "VIRTUEL", 9f,
-            if (realWorld) REAL_INK else palette.accentPillText, bold = true).apply {
+    private fun worldPill(realWorld: Boolean, pesWorld: Boolean = false): TextView =
+        label(if (realWorld) "RÉEL" else if (pesWorld) "PES" else "VIRTUEL", 9f,
+            when {
+                realWorld -> REAL_INK
+                pesWorld -> PES_INK
+                else -> palette.accentPillText
+            }, bold = true).apply {
             setPadding(dp(7), dp(4), dp(7), dp(4))
-            background = pillBackground(if (realWorld) REAL_ACCENT else SOFT_PURPLE)
+            background = pillBackground(
+                when {
+                    realWorld -> REAL_ACCENT
+                    pesWorld -> PES_ACCENT
+                    else -> SOFT_PURPLE
+                })
         }
 
     /** Fond de la carte habituel, avec le filet de 4 dp collé au bord gauche. */
@@ -4963,7 +5016,7 @@ class MainActivity : Activity() {
         // Un coupon appartient à un seul monde, comme sur l'accueil : le réel
         // passe par CALIBRE, le virtuel garde son moteur préféré en mémoire.
         var couponWorld = lastCouponSettings.optString("world", feedWorld)
-        if (couponWorld != "fifa") couponWorld = "real"
+        if (couponWorld !in listOf("real", "fifa", "pes")) couponWorld = "real"
         var couponVirtualEngine = lastCouponSettings.optString("virtual_engine").let {
             if (it in listOf("old", "auto", "oracxpred", "master", "pitch", "solana")) it else "auto"
         }
@@ -5284,7 +5337,11 @@ class MainActivity : Activity() {
         fun updateMarketControls() {
             val isAuto = market.selectedItem?.toString() == "Auto"
             autoGroup.visibility = if (isAuto) View.VISIBLE else View.GONE
-            marketHelp.text = if (isAuto) "Auto utilise le sous-choix ci-dessous. Pair / Impair et Score exact y sont admis en exception avec la cote modèle." else "Cote réelle 888starz exigée, sauf exception Pair / Impair et Score exact : ces deux marchés ne sont pas publiés par le flux, ils utilisent la cote modèle."
+            marketHelp.text = when {
+                couponWorld == "pes" -> "PES : chaque match ne cote qu’une partie de ces marchés. La jambe retenue est la sélection la plus probable selon le moteur Solana PES, payée à la cote du flux ; les matchs que le moteur ne couvre pas sont écartés."
+                isAuto -> "Auto utilise le sous-choix ci-dessous. Pair / Impair et Score exact y sont admis en exception avec la cote modèle."
+                else -> "Cote réelle 888starz exigée, sauf exception Pair / Impair et Score exact : ces deux marchés ne sont pas publiés par le flux, ils utilisent la cote modèle."
+            }
         }
         market.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) = updateMarketControls()
@@ -5305,10 +5362,15 @@ class MainActivity : Activity() {
             setPadding(dp(12), dp(12), dp(12), dp(12))
             background = roundedFill(REAL_ACCENT, 12)
         }
+        val enginePesNote = label("Solana PES 🎯 · PES virtuel · probabilité du moteur + cote du flux", 13f, PES_INK, bold = true).apply {
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            background = roundedFill(PES_ACCENT, 12)
+        }
         val engineFifa = spinner(fifaEngines.map { it.first }, "Moteur de prédiction")
         engineFifa.setSelection(
             fifaEngines.indexOfFirst { it.second == couponVirtualEngine }.coerceAtLeast(0))
         form.addView(engineRealNote, fullWidth())
+        form.addView(enginePesNote, fullWidth())
         form.addView(engineFifa, fullWidth())
         val engineHelp = label("", 10f, MUTED).withMargin(top = 4)
         form.addView(engineHelp)
@@ -5319,6 +5381,7 @@ class MainActivity : Activity() {
             "master" -> "Mode ultra-rapide MASTER · consensus du moteur maître, sans détour par les autres modules."
             "pitch" -> "Pitch Oracle · un modèle entraîné sur cette ligue seule. Une jambe n’est proposée que si le backtest du modèle bat la référence, sinon le moteur rapide complète."
             "solana" -> "Solana 1X · probabilités recalculées match par match, avec une précision mesurée par ligue. Les compétitions Penalty sont écartées, et chaque jambe porte la cote réelle du flux."
+            "pes" -> "Solana PES · probabilités calibrées sur 192 111 matchs, appariées par identifiant ; chaque jambe est la sélection la plus probable du marché choisi, à la cote du flux. Le niveau de risque filtre quand le marché le permet, sinon le seuil réellement appliqué est annoncé. Les matchs non couverts par le modèle sont écartés."
             else -> "Mode rapide · interroge les APIs de prédiction en parallèle."
         }
         engineFifa.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
@@ -5328,8 +5391,11 @@ class MainActivity : Activity() {
             }
             override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
         }
-        fun currentEngineKey(): String = if (couponWorld == "real") "calibre" else
-            fifaEngines[engineFifa.selectedItemPosition.coerceIn(0, fifaEngines.lastIndex)].second
+        fun currentEngineKey(): String = when (couponWorld) {
+            "real" -> "calibre"
+            "pes" -> "pes"
+            else -> fifaEngines[engineFifa.selectedItemPosition.coerceIn(0, fifaEngines.lastIndex)].second
+        }
         fun renderCouponWorld() {
             worldRow.removeAllViews()
             worldRow.addView(
@@ -5346,12 +5412,24 @@ class MainActivity : Activity() {
                         renderCouponWorld()
                     }
                 }, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(4) })
+            worldRow.addView(
+                worldChip("PES virtuel", "pes", PES_ACCENT, PES_INK, couponWorld) {
+                    if (couponWorld != "pes") {
+                        couponWorld = "pes"
+                        renderCouponWorld()
+                    }
+                }, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(4) })
             val real = couponWorld == "real"
-            leagueGroup.visibility = if (real) View.GONE else View.VISIBLE
+            val fifa = couponWorld == "fifa"
+            val pes = couponWorld == "pes"
+            leagueGroup.visibility = if (fifa) View.VISIBLE else View.GONE
             realLeagueGroup.visibility = if (real) View.VISIBLE else View.GONE
             engineRealNote.visibility = if (real) View.VISIBLE else View.GONE
-            engineFifa.visibility = if (real) View.GONE else View.VISIBLE
+            enginePesNote.visibility = if (pes) View.VISIBLE else View.GONE
+            engineFifa.visibility = if (fifa) View.VISIBLE else View.GONE
+            engineHelp.visibility = if (pes) View.GONE else View.VISIBLE
             engineHelp.text = engineHelpText(currentEngineKey())
+            updateMarketControls()
         }
         renderCouponWorld()
         form.addView(fieldLabel("Niveau de risque"))
@@ -5377,9 +5455,10 @@ class MainActivity : Activity() {
                 return@actionButton
             }
             val engineKey = currentEngineKey()
-            if (engineKey != "calibre") couponVirtualEngine = engineKey
+            if (engineKey in listOf("old", "auto", "oracxpred", "master", "pitch", "solana")) couponVirtualEngine = engineKey
+            val pesWorld = couponWorld == "pes"
             val payload = JSONObject()
-                .put("league", if (couponWorld == "real") "Toutes"
+                .put("league", if (couponWorld == "real" || pesWorld) "Toutes"
                     else leagueFamilies[leagueFamily.selectedItemPosition].second)
                 .put("leagues", if (couponWorld == "real") JSONArray(couponRealLeagues.toList()) else JSONArray())
                 .put("market", market.selectedItem.toString())
@@ -5530,12 +5609,22 @@ class MainActivity : Activity() {
             teams.addView(logoView(pick.optString("away_logo"), away, 40), LinearLayout.LayoutParams(dp(40), dp(40)))
             card.addView(teams)
             card.addView(label(pick.optString("market", "Marché") + " — " + pick.optString("selection", "Sélection"), 14f, WHITE).withMargin(top = 7))
-            card.addView(label("Probabilité ${pick.optString("probability", "—")}% · accord ${pick.optString("agreement", "—")}", 12f, MUTED).withMargin(top = 7))
-            card.addView(label(
-                if (pick.optBoolean("model_odds_only"))
-                    "Cote modèle ${jsonText(pick, "fair_odds")} · non coté par 888starz (exception)"
-                else "Cote réelle ${jsonText(pick, "book_odds")} · cote juste ${jsonText(pick, "fair_odds")}",
-                12f, MUTED).withMargin(top = 5))
+            val oddsOnly = pick.optBoolean("odds_only")
+            if (oddsOnly) {
+                card.addView(label("Moteur Solana PES indisponible · cote du flux seule", 12f, MUTED).withMargin(top = 7))
+                card.addView(label("Cote du flux ${jsonText(pick, "book_odds")} · sélection la moins chère du marché", 12f, MUTED).withMargin(top = 5))
+            } else {
+                card.addView(label(
+                    if (pick.optBoolean("is_pes")) "Probabilité ${pick.optString("probability", "—")}% · moteur Solana PES"
+                    else "Probabilité ${pick.optString("probability", "—")}% · accord ${pick.optString("agreement", "—")}",
+                    12f, MUTED).withMargin(top = 7))
+                card.addView(label(
+                    if (pick.optBoolean("model_odds_only"))
+                        "Cote modèle ${jsonText(pick, "fair_odds")} · non coté par 888starz (exception)"
+                    else if (pick.optBoolean("is_pes")) "Cote du flux ${jsonText(pick, "book_odds")} · cote juste ${jsonText(pick, "fair_odds")}"
+                    else "Cote réelle ${jsonText(pick, "book_odds")} · cote juste ${jsonText(pick, "fair_odds")}",
+                    12f, MUTED).withMargin(top = 5))
+            }
             // L'écart entre la probabilité du modèle et la cote réellement proposée
             // est la seule information qui distingue un pari intéressant d'un pari
             // cherché. Affiché ici dans les deux sens, y compris quand il est nul.
@@ -5563,6 +5652,8 @@ class MainActivity : Activity() {
                             (if (pValue != null) " · p = ${"%.2g".format(pValue)}" else "")
                     improvement != null ->
                         "Preuve du modèle · erreur moyenne réduite de ${"%.2f".format(improvement)} but par match par rapport à la référence"
+                    proof.optString("source") == "Solana PES" ->
+                        "Moteur Solana PES · probabilités calibrées sur 192 111 matchs, sans garantie de résultat"
                     else -> "Preuve du modèle publiée par Pitch Oracle sur cette ligue"
                 }
                 card.addView(label(proofText, 11f, MUTED).withMargin(top = 4))
@@ -5610,16 +5701,21 @@ class MainActivity : Activity() {
                 }
                 else -> ""
             }
-            card.addView(label("Confiance ${pick.optString("confidence", "—")} · moteur ${pick.optString("prediction_engine", pick.optString("actual_engine", "—"))}$engineNote${if (pick.optBoolean("used_fallback") || pick.optBoolean("fallback_used")) " · repli moteur utilisé" else ""}${if (autoReason != null) " · $autoReason" else ""}", 10f, MUTED).withMargin(top = 4))
+            val confidenceLine = if (oddsOnly)
+                "Mode · PES · moteur Solana PES indisponible, cote du flux seule"
+            else
+                "Confiance ${pick.optString("confidence", "—")} · moteur ${pick.optString("prediction_engine", pick.optString("actual_engine", "—"))}$engineNote${if (pick.optBoolean("used_fallback") || pick.optBoolean("fallback_used")) " · repli moteur utilisé" else ""}${if (autoReason != null) " · $autoReason" else ""}"
+            card.addView(label(confidenceLine, 10f, MUTED).withMargin(top = 4))
             content.addView(card, fullWidth().also { it.bottomMargin = dp(11) })
         }
         val totalOdds = json.optString("total_odds").takeIf { it.isNotBlank() && it != "null" }
         val fairOdds = json.optString("fair_total_odds").takeIf { it.isNotBlank() && it != "null" }
         if (totalOdds != null || fairOdds != null) {
+            val oddsSource = json.optString("total_odds_source", "Starz Relay Dash").takeIf { it.isNotBlank() } ?: "cotes du bookmaker"
             content.addView(messageCard(
                 if (json.optBoolean("model_odds_only") && totalOdds == null)
                     "Cote réelle combinée indisponible · exception modèle (parité / score exact) · cote juste indicative × ${fairOdds ?: "—"}"
-                else "Cote réelle combinée × ${totalOdds ?: "—"} · cote juste indicative × ${fairOdds ?: "—"}"),
+                else "$oddsSource · cote combinée × ${totalOdds ?: "—"}${if (fairOdds != null) " · cote juste indicative × $fairOdds" else ""}"),
                 fullWidth().also { it.bottomMargin = dp(9) })
         }
         if (picks.length() > 0) {
@@ -5630,7 +5726,7 @@ class MainActivity : Activity() {
                 saveCouponImage(JSONObject(json.toString()).put("_replay", replay))
             }, fullWidth().also { it.bottomMargin = dp(11) })
             content.addView(secondaryButton("Copier le coupon") {
-                val recap = (0 until picks.length()).mapNotNull { picks.optJSONObject(it) }.joinToString("\n") { pick -> "${pick.optString("home")} - ${pick.optString("away")} : ${pick.optString("market")} / ${pick.optString("selection")} (${pick.optString("probability")}%)" }
+                val recap = (0 until picks.length()).mapNotNull { picks.optJSONObject(it) }.joinToString("\n") { pick -> "${pick.optString("home")} - ${pick.optString("away")} : ${pick.optString("market")} / ${pick.optString("selection")} (${if (pick.optBoolean("odds_only")) "cote ${pick.optString("book_odds")} · moteur PES indisponible" else "${pick.optString("probability")}%"})" }
                 val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                 clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Coupon ORACXPRED", recap))
                 Toast.makeText(this, "Coupon copié dans le presse-papiers.", Toast.LENGTH_SHORT).show()
@@ -6666,7 +6762,7 @@ class MainActivity : Activity() {
                 for (j in 0 until picks.length()) {
                     val pick = picks.optJSONObject(j) ?: continue
                     val probability = pick.optDouble("probability", Double.NaN)
-                    val probabilityLabel = if (probability.isNaN()) "—" else String.format(java.util.Locale.US, "%.1f", probability * 100)
+                    val probabilityLabel = if (probability.isNaN() || probability <= 0.0) "—" else String.format(java.util.Locale.US, "%.1f", probability * 100)
                     val logos = pick.optJSONObject("logos_snapshot") ?: JSONObject()
                     val teams = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(8), 0, 0) }
                     teams.addView(logoView(logos.optString("home_logo"), pick.optString("home"), 32), LinearLayout.LayoutParams(dp(32), dp(32)))
@@ -6708,7 +6804,7 @@ class MainActivity : Activity() {
             val pick = source.optJSONObject(i) ?: continue
             val copy = JSONObject(pick.toString())
             val probability = pick.optDouble("probability", Double.NaN)
-            copy.put("probability", if (probability.isNaN()) "—" else String.format(java.util.Locale.US, "%.1f", probability * 100))
+            copy.put("probability", if (probability.isNaN() || probability <= 0.0) "—" else String.format(java.util.Locale.US, "%.1f", probability * 100))
             copy.put("agreement", pick.optString("agreement", "—"))
             val logos = pick.optJSONObject("logos_snapshot") ?: JSONObject()
             if (!copy.has("home_logo")) copy.put("home_logo", logos.optString("home_logo"))
@@ -6749,7 +6845,11 @@ class MainActivity : Activity() {
                 canvas!!.drawText("${pick.optString("league")} · ${pick.optString("kickoff", "")}", 40f, y, paint)
                 canvas!!.drawText("${pick.optString("home")} vs ${pick.optString("away")}", 40f, y + 20f, bold)
                 canvas!!.drawText("${pick.optString("market")} — ${pick.optString("selection")} · ${trackingStatusLabel(pick.optString("status"))}", 40f, y + 39f, paint)
-                canvas!!.drawText("Score ${jsonText(pick, "home_score")} : ${jsonText(pick, "away_score")} · probabilité ${String.format(java.util.Locale.US, "%.1f", pick.optDouble("probability", 0.0) * 100)}% · cote juste ${jsonText(pick, "fair_odds")}", 40f, y + 57f, paint)
+                val pdfProbability = pick.optDouble("probability", 0.0)
+                canvas!!.drawText(
+                    if (pdfProbability > 0) "Score ${jsonText(pick, "home_score")} : ${jsonText(pick, "away_score")} · probabilité ${String.format(java.util.Locale.US, "%.1f", pdfProbability * 100)}% · cote juste ${jsonText(pick, "fair_odds")}"
+                    else "Score ${jsonText(pick, "home_score")} : ${jsonText(pick, "away_score")} · cote du flux ${jsonText(pick, "book_odds")} · moteur PES indisponible",
+                    40f, y + 57f, paint)
                 y += 78f
             }
             val bytes = ByteArrayOutputStream()
@@ -10701,6 +10801,7 @@ class MainActivity : Activity() {
         pronosticPulse?.cancel()
         pronosticPulse = null
         content.removeAllViews()
+        worldDock?.visibility = View.GONE
         feedToolbar = null
         feedTrialBanner = null
         // Les repères du tutoriel pointent vers les vues de l'écran précédent.

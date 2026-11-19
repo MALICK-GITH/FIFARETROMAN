@@ -1,4 +1,10 @@
 {
+  "1.5.68": [
+    "Le monde PES virtuel a maintenant un modèle : le moteur Solana PES donne la probabilité de chaque sélection, et le coupon retient la plus probable du marché choisi, payée à la cote du flux",
+    "Le niveau de risque filtre quand le marché le permet ; sinon le coupon annonce le seuil réellement appliqué, au lieu de faire semblant de le tenir",
+    "Les compétitions Penalty sont incluses : le moteur les modélise sur 91 432 sessions",
+    "Si le moteur est injoignable, la jambe retombe sur le favori du bookmaker et l’app le dit ; les matchs que le modèle ne couvre pas sont écartés"
+  ],
   "1.5.67": [
     "Les grandes ligues reviennent dans le flux réel : Premier League, Liga, Serie A, Bundesliga, Ligue 1 et douze autres compétitions, même quand 888starz ne répond pas",
     "Le serveur bascule alors sur le miroir coldbet, qui publie le même catalogue : les rencontres réapparaissent avec leurs équipes, leur horaire et leur identifiant",

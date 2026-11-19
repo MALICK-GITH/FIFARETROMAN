@@ -1085,8 +1085,11 @@ def save_coupon(user_id, picks, market="Automatique"):
     combined_odds = 1.0
     has_all_real_odds = True
     for pick in picks:
-        probability = _as_float(pick.get("probability")) or 0
-        probabilities.append(probability / 100 if probability > 1 else probability)
+        # Une jambe PES sans probabilité (moteur indisponible) ne doit pas
+        # afficher un 0 % qui n'a jamais été calculé dans la moyenne du coupon.
+        probability = _as_float(pick.get("probability"))
+        if probability is not None:
+            probabilities.append(probability / 100 if probability > 1 else probability)
         odds = _as_float(pick.get("book_odds"))
         if odds and odds > 1:
             combined_odds *= odds
@@ -1094,7 +1097,8 @@ def save_coupon(user_id, picks, market="Automatique"):
             has_all_real_odds = False
     coupon = TrackingCoupon(code=code, user_id=user_id, market=str(market or "Automatique"),
                            match_count=len(picks), total_odds=combined_odds if has_all_real_odds else None,
-                           avg_probability=sum(probabilities) / len(probabilities), status="pending")
+                           avg_probability=(sum(probabilities) / len(probabilities)
+                                            if probabilities else None), status="pending")
     db.session.add(coupon)
     db.session.flush()
     for pick in picks:
@@ -1106,7 +1110,9 @@ def save_coupon(user_id, picks, market="Automatique"):
         if prob > 1:
             prob /= 100
         quote_snapshot = {
-            "source": "Starz Relay Dash" if pick.get("book_odds") else None,
+            "source": ("Cotes bookmaker PES" if pick.get("odds_only")
+                       else ("PES · flux bookmaker" if pick.get("is_pes")
+                             else ("Starz Relay Dash" if pick.get("book_odds") else None))),
             "indicator": pick.get("bookmaker_market_indicator"),
             "status": pick.get("bookmaker_market_status") or (
                 "matched" if pick.get("book_odds") else "unavailable"),

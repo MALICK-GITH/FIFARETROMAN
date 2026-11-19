@@ -31,8 +31,10 @@ from tracking_service import (market_key_for, refresh_saved_results,
 from veritas import collector as feed_rules
 import sport_reel
 import top_leagues
+import pes_feed
 import calibre_api
 import solana_api
+import solana_pes_api
 import fotmob
 from tracking_template import TRACKING_TEMPLATE
 from contest_template import CONTEST_TEMPLATE
@@ -1231,14 +1233,17 @@ def real_feed_matches():
 
 
 def fetch_world_matches(world):
-    """Flux du monde demandé : « real » (football réel) ou « fifa » (virtuel).
+    """Flux du monde demandé : « real », « fifa » ou « pes ».
 
     Le foot réel est déjà réécrit au schéma de la carte par `sport_reel`, pour
     que l'accueil, l'API et l'application lisent exactement les mêmes champs.
-    Les grandes ligues s'ajoutent avec le même schéma.
+    Les grandes ligues s'ajoutent avec le même schéma. Le PES vient de son
+    propre flux cyber (sport 144) et garde le même schéma de carte.
     """
     if world == "real":
         return real_feed_matches()
+    if world == "pes":
+        return pes_feed.fetch_matches(with_metadata=True)
     return fetch_live_matches(with_metadata=True)
 
 
@@ -1263,6 +1268,30 @@ def api_real_feed():
     )
     response.headers["Cache-Control"] = "public, max-age=5"
     response.headers["X-Match-Feed-Source"] = sport_reel.SOURCES[0][0]
+    return response
+
+
+@app.route("/api/feed/pes")
+def api_pes_feed():
+    """Matchs PES (sport 144) dans le schéma compact de la carte."""
+    try:
+        matches, is_stale, updated_at, source = pes_feed.fetch_matches(with_metadata=True)
+    except requests.RequestException as feed_error:
+        response = jsonify(Success=False, Value=[], error=str(feed_error))
+        response.status_code = 503
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Retry-After"] = "5"
+        return response
+    response = jsonify(
+        Success=True,
+        Value=matches,
+        world="pes",
+        source=source,
+        stale=is_stale,
+        updated_at=updated_at.isoformat() if updated_at else None,
+    )
+    response.headers["Cache-Control"] = "public, max-age=5"
+    response.headers["X-Match-Feed-Source"] = source or pes_feed.SPORT_NAME
     return response
 
 
@@ -3254,6 +3283,199 @@ def _kickoff_window_payload(kickoff_from, kickoff_to):
     return {"from": kickoff_from, "to": kickoff_to}
 
 
+# Marchés PES : le flux publie 17 groupes (jusqu'à 58 sélections par match),
+# mais chaque rencontre n'en cote qu'une partie. Ces tables disent quelle
+# famille de groupe répond à chaque filtre du formulaire.
+PES_MARKET_FAMILIES = {
+    "1X2": ("1x2",),
+    "Double chance": ("double_chance",),
+    "Over / Under": ("total",),
+    "Total individuel domicile": ("team1_total",),
+    "Total individuel extérieur": ("team2_total",),
+    "Les deux marquent": ("btts",),
+    "Handicap": ("handicap",),
+    "Pair / Impair": ("parity",),
+    "Score exact": ("correct_score",),
+}
+PES_AUTO_FAMILIES = {
+    # Sans modèle, « meilleure valeur » ne peut pas exister : on garde le
+    # favori 1X2, comme avant l'ouverture des autres marchés.
+    "Automatique (meilleure valeur)": ("1x2",),
+    "Vainqueur 1X2": ("1x2",),
+    "Double chance": ("double_chance",),
+    "Total de buts": ("total",),
+    "Total individuel domicile": ("team1_total",),
+    "Total individuel extérieur": ("team2_total",),
+    "Pair / Impair": ("parity",),
+    "Les deux marquent": ("btts",),
+    "Handicap": ("handicap",),
+    "Score exact": ("correct_score",),
+}
+PES_VALUE_MIN_ODDS = 1.50
+
+
+def pes_market_available(market, auto_type=None):
+    """Le filtre demandé a-t-il une famille de marchés dans le flux PES ?"""
+    if market in {"Jouables ≥1.50", "Auto"}:
+        return market == "Jouables ≥1.50" or auto_type in PES_AUTO_FAMILIES
+    return market in PES_MARKET_FAMILIES
+
+
+def _pes_families(market, auto_type=None):
+    if market == "Jouables ≥1.50":
+        return None
+    if market == "Auto":
+        return PES_AUTO_FAMILIES.get(auto_type or "", ("1x2",))
+    return PES_MARKET_FAMILIES.get(market, ("1x2",))
+
+
+def _pes_model_selection(match, families, min_odds, engine_index):
+    """Meilleure sélection du moteur Solana PES dans la famille demandée.
+
+    À défaut de probabilité publiée pour ce match, rend le favori du bookmaker
+    de la famille : aucune probabilité n'est inventée, et la jambe est marquée
+    « moteur indisponible, cote seule ».
+    """
+    entry = engine_index.get(str(match.get("I"))) if engine_index else None
+    best_model = None
+    best_book = None
+    for row in pes_feed.market_selections(match):
+        if families is not None and row["family"] not in families:
+            continue
+        odds = _valid_decimal_odds(row.get("C"))
+        if odds is None or odds < min_odds:
+            continue
+        candidate = dict(row)
+        candidate["C"] = odds
+        quote = solana_pes_api.lookup(entry, row.get("T"), row.get("line"))
+        if quote:
+            candidate["probability"] = round(float(quote["probability"]), 4)
+            candidate["fair_odds"] = float(
+                quote.get("fair_odds") or round(1 / candidate["probability"], 3))
+            if best_model is None or candidate["probability"] > best_model["probability"]:
+                best_model = candidate
+        elif best_book is None or odds < best_book["C"]:
+            best_book = candidate
+    return best_model or best_book
+
+
+def pes_coupon_picks(matches, count, market="1X2", auto_type=None, min_probability=None):
+    """Jambes PES choisies par le modèle Solana PES.
+
+    Dans la famille de marché demandée, la jambe est la sélection que le modèle
+    juge la plus probable, payée à la cote réellement publiée par le flux. Le
+    seuil de risque ne garde d'abord que les matchs qui l'atteignent ; s'il n'en
+    reste pas assez, les meilleures jambes restantes complètent le coupon et la
+    route renvoie le seuil réellement utilisé. Sans moteur, le coupon retombe
+    sur le favori du bookmaker, signalé « moteur indisponible, cote seule ».
+    Aucun match en cours n'entre dans un coupon : seul le pré-match est coté.
+    """
+    families = _pes_families(market, auto_type)
+    min_odds = (PES_VALUE_MIN_ODDS if market == "Jouables ≥1.50"
+                else pes_feed.MIN_PLAYABLE_ODDS)
+    try:
+        threshold = max(0.0, min(1.0, float(min_probability or 0.0)))
+    except (TypeError, ValueError):
+        threshold = 0.0
+    engine_index = {}
+    try:
+        engine_index = solana_pes_api.live().get("index") or {}
+    except solana_pes_api.SolanaPesError as exc:
+        app.logger.warning("Solana PES indisponible: %s", exc)
+    now = time.time()
+    upcoming = []
+    for match in matches:
+        try:
+            kickoff_ts = int(float(match.get("S") or 0))
+        except (TypeError, ValueError):
+            continue
+        # Un coupon se joue avant le coup d'envoi : les rencontres déjà
+        # commencées sont écartées, sans fenêtre horaire imposée.
+        if kickoff_ts <= now:
+            continue
+        upcoming.append((kickoff_ts, match))
+    upcoming.sort(key=lambda item: item[0])
+    candidates = []
+    seen_pairs = set()
+    for kickoff_ts, match in upcoming:
+        # En mode Penalty la même affiche revient toutes les quelques minutes :
+        # un coupon ne répète pas deux fois la même rencontre.
+        pair = (str(match.get("O1") or "").casefold(),
+                str(match.get("O2") or "").casefold())
+        if pair in seen_pairs:
+            continue
+        selection = _pes_model_selection(match, families, min_odds, engine_index)
+        if selection is None:
+            continue
+        seen_pairs.add(pair)
+        candidates.append((kickoff_ts, match, selection))
+    strict, loose = [], []
+    for item in candidates:
+        probability = item[2].get("probability")
+        (strict if probability is not None and probability >= threshold else loose).append(item)
+    picks = []
+    for kickoff_ts, match, quote in (strict + loose)[:max(0, count)]:
+        odds = quote["C"]
+        probability = quote.get("probability")
+        modeled = probability is not None
+        kickoff_label = datetime.datetime.fromtimestamp(
+            kickoff_ts, datetime.timezone.utc).strftime("%d/%m · %H:%M UTC")
+        display_selection = quote["selection"]
+        logo_assets = _match_logo_assets(match)
+        picks.append({
+            "match_id": str(match.get("I")),
+            "is_real_match": False,
+            "is_pes": True,
+            "home": str(match.get("O1") or ""),
+            "away": str(match.get("O2") or ""),
+            "home_logo": _same_origin_888starz_logo(logo_assets["team1_logo"]),
+            "away_logo": _same_origin_888starz_logo(logo_assets["team2_logo"]),
+            "home_logo_fallback": _same_origin_888starz_logo(logo_assets["team1_logo_fallback"]),
+            "away_logo_fallback": _same_origin_888starz_logo(logo_assets["team2_logo_fallback"]),
+            "league_logo": _same_origin_888starz_logo(logo_assets["league_logo"]),
+            "logos_snapshot": {
+                "home_logo": _same_origin_888starz_logo(logo_assets["team1_logo"]),
+                "away_logo": _same_origin_888starz_logo(logo_assets["team2_logo"]),
+                "league_logo": _same_origin_888starz_logo(logo_assets["league_logo"]),
+            },
+            "odds_1x2": _match_1x2_odds(match),
+            "league": str(match.get("LE") or match.get("L") or "PES virtuel"),
+            "kickoff": kickoff_label,
+            "market": quote["market"],
+            "market_key": quote["family"],
+            "raw_selection": quote["side"],
+            "display_selection": display_selection,
+            "side": side_for(quote["side"]),
+            "line": quote["line"],
+            "kickoff_ts": kickoff_ts,
+            "selection": display_selection,
+            # La probabilité vient du moteur Solana PES ; la cote reste celle
+            # du flux. Sans probabilité publiée, la jambe est une cote seuls.
+            "probability": (round(float(probability) * 100, 1) if modeled else None),
+            "fair_odds": (round(float(quote["fair_odds"]), 2) if modeled else None),
+            "book_odds": round(odds, 3),
+            "model_odds_only": False,
+            "odds_only": not modeled,
+            "bookmaker_market_indicator": None,
+            "bookmaker_market_status": None,
+            "bookmaker_odds_candidates": [],
+            "edge": (round(float(probability) - 1 / odds, 4) if modeled else None),
+            "value": (round(odds * float(probability) - 1, 4) if modeled else None),
+            "evidence": ({"source": "Solana PES"} if modeled else None),
+            "confidence": None,
+            "provider_count": 1 if modeled else 0,
+            "provider_total": 1 if modeled else 0,
+            "providers": (["Solana PES"] if modeled else ["PES · cotes bookmaker"]),
+            "agreement": ("1/1" if modeled else None),
+            "prediction_engine": ("Solana PES" if modeled else "PES · cotes bookmaker"),
+            "requested_engine": "pes",
+            "actual_engine": "pes",
+            "fallback_used": False,
+            "used_fallback": False,
+        })
+    return picks
+
+
 @app.route('/api/coupon/generate', methods=['POST'])
 @limiter.limit("10 per minute")
 def api_generate_coupon():
@@ -3269,7 +3491,7 @@ def api_generate_coupon():
         match_count = max(1, min(10, int(payload.get("count", 3))))
         minimum_probability = max(0.0, min(1.0, float(payload.get("risk_threshold", 55)) / 100))
         prediction_engine = str(payload.get("prediction_engine", "old")).strip().lower()
-        if prediction_engine not in {"old", "oracxpred", "master", "pitch", "auto", "calibre", "solana"}:
+        if prediction_engine not in {"old", "oracxpred", "master", "pitch", "auto", "calibre", "solana", "pes"}:
             raise ValueError("Moteur de prédiction inconnu")
     except (TypeError, ValueError):
         return jsonify(success=False, error="Paramètres de coupon invalides."), 400
@@ -3375,7 +3597,9 @@ def api_generate_coupon():
                        feed=pending.get("feed", {}), analyzed=pending.get("analyzed", 0),
                        total_odds=round(total_odds, 2) if total_odds else None,
                        fair_total_odds=round(fair_total_odds, 2) if fair_total_odds else None,
-                       total_odds_source="Starz Relay Dash" if total_odds else None,
+                       total_odds_source=(("Cotes bookmaker PES"
+                                           if any(pick.get("odds_only") for pick in confirmed_picks)
+                                           else "Starz Relay Dash") if total_odds else None),
                        confirmation_required=False,
                        coupon_code=saved_coupon.code if saved_coupon else None,
                        credits_remaining=prediction_credit_balance(user.id),
@@ -3421,11 +3645,23 @@ def api_generate_coupon():
     # réponse renvoie les deux valeurs pour que l'interface n'affiche jamais un
     # seuil qui n'a pas réellement filtré le coupon.
     requested_risk_threshold = round(minimum_probability * 100)
+    if prediction_engine == "pes":
+        # Le flux cyber publie un catalogue de marchés, mais chaque rencontre
+        # n'en cote qu'une partie : le coupon n'accepte qu'un filtre adossé à
+        # une famille réellement publiée.
+        if not pes_market_available(market, auto_type):
+            quoted = " · ".join(PES_MARKET_FAMILIES)
+            return jsonify(success=False,
+                           error=("Le coupon PES ne cote que les marchés publiés "
+                                  f"par le flux : {quoted}.")), 400
+        # Le seuil est appliqué par le moteur Solana PES dans pes_coupon_picks.
+        # S'il ne peut pas l'être (moteur indisponible, ou marché trop serré),
+        # la réponse renvoie le seuil réellement utilisé.
     # Un score exact dépasse rarement 15 % : les seuils génériques 40/55/70 %
     # rendraient ce marché structurellement impossible à jouer.
     target_market = auto_type if market == "Auto" else market
     score_exact_market = str(target_market).strip().lower() in {"score exact", "exact score", "correct score"}
-    if score_exact_market:
+    if score_exact_market and prediction_engine != "pes":
         if minimum_probability >= 0.70:
             minimum_probability = 0.15
         elif minimum_probability >= 0.55:
@@ -3445,10 +3681,15 @@ def api_generate_coupon():
         if prediction_engine == "calibre":
             matches, feed_is_stale, feed_updated_at, feed_source = sport_reel.fetch_real_matches(
                 with_metadata=True)
+        elif prediction_engine == "pes":
+            matches, feed_is_stale, feed_updated_at, feed_source = pes_feed.fetch_matches(
+                with_metadata=True)
         else:
             matches, feed_is_stale, feed_updated_at, feed_source = fetch_live_matches(with_metadata=True)
     except requests.RequestException:
         matches = []
+    if prediction_engine == "pes" and not feed_source:
+        feed_source = "PES indisponible"
     if prediction_engine == "calibre" and feed_is_stale:
         return jsonify(success=False,
                        error="Le flux de football réel est ancien ; aucun coupon CALIBRE n’est généré."), 503
@@ -3464,7 +3705,9 @@ def api_generate_coupon():
     real_day_coupon = prediction_engine == "calibre"
     implicit_floor = now + REAL_COUPON_MIN_LEAD_SECONDS if real_day_coupon else None
     implicit_ceiling = now + REAL_COUPON_HORIZON_SECONDS if real_day_coupon else None
-    if prediction_engine != "calibre":
+    if prediction_engine not in {"calibre", "pes"}:
+        # PES a ses propres championnats : les familles de ligues réelles ou
+        # FIFA ne s'y appliquent pas.
         matches = coupon_league_matches(matches, league_family)
     # Monde réel : les ligues cochées dans le formulaire restreignent le vivier
     # avant la répartition de la journée. Sans choix, tout le flux reste ouvert.
@@ -3512,6 +3755,9 @@ def api_generate_coupon():
         elif real_day_coupon:
             message = ("Aucun match ne commence dans les prochaines 24 heures ; "
                        "les coups d’envoi à moins de 15 minutes sont écartés.")
+        elif prediction_engine == "pes":
+            message = ("Aucun match PES à venir pour le moment. "
+                       "Le flux virtuel republie ses rencontres en continu ; réessayez dans quelques minutes.")
         elif kickoff_from is not None or kickoff_to is not None:
             message = "Aucun match ne commence dans la plage horaire demandée."
         else:
@@ -3751,6 +3997,32 @@ def api_generate_coupon():
     # On la rend avant les appels externes, sinon le pool (2+3) sature
     # et la génération répond 500. Les matchs sont analysés un par un :
     # le pool de threads se fermait au milieu et refusait la suite.
+    # PES : la probabilité vient du moteur Solana PES, apparié par identifiant
+    # de match ; la cote reste celle du flux. Sans moteur joignable, la jambe
+    # retombe sur le favori du bookmaker et le coupon le signale.
+    if prediction_engine == "pes":
+        picks = pes_coupon_picks(upcoming, match_count, market=market,
+                                 auto_type=auto_type,
+                                 min_probability=minimum_probability)
+        analyzed_count = len(upcoming)
+        model_probabilities = [float(pick["probability"]) for pick in picks
+                               if pick.get("probability") is not None]
+        if not model_probabilities:
+            applied_risk_threshold = 0
+        elif all(p >= requested_risk_threshold for p in model_probabilities):
+            applied_risk_threshold = requested_risk_threshold
+        else:
+            # Le seuil demandé n'a pas pu être tenu : la réponse annonce le
+            # minimum réellement présent dans le coupon, jamais un seuil fictif.
+            applied_risk_threshold = int(math.floor(min(model_probabilities)))
+        risk_threshold_fields = {
+            "risk_threshold_requested": requested_risk_threshold,
+            "risk_threshold_applied": applied_risk_threshold,
+            "risk_threshold_adapted": applied_risk_threshold != requested_risk_threshold,
+        }
+        if not picks:
+            feed_metadata["pes_note"] = ("aucune sélection exploitable pour ce marché "
+                                         "sur les matchs à venir")
     offset = 0
     # Chaque jambe exige désormais une cote réelle : le générateur peut devoir
     # examiner plus d'affiches avant d'en trouver assez. Borner ce parcours
@@ -3763,7 +4035,8 @@ def api_generate_coupon():
     collect_full_board = real_walk_pool is not None
     walk_pool = real_walk_pool if collect_full_board else upcoming
     analyzed_limit = len(walk_pool) if collect_full_board else max_analyzed_matches
-    while (offset < len(walk_pool)
+    while (prediction_engine != "pes"
+           and offset < len(walk_pool)
            and (collect_full_board or len(picks) < match_count)
            and analyzed_count < analyzed_limit):
         batch_size = 3 if collect_full_board else min(3, match_count - len(picks))
@@ -4124,14 +4397,18 @@ def api_generate_coupon():
                    kickoff_window=kickoff_window_payload(kickoff_from, kickoff_to),
                    analyzed=analyzed_count, total_odds=round(total_odds, 2) if total_odds else None,
                    fair_total_odds=round(fair_total_odds, 2) if fair_total_odds else None,
-                   total_odds_source="Starz Relay Dash" if total_odds else None,
+                   total_odds_source=(("Cotes bookmaker PES"
+                                       if prediction_engine == "pes"
+                                       else "Starz Relay Dash") if total_odds else None),
                    coupon_code=saved_coupon.code if saved_coupon else None,
                    confirmation_required=False,
                    model_odds_only=model_quote_exception,
                    quote_notice=(MODEL_QUOTE_NOTICE if model_quote_exception else None),
                    **risk_threshold_fields,
                    message=("" if picks else
-                            "Aucun pari ne respecte ces filtres pour les matchs analysés. Essayez un autre marché ou un risque plus élevé."))
+                            ("Le flux PES ne publie aucune cote exploitable pour ce marché pour le moment."
+                             if prediction_engine == "pes" else
+                             "Aucun pari ne respecte ces filtres pour les matchs analysés. Essayez un autre marché ou un risque plus élevé.")))
 
 
 @app.route('/api/coupon/<string:code>/bookmaker-code', methods=['POST'])
@@ -4224,11 +4501,12 @@ def home():
         selected_sport = request.args.get("sport", "").strip()
         selected_league = request.args.get("league", "").strip()
         selected_status = request.args.get("status", "").strip()
-        # Deux mondes séparés : football réel (1xPlatform) et FIFA virtuel
-        # (888Starz). Le réel est le monde par défaut ; si son flux tombe, on
-        # retombe sur le virtuel en le disant, jamais en mélangeant les deux.
+        # Trois mondes séparés : football réel (1xPlatform), FIFA virtuel et
+        # PES virtuel (flux cyber 888starz). Le réel est le monde par défaut ;
+        # si son flux tombe, on retombe sur le FIFA en le disant, jamais en
+        # mélangeant les mondes.
         selected_world = request.args.get("world", "").strip().lower()
-        if selected_world not in ("real", "fifa"):
+        if selected_world not in ("real", "fifa", "pes"):
             selected_world = "real"
         world_fallback = False
 
@@ -4245,11 +4523,11 @@ def home():
                 matches, feed_is_stale, feed_updated_at, feed_source = fetch_live_matches(with_metadata=True)
         except requests.RequestException as feed_error:
             # Render should keep serving the site even when the external feed is down.
-            app.logger.warning("Accueil affiché sans flux 888Starz: %s", feed_error)
+            app.logger.warning("Accueil affiché sans flux %s: %s", selected_world, feed_error)
             matches = []
             feed_is_stale = False
             feed_updated_at = None
-            feed_source = "888Starz indisponible"
+            feed_source = "PES indisponible" if selected_world == "pes" else "888Starz indisponible"
             feed_unavailable = True
 
         sports_detected = set()
@@ -4383,9 +4661,11 @@ def home():
                     "odds_by_type": odds_by_type,
                     "prediction": prediction,
                     # La fiche détaillée n'existe que pour le monde FIFA : un
-                    # match réel n'a pas de page de pronostics à ouvrir.
-                    "id": match.get("I", None) if selected_world != "real" else None,
+                    # match réel n'a pas de page de pronostics à ouvrir, et un
+                    # match PES n'a ni modèle ni fiche de pronostics.
+                    "id": match.get("I", None) if selected_world == "fifa" else None,
                     "real_id": match.get("I", None) if selected_world == "real" else None,
+                    "is_pes": selected_world == "pes",
                     "has_started": is_live or is_finished,
                     "is_live": is_live,
                     "is_finished": is_finished,
@@ -8671,26 +8951,32 @@ TEMPLATE = """<!DOCTYPE html>
         .match-filters label { margin:0 2px 0 6px; color:#657086; font-size:12px; }
         .match-filters select { width:auto; min-width:120px; max-width:220px; margin:0; padding:8px 30px 8px 10px; border:1px solid #e1e4ee; border-radius:9px; background:#f8f9fc; color:#303954; font-size:13px; }
         .matches-heading { margin:10px auto 12px; color:#303954; font-size:22px; }
-        .world-switch { display:flex; gap:6px; max-width:520px; margin:0 auto 10px; padding:4px; border:1px solid #e7e9f2; border-radius:999px; background:#fff; box-shadow:0 5px 18px rgba(35,43,75,.06); }
+        .world-switch { position:sticky; top:8px; z-index:25; display:flex; gap:6px; max-width:520px; margin:0 auto 10px; padding:4px; border:1px solid #e7e9f2; border-radius:999px; background:#fff; box-shadow:0 5px 18px rgba(35,43,75,.06); }
         .world-switch a { flex:1 1 0; display:flex; justify-content:center; align-items:center; gap:7px; padding:9px 12px; border-radius:999px; color:#657086; font-size:13px; font-weight:800; text-decoration:none; }
         .world-switch a .dot { width:8px; height:8px; border-radius:50%; }
         .world-switch a.real .dot { background:#8ee04a; }
         .world-switch a.virt .dot { background:#8b6cf5; }
+        .world-switch a.pes .dot { background:#f0a83c; }
         .world-switch a.active.real { background:#eefbe3; color:#3f7d16; }
         .world-switch a.active.virt { background:#efe9ff; color:#5a3fb8; }
+        .world-switch a.active.pes { background:#fff3e0; color:#9a5b00; }
         .fixture-card.world-real, .fixture-card.world-virt { position:relative; overflow:hidden; }
         .fixture-card.world-real::before, .fixture-card.world-virt::before { content:""; position:absolute; left:0; top:0; bottom:0; width:4px; }
         .fixture-card.world-real::before { background:#8ee04a; }
         .fixture-card.world-virt::before { background:#8b6cf5; }
+        .fixture-card.world-pes::before { background:#f0a83c; }
         .fixture-world { flex:none; padding:4px 7px; border-radius:999px; font-size:11px; font-weight:800; letter-spacing:.05em; }
         .fixture-card.world-real .fixture-world { background:#eefbe3; color:#3f7d16; }
         .fixture-card.world-virt .fixture-world { background:#efe9ff; color:#5a3fb8; }
+        .fixture-card.world-pes .fixture-world { background:#fff3e0; color:#9a5b00; }
         html[data-theme="dark"] .world-switch { background:#141a29; border-color:#26304a; box-shadow:none; }
         html[data-theme="dark"] .world-switch a { color:#94a0b6; }
         html[data-theme="dark"] .world-switch a.active.real { background:#1c2a16; color:#a8e07b; }
         html[data-theme="dark"] .world-switch a.active.virt { background:#232044; color:#c3b8f5; }
+        html[data-theme="dark"] .world-switch a.active.pes { background:#33240f; color:#f5c57a; }
         html[data-theme="dark"] .fixture-card.world-real .fixture-world { background:#1c2a16; color:#a8e07b; }
         html[data-theme="dark"] .fixture-card.world-virt .fixture-world { background:#232044; color:#c3b8f5; }
+        html[data-theme="dark"] .fixture-card.world-pes .fixture-world { background:#33240f; color:#f5c57a; }
         .pagination { display:flex; justify-content:center; align-items:center; gap:10px; margin:12px auto 14px; color:#657086; font-size:12px; }
         .pagination form { margin:0!important; }
         .pagination button { padding:7px 12px!important; margin:0!important; min-width:unset!important; border-radius:9px!important; background:#eef0ff!important; color:#515db3!important; font-size:12px!important; }
@@ -9216,11 +9502,12 @@ TEMPLATE = """<!DOCTYPE html>
     </div>
     {% endif %}
     
-    <h2 class="matches-heading" id="matches-list">📊 Matchs en direct <span>· {{ 'Football réel' if selected_world == 'real' else 'FIFA virtuel' }} / {{ selected_sport }} / {{ selected_league }} / {{ selected_status }}</span></h2>
+    <h2 class="matches-heading" id="matches-list">📊 Matchs en direct <span>· {{ 'Football réel' if selected_world == 'real' else ('PES virtuel' if selected_world == 'pes' else 'FIFA virtuel') }} / {{ selected_sport }} / {{ selected_league }} / {{ selected_status }}</span></h2>
 
     <nav class="world-switch" aria-label="Monde de compétition">
         <a class="real{% if selected_world == 'real' %} active{% endif %}" href="{{ url_for('home', world='real') }}"><span class="dot" aria-hidden="true"></span>Football réel</a>
         <a class="virt{% if selected_world == 'fifa' %} active{% endif %}" href="{{ url_for('home', world='fifa') }}"><span class="dot" aria-hidden="true"></span>FIFA virtuel</a>
+        <a class="pes{% if selected_world == 'pes' %} active{% endif %}" href="{{ url_for('home', world='pes') }}"><span class="dot" aria-hidden="true"></span>PES virtuel</a>
     </nav>
     {% if world_fallback %}
     <div role="status" style="max-width:520px;margin:0 auto 10px;padding:9px 12px;border:1px solid #f0d9b5;border-radius:10px;background:#fff8ec;color:#8a5a12;font-size:12px;">
@@ -9278,7 +9565,7 @@ TEMPLATE = """<!DOCTYPE html>
         </div>
         {% endif %}
         {% for m in data %}
-        <article class="fixture-card{% if m.is_live %} is-live{% endif %}{% if selected_world == 'real' %} world-real{% else %} world-virt{% endif %}">
+        <article class="fixture-card{% if m.is_live %} is-live{% endif %}{% if selected_world == 'real' %} world-real{% elif selected_world == 'pes' %} world-pes{% else %} world-virt{% endif %}">
             {% if m.real_id %}<a class="fixture-open" href="/real/{{ m.real_id }}" aria-label="Voir le match {{ m.team1 }} contre {{ m.team2 }}"></a>{% endif %}
             <div class="fixture-top">
                 <span class="fixture-league">
@@ -9286,7 +9573,7 @@ TEMPLATE = """<!DOCTYPE html>
                     {% if m.sport_logo %}<img src="{{ m.sport_logo }}" alt="" loading="lazy" decoding="async" onerror="this.hidden=true">{% endif %}
                     <span>{{ m.league }} · {{ m.sport }}</span>
                 </span>
-                <span class="fixture-world">{{ 'RÉEL' if selected_world == 'real' else 'VIRTUEL' }}</span>
+                <span class="fixture-world">{{ 'RÉEL' if selected_world == 'real' else ('PES' if selected_world == 'pes' else 'VIRTUEL') }}</span>
                 <span class="fixture-status">{{ m.status }}</span>
             </div>
             <div class="fixture-time">{{ m.datetime }}</div>
@@ -9313,6 +9600,7 @@ TEMPLATE = """<!DOCTYPE html>
                 <a class="fixture-detail secondary" href="/real/{{ m.real_id }}">Détails <span aria-hidden="true">→</span></a>
             </div>
             {% elif m.id %}<a class="fixture-detail" href="/match/{{ m.id }}">PRÉDICTIONS <span aria-hidden="true">→</span></a>
+            {% elif m.is_pes %}<span class="fixture-detail disabled">Cotes du flux · coupon Solana PES</span>
             {% else %}<span class="fixture-detail disabled">Détails indisponibles</span>{% endif %}
         </article>
         {% endfor %}

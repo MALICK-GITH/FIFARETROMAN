@@ -74,9 +74,12 @@ internal object CouponImageRenderer {
         canvas.drawText("COUPON DE MATCHS · PRÉDICTIONS IA", 66f, 111f, paint(15f, 0xFFE9E9FF.toInt(), true))
         canvas.drawText("VOTRE SÉLECTION", 66f, 166f, paint(34f, WHITE, true))
         canvas.drawText(generatedLabel(data), 66f, 204f, paint(15f, 0xFFF1EFFF.toInt()))
+        val pesCoupon = picks.length() > 0 &&
+            (0 until picks.length()).all { picks.optJSONObject(it)?.optBoolean("is_pes") == true }
         drawEllipsized(
             canvas,
-            "Modèles · ${modelNames(data, picks)}",
+            if (pesCoupon) "Probabilités Solana PES · cotes du flux"
+            else "Modèles · ${modelNames(data, picks)}",
             66f, 226f, 690f,
             paint(11f, 0xFFE9E9FF.toInt())
         )
@@ -88,7 +91,10 @@ internal object CouponImageRenderer {
         val oddsBox = RectF(788f, 72f, 992f, 164f)
         canvas.drawRoundRect(oddsBox, 17f, 17f, fill(0x2BFFFFFF))
         canvas.drawRoundRect(oddsBox, 17f, 17f, stroke(0x51FFFFFF, 2f))
-        canvas.drawText("COTE RÉELLE COMBINÉE", 810f, 105f, paint(13f, 0xFFF1EFFF.toInt(), true))
+        canvas.drawText(
+            if (pesCoupon) "COTE FLUX COMBINÉE" else "COTE RÉELLE COMBINÉE",
+            810f, 105f, paint(13f, 0xFFF1EFFF.toInt(), true)
+        )
         when {
             realTotal != null -> canvas.drawText("× ${decimal2(realTotal)}", 810f, 143f, paint(29f, WHITE, true))
             oddsPendingLine -> canvas.drawText("LIGNE À PRÉCISER", 810f, 143f, paint(17f, WHITE, true))
@@ -102,7 +108,7 @@ internal object CouponImageRenderer {
             top += ROW_HEIGHT
         }
 
-        drawFooter(canvas, height, logos["signature"])
+        drawFooter(canvas, height, logos["signature"], pesCoupon)
         return bitmap
     }
 
@@ -168,7 +174,13 @@ internal object CouponImageRenderer {
         val agreement = pick.optString("agreement")
             .replace(Regex("\\s+(moteurs?|modèles?)\\s*$", RegexOption.IGNORE_CASE), "")
             .takeIf { it.isNotBlank() && it != "null" } ?: "—"
-        if (probability != "—" || agreement != "—") {
+        val pesPick = pick.optBoolean("is_pes")
+        if (pesPick) {
+            val rightPaint = paint(15f, RIGHT_BLUE, true).apply { textAlign = Paint.Align.RIGHT }
+            val pesText = if (probability != "—") "$probability%  ·  Solana PES"
+                          else "Moteur PES indisponible · cote seule"
+            drawEllipsized(canvas, pesText, WIDTH - 78f, top + 72f, 270f, rightPaint)
+        } else if (probability != "—" || agreement != "—") {
             val rightPaint = paint(15f, RIGHT_BLUE, true).apply { textAlign = Paint.Align.RIGHT }
             drawEllipsized(canvas, "$probability%  ·  $agreement moteurs", WIDTH - 78f, top + 72f, 270f, rightPaint)
         }
@@ -177,11 +189,12 @@ internal object CouponImageRenderer {
             ?.takeIf { it.isNotBlank() && it != "null" && (it.replace(',', '.').toDoubleOrNull() ?: 0.0) > 0 }
         if (bookOdds != null) {
             val bookPaint = paint(13f, ODD_MUTED, true).apply { textAlign = Paint.Align.RIGHT }
-            drawEllipsized(canvas, "Cote réelle $bookOdds", WIDTH - 78f, top + 105f, 270f, bookPaint)
+            val label = if (pesPick) "Cote du flux" else "Cote réelle"
+            drawEllipsized(canvas, "$label $bookOdds", WIDTH - 78f, top + 105f, 270f, bookPaint)
         }
     }
 
-    private fun drawFooter(canvas: Canvas, height: Int, signature: Bitmap?) {
+    private fun drawFooter(canvas: Canvas, height: Int, signature: Bitmap?, pesCoupon: Boolean = false) {
         val bottom = height.toFloat()
         val signatureRect = RectF(64f, bottom - 94f, 94f, bottom - 64f)
         if (signature != null && !signature.isRecycled) {
@@ -193,7 +206,8 @@ internal object CouponImageRenderer {
         }
         canvas.drawText("LUNA · ORACXPRED", 104f, bottom - 73f, paint(12f, 0xFF6672C8.toInt(), true))
         canvas.drawText(
-            "Probabilités issues des moteurs de prédiction · Sans garantie de résultat",
+            if (pesCoupon) "Probabilités Solana PES · cotes du flux · sans garantie de résultat"
+            else "Probabilités issues des moteurs de prédiction · Sans garantie de résultat",
             64f, bottom - 47f, paint(12f, 0xFFA0A6B6.toInt())
         )
         canvas.drawText(
