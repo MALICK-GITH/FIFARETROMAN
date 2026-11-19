@@ -3311,6 +3311,13 @@ PES_AUTO_FAMILIES = {
     "Handicap": ("handicap",),
     "Score exact": ("correct_score",),
 }
+# « Jouables » balaie tout le catalogue PES, y compris des marchés que le
+# bookmaker ne sait pas recevoir dans un code (tirs au but, mi-temps…). On le
+# borne aux familles que la page propose et que le convertisseur accepte :
+# sinon l'option par défaut produisait des coupons sans code possible.
+PES_CODE_FAMILIES = ("1x2", "double_chance", "total", "team1_total",
+                     "team2_total", "parity", "btts", "handicap",
+                     "correct_score")
 PES_VALUE_MIN_ODDS = 1.50
 
 
@@ -3323,7 +3330,9 @@ def pes_market_available(market, auto_type=None):
 
 def _pes_families(market, auto_type=None):
     if market == "Jouables ≥1.50":
-        return None
+        # Toutes les familles cotées, mais seulement celles que la page
+        # propose et que le convertisseur en code sait traduire.
+        return PES_CODE_FAMILIES
     if market == "Auto":
         return PES_AUTO_FAMILIES.get(auto_type or "", ("1x2",))
     return PES_MARKET_FAMILIES.get(market, ("1x2",))

@@ -3,6 +3,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import requests
+
 import coupon_bookmaker as cb
 
 
@@ -103,6 +105,43 @@ class SelectionMappingTests(unittest.TestCase):
         self.assertIsNone(leg)
         self.assertIn("non compatible", reason)
 
+    def test_pes_parity_uses_types_182_and_183(self):
+        for side, expected in (("PAIR", 182), ("IMPAIR", 183)):
+            with self.subTest(side=side):
+                leg, reason = cb.selection_to_leg({
+                    "market": "Total pair", "market_key": "parity",
+                    "side": side, "prediction_engine": "Solana PES"})
+                self.assertIsNone(reason)
+                self.assertEqual(leg, {"type": float(expected), "param": 0.0})
+
+    def test_pes_score_exact_forwards_the_packed_param(self):
+        leg, reason = cb.selection_to_leg({
+            "market": "Score exact", "market_key": "correct_score",
+            "side": "3-4", "line": 3.004, "is_pes": True})
+        self.assertIsNone(reason)
+        self.assertEqual(leg, {"type": 731.0, "param": 3.004})
+
+    def test_pes_score_exact_without_packed_line_is_refused(self):
+        leg, reason = cb.selection_to_leg({
+            "market": "Score exact", "market_key": "correct_score",
+            "side": "3-4", "engine": "PES · cotes bookmaker"})
+        self.assertIsNone(leg)
+        self.assertIn("score exact", reason)
+
+    def test_parity_and_score_rows_from_tracking_convert(self):
+        picks = [
+            SimpleNamespace(match_id="123", home="A", away="B", market="Total pair",
+                            market_key="parity", side="PAIR", line=None,
+                            book_odds=1.9, engine="Solana PES"),
+            SimpleNamespace(match_id="456", home="C", away="D", market="Score exact",
+                            market_key="correct_score", side="3-4", line=3.004,
+                            book_odds=5.0, engine="PES · cotes bookmaker"),
+        ]
+        selections, errors = cb.selections_from_picks(picks)
+        self.assertEqual(errors, [])
+        self.assertEqual([(row["type"], row["param"]) for row in selections],
+                         [(182, 0.0), (731, 3.004)])
+
     def test_selections_from_picks_reports_invalid_rows(self):
         picks = [
             SimpleNamespace(match_id="123", home="A", away="B", market="1X2",
@@ -153,6 +192,28 @@ class TeamTotalConversionTests(unittest.TestCase):
                     {"market": "Total équipe domicile", "side": side})
                 self.assertIsNone(leg)
                 self.assertIn("ligne", reason)
+
+    def test_pes_team_total_labels_use_the_stored_key(self):
+        # Libellé du flux PES : « Total <équipe> ». Sans la clé, il était pris
+        # pour le total du match et le bookmaker créait un autre pari.
+        leg, reason = cb.selection_to_leg(
+            {"market": "Total Burnley", "market_key": "team1_total",
+             "side": "OVER", "line": 2.5, "is_pes": True})
+        self.assertIsNone(reason)
+        self.assertEqual(leg, {"type": 11.0, "param": 2.5})
+
+        leg, reason = cb.selection_to_leg(
+            {"market": "Total Newcastle United", "market_key": "team2_total",
+             "side": "UNDER", "line": 1.5, "is_pes": True})
+        self.assertIsNone(reason)
+        self.assertEqual(leg, {"type": 14.0, "param": 1.5})
+
+        # Le libellé générique reste un total du match.
+        leg, reason = cb.selection_to_leg(
+            {"market": "Total de buts", "market_key": "total",
+             "side": "OVER", "line": 2.5})
+        self.assertIsNone(reason)
+        self.assertEqual(leg, {"type": 9.0, "param": 2.5})
 
     def test_a_generic_team_total_is_refused_rather_than_guessed(self):
         leg, reason = cb.selection_to_leg(
@@ -273,6 +334,46 @@ class CouponManagerTests(unittest.TestCase):
         self.assertIsNone(result["code"])
         self.assertIn("rejeté", result["error"])
         self.assertIn("1/2", result["error"])
+
+    def test_unreachable_verification_is_never_reported_as_valid(self):
+        def handler(url, payload):
+            if url.endswith("/SaveCoupon"):
+                return FakeResponse({"Success": True, "Value": "M8K9T"})
+            raise requests.ConnectionError("verification endpoint down")
+
+        session = FakeSession(handler=handler)
+        manager = cb.CouponManager("888starz", session=session)
+        manager.hosts = ["https://fake"]
+        with patch.object(manager, "fetch_live_odds", return_value={}):
+            result = manager.generate_coupon([
+                {"game_id": 111, "type": 1, "param": 0, "coef": 1.8}])
+
+        self.assertFalse(result["success"])
+        self.assertIsNone(result["code"])
+        self.assertIn("non vérifié", result["error"])
+
+    def test_verify_code_exposes_an_explicit_unverified_state(self):
+        def handler(url, payload):
+            raise requests.ConnectionError("verification endpoint down")
+
+        manager = cb.CouponManager("888starz", session=FakeSession(handler=handler))
+        result = manager.verify_code("https://fake", "M8K9T", [{}])
+
+        self.assertFalse(result["valid"])
+        self.assertFalse(result["verified"])
+        self.assertIn("indisponible", result["reason"])
+
+    def test_http_error_during_verification_is_unverified(self):
+        def handler(url, payload):
+            return FakeResponse({"Success": True, "Value": {"Events": [{}]}},
+                                status_code=502)
+
+        manager = cb.CouponManager("888starz", session=FakeSession(handler=handler))
+        result = manager.verify_code("https://fake", "M8K9T", [{}])
+
+        self.assertFalse(result["valid"])
+        self.assertFalse(result["verified"])
+        self.assertIn("502", result["reason"])
 
     def test_missing_price_is_never_replaced_by_a_guess(self):
         manager = cb.CouponManager("888starz", session=FakeSession())

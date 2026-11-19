@@ -111,13 +111,21 @@ def analyze_for_coupon(match, engine):
                 }
                 family_raw = cons_dict.get("family", "1X2")
                 family_french = family_mapping.get(family_raw, family_raw)
-                
+                status = cons_dict.get("status")
+                status = getattr(status, "value", status)
+                probability = cons_dict.get("consensus_probability")
+                selection = cons_dict.get("top_selection")
+                # Un marché sans quorum ou en forte divergence n'a ni sélection
+                # ni probabilité : il ne doit pas devenir une recommandation.
+                if status != "CONSENSUS_REACHED" or probability is None or not selection:
+                    continue
+
                 # Créer le format attendu par le coupon
                 recommendations.append({
                     "family": family_french,
                     "line": cons_dict.get("line"),
-                    "selection": cons_dict.get("top_selection", "home"),
-                    "probability": cons_dict.get("consensus_probability", 0.5),
+                    "selection": selection,
+                    "probability": probability,
                     "fair_odds": cons_dict.get("fair_odds"),
                     "provider_count": len(cons_dict.get("contributing_providers", [])),
                     "provider_total": 7,  # 7 providers dans ORACXPRED
@@ -245,13 +253,13 @@ for config in test_configs:
     if eligible:
         print(f"[OK] Filtrage fonctionne - {len(eligible)} match(s)")
         for item in eligible[:2]:
-            print(f"   - {item.get('family')} / {item.get('selection')}: {item.get('probability', 0):.2%}")
+            print(f"   - {item.get('family')} / {item.get('selection')}: {(item.get('probability') or 0):.2%}")
     else:
         print(f"[FAIL] Aucune recommendation après filtrage")
         if result.get('recommendations'):
             print(f"   Détail des recommendations brutes:")
             for item in result.get('recommendations')[:3]:
-                print(f"   - {item.get('family')} / {item.get('selection')}: {item.get('probability', 0):.2%} (provider_count: {item.get('provider_count')})")
+                print(f"   - {item.get('family')} / {item.get('selection')}: {(item.get('probability') or 0):.2%} (provider_count: {item.get('provider_count')})")
                 matches_market = coupon_market_matches(item, market, auto_type)
                 meets_prob = item.get('probability', 0) >= min_prob
                 meets_provider = item.get('provider_count', 0) >= min_provider_count

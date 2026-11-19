@@ -13,6 +13,7 @@ Providers:
 """
 
 import math
+import re
 import time
 import json
 import logging
@@ -51,6 +52,16 @@ class ConsensusStatus(str, Enum):
     INSUFFICIENT_QUORUM = "INSUFFICIENT_QUORUM"
     HIGH_DISAGREEMENT = "HIGH_DISAGREEMENT"
     INCONSISTENT_DATA = "INCONSISTENT_DATA"
+
+# Pseudo-outcome holding the probability mass a provider did not publish when
+# it only returns its most likely scores.
+EXACT_SCORE_OTHER = "OTHER"
+
+# These markets are not simplexes:
+#   - double chance outcomes (1X, 12, X2) overlap two results each;
+#   - exact-score lists are truncated to the most likely scores.
+# Normalising them as if they summed to one inflates every probability.
+NON_SIMPLEX_FAMILIES = frozenset({MarketFamily.DOUBLE_CHANCE, MarketFamily.EXACT_SCORE})
 
 @dataclass(frozen=True)
 class MarketKey:
@@ -93,6 +104,48 @@ def normalize_simplex(probs: Dict[str, float]) -> Dict[str, float]:
     if total <= 0:
         return probs
     return {k: round(v / total, 4) for k, v in probs.items()}
+
+
+def _score_key(value: Any) -> str:
+    """Canonicalise a score label so providers agree on the same outcome."""
+    text = str(value or "").strip()
+    match = re.fullmatch(r"\s*(\d+)\s*[-:]\s*(\d+)\s*", text)
+    if match:
+        return f"{match.group(1)}-{match.group(2)}"
+    return text
+
+
+def exact_score_distribution(rows: Any, limit: Optional[int] = None) -> Dict[str, float]:
+    """Build an absolute exact-score distribution from a truncated list.
+
+    Providers only publish their most likely scores. Renormalising that short
+    list would turn a 12 % score into a false certainty: the probability must
+    stay measured against *every* possible score. The missing mass is kept
+    under :data:`EXACT_SCORE_OTHER`, so the distribution still sums to one
+    without inflating the named scores.
+    """
+    named: Dict[str, float] = {}
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        score = _score_key(row.get("score"))
+        probability = safe_float_prob(row.get("probability"))
+        if not score or probability is None:
+            continue
+        named[score] = named.get(score, 0.0) + probability
+    if not named:
+        return {}
+    if limit is not None and len(named) > limit:
+        named = dict(sorted(named.items(), key=lambda item: item[1], reverse=True)[:limit])
+    total = sum(named.values())
+    if total > 1.0:
+        # Defensive: a provider returned percentages that already exceed 1.
+        named = {key: value / total for key, value in named.items()}
+        total = 1.0
+    residual = round(max(0.0, 1.0 - total), 4)
+    if residual > 0:
+        named[EXACT_SCORE_OTHER] = residual
+    return named
 
 # ---------------------------------------------------------------------------
 # 3. LIVE PROVIDER CLIENTS (avec requests et SSL activé)
@@ -430,27 +483,21 @@ class Normalizer:
             ))
         
         # Double Chance
+        # 1X, 12 and X2 overlap (1X + 12 + X2 = 2 in a coherent 1X2 model):
+        # they are three reads of the same match, not three exclusive outcomes.
+        # Emitting one coherent row keeps the three raw probabilities intact
+        # instead of averaging complementary rows against each other.
         dc = res.get("doubleChance", {})
-        if dc:
-            dc_1x = safe_float_prob(dc.get("1X"))
-            dc_12 = safe_float_prob(dc.get("12"))
-            dc_x2 = safe_float_prob(dc.get("X2"))
-            if dc_1x is not None:
+        if isinstance(dc, dict):
+            dc_probs = {}
+            for key in ("1X", "12", "X2"):
+                value = safe_float_prob(dc.get(key))
+                if value is not None:
+                    dc_probs[key] = value
+            if dc_probs:
                 preds.append(NormalizedPrediction(
                     provider="ParityAI", family=MarketFamily.DOUBLE_CHANCE, line=None,
-                    probabilities=normalize_simplex({"1X": dc_1x, "X2": 1.0 - dc_1x}),
-                    expected_goals={"home": xg.get("home"), "away": xg.get("away")}
-                ))
-            if dc_12 is not None:
-                preds.append(NormalizedPrediction(
-                    provider="ParityAI", family=MarketFamily.DOUBLE_CHANCE, line=None,
-                    probabilities=normalize_simplex({"12": dc_12, "X": 1.0 - dc_12}),
-                    expected_goals={"home": xg.get("home"), "away": xg.get("away")}
-                ))
-            if dc_x2 is not None:
-                preds.append(NormalizedPrediction(
-                    provider="ParityAI", family=MarketFamily.DOUBLE_CHANCE, line=None,
-                    probabilities=normalize_simplex({"X2": dc_x2, "1X": 1.0 - dc_x2}),
+                    probabilities=dc_probs,
                     expected_goals={"home": xg.get("home"), "away": xg.get("away")}
                 ))
             
@@ -528,17 +575,18 @@ class Normalizer:
                     expected_goals={"home": xg.get("home"), "away": xg.get("away")}
                 ))
         
-        # Correct Scores (top 3)
+        # Correct Scores
+        # The API publishes only its top scores. Keep their absolute
+        # probabilities and park the unpublished mass under OTHER: normalising
+        # the top 3 alone would turn a 15 % score into a ~40 % false certainty.
         correct_scores = p.get("correctScore", [])
-        for cs in correct_scores[:3]:  # Top 3 scores les plus probables
-            score = cs.get("score")
-            prob = safe_float_prob(cs.get("probability"))
-            if score and prob is not None:
-                preds.append(NormalizedPrediction(
-                    provider="ParityAI", family=MarketFamily.EXACT_SCORE, line=None,
-                    probabilities={score: prob},
-                    expected_goals={"home": xg.get("home"), "away": xg.get("away")}
-                ))
+        score_probs = exact_score_distribution(correct_scores)
+        if score_probs:
+            preds.append(NormalizedPrediction(
+                provider="ParityAI", family=MarketFamily.EXACT_SCORE, line=None,
+                probabilities=score_probs,
+                expected_goals={"home": xg.get("home"), "away": xg.get("away")}
+            ))
         
         return preds
 
@@ -618,17 +666,22 @@ class Normalizer:
             ))
 
         # Double Chance
+        # The three outcomes overlap: never normalise them as a simplex, which
+        # would halve each probability (1X + 12 + X2 = 2 in a 1X2 model).
         double_chance = data.get("doubleChance", {})
-        h_x = safe_float_prob(double_chance.get("homeOrDraw"))  # 1X
-        h_a = safe_float_prob(double_chance.get("homeOrAway"))  # 12
-        x_a = safe_float_prob(double_chance.get("drawOrAway"))  # X2
-        if h_x is not None and h_a is not None and x_a is not None:
-            preds.append(NormalizedPrediction(
-                provider="Score League Enhanced", family=MarketFamily.DOUBLE_CHANCE, line=None,
-                probabilities=normalize_simplex({"1X": h_x, "12": h_a, "X2": x_a}),
-                expected_goals={"home": xg.get("home"), "away": xg.get("away")},
-                raw_sample_size=sample
-            ))
+        if isinstance(double_chance, dict):
+            dc_probs = {}
+            for key, field in (("1X", "homeOrDraw"), ("12", "homeOrAway"), ("X2", "drawOrAway")):
+                value = safe_float_prob(double_chance.get(field))
+                if value is not None:
+                    dc_probs[key] = value
+            if dc_probs:
+                preds.append(NormalizedPrediction(
+                    provider="Score League Enhanced", family=MarketFamily.DOUBLE_CHANCE, line=None,
+                    probabilities=dc_probs,
+                    expected_goals={"home": xg.get("home"), "away": xg.get("away")},
+                    raw_sample_size=sample
+                ))
 
         # BTTS
         btts = data.get("btts", {})
@@ -669,19 +722,19 @@ class Normalizer:
                 raw_sample_size=sample
             ))
 
-        # Exact Score (top 12)
+        # Exact Score
+        # Same rule as ParityAI: a truncated top list keeps its absolute
+        # probabilities, with the unpublished mass under OTHER.
         exact_score = data.get("exactScore", {})
-        top_scores = exact_score.get("top", [])
-        for es in top_scores[:12]:
-            score = es.get("score")
-            prob = safe_float_prob(es.get("probability"))
-            if score and prob is not None:
-                preds.append(NormalizedPrediction(
-                    provider="Score League Enhanced", family=MarketFamily.EXACT_SCORE, line=None,
-                    probabilities={score: prob},
-                    expected_goals={"home": xg.get("home"), "away": xg.get("away")},
-                    raw_sample_size=sample
-                ))
+        top_scores = exact_score.get("top", []) if isinstance(exact_score, dict) else []
+        score_probs = exact_score_distribution(top_scores)
+        if score_probs:
+            preds.append(NormalizedPrediction(
+                provider="Score League Enhanced", family=MarketFamily.EXACT_SCORE, line=None,
+                probabilities=score_probs,
+                expected_goals={"home": xg.get("home"), "away": xg.get("away")},
+                raw_sample_size=sample
+            ))
 
         return preds
 
@@ -818,8 +871,11 @@ class ConsensusEngine:
     @classmethod
     def compute_market(cls, key: MarketKey, predictions: List[NormalizedPrediction], 
                       bookmaker_odds: Optional[Dict[str, float]] = None) -> MarketConsensusResult:
-        providers = [p.provider for p in predictions]
-        num_providers = len(predictions)
+        # A provider can publish several rows for one market (for example one
+        # row per exact score). Quorum is a count of independent sources, not
+        # a count of rows: a single provider answering twice is still one vote.
+        providers = list(dict.fromkeys(p.provider for p in predictions))
+        num_providers = len(providers)
         
         # 1. Quorum Check
         if num_providers < 2:
@@ -830,7 +886,7 @@ class ConsensusEngine:
                 all_probabilities={}, contributing_providers=providers,
                 effective_sample_size=0.0, disagreement_std=0.0,
                 confidence_interval=(0.0, 0.0),
-                abstention_reason=f"Seulement {num_providers} fournisseur(s) disponible(s). Minimum requis : 2 (idéal 3+)."
+                abstention_reason=f"Seulement {num_providers} fournisseur(s) distinct(s) disponible(s). Minimum requis : 2 (idéal 3+)."
             )
 
         # 2. Gather outcomes across providers
@@ -842,20 +898,56 @@ class ConsensusEngine:
         m_eff = num_providers / (1.0 + (num_providers - 1.0) * cls.AVERAGE_CORRELATION)
 
         # 4. Aggregate probabilities
+        # Average inside each provider first, then across providers. Without
+        # this, a provider that splits a market into many rows would weigh more
+        # than one that publishes a single coherent table.
+        by_provider: Dict[str, List[NormalizedPrediction]] = {}
+        for prediction in predictions:
+            by_provider.setdefault(prediction.provider, []).append(prediction)
+
         aggregated = {}
         disagreements = []
 
-        for outcome in outcomes:
-            vals = [p.probabilities[outcome] for p in predictions if outcome in p.probabilities]
-            if not vals:
+        for outcome in sorted(outcomes):
+            provider_values = []
+            for rows in by_provider.values():
+                values = [row.probabilities[outcome] for row in rows
+                          if outcome in row.probabilities]
+                if values:
+                    provider_values.append(sum(values) / len(values))
+            if not provider_values:
                 continue
-            mean_prob = sum(vals) / len(vals)
+            mean_prob = sum(provider_values) / len(provider_values)
             aggregated[outcome] = mean_prob
-            if len(vals) > 1:
-                variance = sum((v - mean_prob) ** 2 for v in vals) / (len(vals) - 1)
+            # OTHER is an aggregation artefact, not a bettable outcome: it must
+            # not drive the disagreement gate.
+            if outcome != EXACT_SCORE_OTHER and len(provider_values) > 1:
+                variance = sum((v - mean_prob) ** 2 for v in provider_values) / (len(provider_values) - 1)
                 disagreements.append(math.sqrt(variance))
 
-        final_probs = normalize_simplex(aggregated)
+        # Double chance overlaps and exact-score lists are truncated: forcing
+        # them through the simplex normaliser would inflate every probability.
+        if key.family == MarketFamily.EXACT_SCORE:
+            # Providers may publish different short lists. Aggregate the named
+            # scores first, then derive the residual from the union so the
+            # distribution always sums to one without double-counting each
+            # provider's own "other" mass.
+            named = {outcome: value for outcome, value in aggregated.items()
+                     if outcome != EXACT_SCORE_OTHER}
+            named_total = sum(named.values())
+            if named_total > 1.0:
+                # The listed masses cannot coexist: normalise the union, never
+                # the top 3 alone.
+                named = {outcome: value / named_total for outcome, value in named.items()}
+                named_total = 1.0
+            final_probs = {outcome: round(value, 4) for outcome, value in named.items()}
+            residual = round(max(0.0, 1.0 - named_total), 4)
+            if residual > 0:
+                final_probs[EXACT_SCORE_OTHER] = residual
+        elif key.family in NON_SIMPLEX_FAMILIES:
+            final_probs = {outcome: round(value, 4) for outcome, value in aggregated.items()}
+        else:
+            final_probs = normalize_simplex(aggregated)
         avg_std = sum(disagreements) / len(disagreements) if disagreements else 0.0
 
         # 5. Check High Disagreement
@@ -870,9 +962,20 @@ class ConsensusEngine:
                 abstention_reason=f"Forte divergence entre modèles (écart-type={round(avg_std*100, 1)}% > 15%)."
             )
 
-        # 6. Determine Best Pick
-        top_sel = max(final_probs.items(), key=lambda x: x[1])
-        top_outcome, top_prob = top_sel[0], top_sel[1]
+        # 6. Determine Best Pick (OTHER is never a coupon selection)
+        candidates = {outcome: value for outcome, value in final_probs.items()
+                      if outcome != EXACT_SCORE_OTHER}
+        if not candidates:
+            return MarketConsensusResult(
+                family=key.family.value, line=key.line,
+                status=ConsensusStatus.INCONSISTENT_DATA,
+                top_selection=None, consensus_probability=None, fair_odds=None,
+                all_probabilities=final_probs, contributing_providers=providers,
+                effective_sample_size=round(m_eff, 2), disagreement_std=round(avg_std, 4),
+                confidence_interval=(0.0, 0.0),
+                abstention_reason="Aucune issue exploitable en dehors de la masse résiduelle."
+            )
+        top_outcome, top_prob = max(candidates.items(), key=lambda item: item[1])
         fair_odds = round(1.0 / top_prob, 2) if top_prob > 0 else 999.0
 
         # 7. Confidence Interval

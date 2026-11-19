@@ -196,8 +196,32 @@ def _side(value: Any) -> str:
     return SIDE_ALIASES.get(str(value or "").strip().upper(), "")
 
 
+def _is_pes_pick(pick: Any) -> bool:
+    """La ligne vient-elle du monde PES (moteur Solana PES) ?
+
+    En base la ligne porte ``engine`` ; les sélections fraîches du flux portent
+    ``prediction_engine`` (et ``is_pes``). Les deux chemins doivent être
+    reconnus, sinon le coupon PES retomberait sur le refus des autres mondes.
+    """
+    engine = str(_pick_value(pick, "engine", "")
+                 or _pick_value(pick, "prediction_engine", "") or "").strip().upper()
+    if engine.startswith("PES") or "SOLANA PES" in engine:
+        return True
+    return bool(_pick_value(pick, "is_pes"))
+
+
+# Clés de famille telles que le suivi et le flux PES les stockent.
+FAMILY_KEY_ALIASES = {
+    "team1_total": "tt_home",
+    "team2_total": "tt_away",
+    "double_chance": "dc",
+    "correct_score": "cs",
+}
+
+
 def _market_key(family: Any, explicit: Any = None) -> str:
     key = str(explicit or "").strip().lower()
+    key = FAMILY_KEY_ALIASES.get(key, key)
     text = str(family or "").strip().casefold()
     # Le libellé reste prioritaire sur la clé stockée : un « Remboursé si nul »
     # historique peut avoir été classé « 1x2 » par l'ancien suivi.
@@ -227,6 +251,11 @@ def _market_key(family: Any, explicit: Any = None) -> str:
         # équipe : la sélection est refusée avec un motif explicite.
         return key if key in ("tt_home", "tt_away") else "tt_ambiguous"
     if "total" in text:
+        # Libellé PES « Total Burnley » : le nom d'équipe ne dit pas la famille,
+        # la clé stockée le fait. Sans elle, la jambe partait comme total du
+        # match et le bookmaker rendait un coupon d'un autre marché.
+        if key in ("tt_home", "tt_away"):
+            return key
         return "total"
     if key:
         return key
@@ -283,6 +312,24 @@ def selection_to_leg(pick: Any) -> Tuple[Optional[Dict[str, float]], Optional[st
         if line is None:
             return None, "ligne de total équipe absente"
         return {"type": float(type_id), "param": float(line)}, None
+
+    if market_key in ("parity", "cs"):
+        # Pair/Impair et Score exact ne sont cotés que par le flux PES (groupe
+        # 14 et 136). Les autres mondes ne les publient pas : leur demander ce
+        # couple (Type, Param) ferait refuser le coupon par le bookmaker.
+        if not _is_pes_pick(pick):
+            label = UNSUPPORTED_MARKETS[market_key]
+            return None, f"marché non compatible avec un code bookmaker ({label})"
+        if market_key == "parity":
+            type_id = {"PAIR": 182, "IMPAIR": 183}.get(side)
+            if not type_id:
+                return None, "parité inconnue (attendu : pair ou impair)"
+            return {"type": float(type_id), "param": 0.0}, None
+        if line is None:
+            return None, "score exact absent"
+        # Le flux encode le score en P (3.004 = 3-4) : SaveCoupon attend
+        # exactement ce paramètre, pas le libellé « 3-4 ».
+        return {"type": 731.0, "param": float(line)}, None
 
     label = UNSUPPORTED_MARKETS.get(market_key, str(_pick_value(pick, "market") or "marché"))
     return None, f"marché non compatible avec un code bookmaker ({label})"
@@ -609,11 +656,16 @@ class CouponManager:
             response = self._post(url, payload)
             data = response.json()
         except (requests.RequestException, ValueError) as exc:
-            # Le guide accepte le code par défaut si le contrôle est injoignable :
-            # le coupon a déjà été créé, l'utilisateur ne doit pas le perdre.
-            return {"valid": True, "verified": False, "found": None,
+            # A verification outage is not a proof of validity. The caller must
+            # never treat an unreachable control as a certified coupon.
+            return {"valid": False, "verified": False, "found": None,
                     "expected": expected,
                     "reason": f"Vérification indisponible ({type(exc).__name__})"}
+        status_code = getattr(response, "status_code", 200)
+        if status_code != 200:
+            return {"valid": False, "verified": False, "found": None,
+                    "expected": expected,
+                    "reason": f"Vérification indisponible (HTTP {status_code})"}
         if not isinstance(data, dict) or not data.get("Success"):
             reason = (data.get("Error") if isinstance(data, dict) else None) \
                 or "Coupon introuvable"
@@ -726,7 +778,13 @@ class CouponManager:
                         "error": None,
                         "verification": verification,
                     }
-                last_error = f"Code {code} rejeté : {verification['reason']}"
+                if verification.get("verified", True):
+                    last_error = f"Code {code} rejeté : {verification['reason']}"
+                else:
+                    # The code exists but could not be certified. It is not a
+                    # rejection: keep trying the other mirrors, but never
+                    # report it as valid.
+                    last_error = f"Code {code} non vérifié : {verification['reason']}"
 
             # Une seule seconde tentative : on relit les cotes immédiatement
             # après un refus de type « Price changed ».
@@ -754,7 +812,8 @@ def generate_coupon_from_picks(picks: Iterable[Any], bookmaker: str = "888starz"
         return _failure(
             "Impossible de convertir ce coupon en code bookmaker : " + " ; ".join(errors)
             + ". Marchés compatibles : 1X2, Double chance, Total de buts, "
-              "Totaux par équipe, Les deux marquent, Handicap.",
+              "Totaux par équipe, Les deux marquent, Handicap ; en PES aussi "
+              "Pair / Impair et Score exact.",
             bookmaker=normalized, extra={"unsupported": errors})
     if not selections:
         return _failure("Ce coupon ne contient aucune sélection exploitable.",
