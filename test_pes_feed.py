@@ -1,5 +1,6 @@
 """Tests hors réseau du flux PES (sport 144)."""
 
+import threading
 import unittest
 from unittest import mock
 
@@ -165,6 +166,27 @@ class CacheTest(unittest.TestCase):
         status = pes_feed.status()
         self.assertEqual(len(status["errors"]), 1)
         self.assertIn("Penalty", status["errors"][0])
+
+    def test_metadonnees_sur_cache_perime_ne_bloquent_pas(self):
+        """Le thread qui tient le verrou ne doit pas le reprendre : la route
+        PES restait figée dès que le cache dépassait dix secondes."""
+        pes_feed._CACHE.update(matches=[{"I": 1}], at=0.0, stale=True,
+                               updated_at=None, errors=[], failed_at=0.0)
+        answer = {}
+
+        def read():
+            answer["value"] = pes_feed.fetch_matches(with_metadata=True)
+
+        with mock.patch.object(pes_feed, "_get", return_value={"champs": []}):
+            thread = threading.Thread(target=read, daemon=True,
+                                      name="test-pes-lock")
+            thread.start()
+            thread.join(3)
+        self.assertFalse(thread.is_alive())
+        matches, stale, _, source = answer["value"]
+        self.assertEqual(matches, [{"I": 1}])
+        self.assertTrue(stale)
+        self.assertIn("PES", source)
 
 
 def _rich_game(**overrides):

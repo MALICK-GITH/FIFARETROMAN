@@ -509,9 +509,10 @@ def fetch_matches(with_metadata=False):
                 threading.Thread(target=_refresh_safe, name="pes-refresh",
                                  daemon=True).start()
                 if with_metadata:
-                    with _LOCK:
-                        return (cached, _CACHE["stale"], _CACHE["updated_at"],
-                                f"{SOURCES[_SOURCE['index']][0]} (PES)")
+                    # Le verrou est déjà tenu par ce thread : le reprendre ici
+                    # bloquait définitivement toute la route PES.
+                    return (cached, _CACHE["stale"], _CACHE["updated_at"],
+                            f"{SOURCES[_SOURCE['index']][0]} (PES)")
                 return cached
     if cached:
         if with_metadata:
