@@ -2,7 +2,8 @@ package com.oracxpred.android
 
 import android.Manifest
 import android.animation.ValueAnimator
-import android.app.Activity
+import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import android.app.AlertDialog
 import android.app.Dialog
 import android.content.Context
@@ -158,16 +159,24 @@ private const val THEME_MODE_IVORY = "ivory"
 private const val THEME_MODE_SLATE = "slate"
 private const val THEME_MODE_FOREST = "forest"
 private const val THEME_MODE_GRAPHITE = "graphite"
+// « Nova » : nuit spatiale, cyan électrique et violet. Apparence par défaut.
+private const val THEME_MODE_NOVA = "nova"
+// « Oracle » : palette Nova et nouvelle disposition (orbe central, matchs en
+// orbite, ligne du temps). Option de Profil → Apparence, jamais par défaut.
+private const val THEME_MODE_ORACLE = "oracle"
+private const val THEME_MODE_COMPOSE_REAL = "compose_real"
+private const val ORACLE_REFRESH_MS = 60_000L
 private const val TUTORIAL_DONE_KEY = "tutorial_done"
 private const val TUTORIAL_STEP_KEY = "tutorial_step"
 // Compte dont la progression est suivie : un même téléphone peut servir
 // plusieurs comptes, chacun garde donc son propre état de visite.
 private const val TUTORIAL_ACCOUNT_KEY = "tutorial_account"
 private const val EXTRA_REOPEN_SCREEN = "com.oracxpred.android.REOPEN_SCREEN"
-// Huit palettes ORACXPRED : la variante claire alignée sur le site, la
+// Neuf palettes ORACXPRED : la variante claire alignée sur le site, la
 // variante sombre pour l'usage nocturne, deux thèmes colorés — Mars et
-// Aurores boréales — puis quatre familles ajoutées : Ivoire et Ardoise côté
-// clair, Forêt et Graphite côté sombre. Les noms historiques sont conservés
+// Aurores boréales — quatre familles ajoutées : Ivoire et Ardoise côté
+// clair, Forêt et Graphite côté sombre — puis Nova, la nuit spatiale
+// cyan/violet devenue l'apparence par défaut. Les noms historiques sont conservés
 // (WHITE porte le texte principal, NAVY le fond) pour que les usages existants
 // suivent le thème sans être réécrits.
 private data class Palette(
@@ -480,7 +489,55 @@ private val GRAPHITE_PALETTE = Palette(
     onGradient = Color.WHITE,
 )
 
+// « Nova » : nuit spatiale. Le fond tombe presque au noir, les panneaux
+// restent légèrement bleutés, l'action prend le cyan électrique et le
+// dégradé cyan → violet. L'encre du dégradé est foncée : le texte reste
+// lisible sur les deux extrémités.
+private val NOVA_PALETTE = Palette(
+    background = Color.rgb(5, 7, 15),          // #05070F
+    panel = Color.rgb(12, 20, 36),             // #0C1424
+    accent = Color.rgb(79, 227, 255),          // #4FE3FF
+    muted = Color.rgb(147, 167, 201),          // #93A7C9
+    text = Color.rgb(236, 243, 255),           // #ECF3FF
+    border = Color.rgb(27, 42, 69),            // #1B2A45
+    field = Color.rgb(8, 16, 31),              // #08101F
+    softAccent = Color.rgb(16, 28, 51),        // #101C33
+    accentDark = Color.rgb(134, 238, 255),     // #86EEFF
+    gradientStart = Color.rgb(31, 216, 240),   // #1FD8F0
+    gradientEnd = Color.rgb(139, 92, 246),     // #8B5CF6 (encre 4,5:1)
+    hint = Color.rgb(124, 144, 180),           // #7C90B4
+    success = Color.rgb(52, 227, 155),         // #34E39B
+    warn = Color.rgb(255, 193, 92),            // #FFC15C
+    danger = Color.rgb(255, 117, 151),         // #FF7597
+    liveBg = Color.rgb(42, 15, 46),            // #2A0F2E
+    liveText = Color.rgb(245, 163, 255),       // #F5A3FF
+    neutralPillBg = Color.rgb(18, 29, 51),     // #121D33
+    neutralPillText = Color.rgb(169, 188, 217),// #A9BCD9
+    accentPillText = Color.rgb(143, 239, 255), // #8FEFFF
+    dangerSurface = Color.rgb(42, 15, 28),     // #2A0F1C
+    dangerBorder = Color.rgb(92, 35, 64),      // #5C2340
+    ownBubble = Color.rgb(12, 27, 51),         // #0C1B33
+    ownBubbleBorder = Color.rgb(30, 58, 99),   // #1E3A63
+    disabled = Color.rgb(27, 36, 56),          // #1B2438
+    homeSide = Color.rgb(255, 117, 151),       // rose néon
+    awaySide = Color.rgb(111, 224, 255),       // cyan
+    drawSide = Color.rgb(255, 193, 92),        // ambre
+    onGradient = Color.rgb(6, 16, 24),         // encre sur dégradé
+)
+
 @Volatile private var palette = LIGHT_PALETTE
+
+// Signature « Nova » : libellés condensés, liseré lumineux sous l'en-tête
+// et pastille d'onglet en dégradé. Les autres apparences gardent leur
+// typographie et leurs surfaces actuelles.
+@Volatile private var novaUi = false
+
+// Disposition « Oracle » : seul l'agencement change (accueil en orbite,
+// ligne du temps des matchs). Faux pour toutes les autres apparences.
+@Volatile private var oracleUi = false
+
+// Disposition Compose strictement réservée au flux de football réel.
+@Volatile private var composeRealUi = false
 
 private val NAVY: Int get() = palette.background
 private val PANEL: Int get() = palette.panel
@@ -524,7 +581,7 @@ private fun feedStatusWord(value: String?): String =
         .replace(Regex("[^0-9a-z]+"), " ")
         .trim()
 
-class MainActivity : Activity() {
+class MainActivity : ComponentActivity() {
     // Deux files distinctes : les interactions (feed, profil) restent réactives
     // pendant qu'un calcul long (coupon, analyse) occupe le serveur.
     private val executor = Executors.newSingleThreadExecutor()
@@ -598,7 +655,18 @@ class MainActivity : Activity() {
     private data class AppScreen(val key: String, val redraw: () -> Unit)
     private val screenStack = ArrayDeque<AppScreen>()
     private var restoringScreen = false
-    private val tabScreens = setOf("home", "coupon", "analysis", "tracking", "profile")
+    private val tabScreens = setOf("home", "coupon", "analysis", "tracking", "profile", "oracle")
+    // Écran racine : l'orbe en disposition Oracle, le flux sinon.
+    private val rootRoute: String get() = if (oracleUi) "oracle" else "home"
+    private var oracleSelectedId: String? = null
+    private var oracleOrbit: OracleOrbitView? = null
+    private var oracleRefreshRunnable: Runnable? = null
+    // Jeton de chargement : seule la dernière requête du flux Oracle s'applique.
+    private var oracleLoadToken = 0
+    private var oracleStatusLabel: TextView? = null
+    private var oracleReading: LinearLayout? = null
+    private var oracleSettingsLine: TextView? = null
+    private var oraclePicks: List<JSONObject> = emptyList()
     private var adminUsersSearch = ""
     private val navItems = LinkedHashMap<String, View>()
     private val preferenceSwitches = LinkedHashMap<String, CheckBox>()
@@ -651,6 +719,8 @@ class MainActivity : Activity() {
     private var feedChunks = 1
     private var feedFilteredCount = 0
     private var feedRenderList: (() -> Unit)? = null
+    private var realFeedComposeView: RealFeedComposeView? = null
+    private var realFeedFixtureLookup: Map<String, JSONObject> = emptyMap()
     // Filtres appliqués au flux : null / 0 / ensemble vide signifient « tous ».
     private var feedSportFilter: String? = null
     private var feedStatusFilter = 0
@@ -678,11 +748,11 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (Build.VERSION.SDK_INT >= 33) {
-            onBackInvokedDispatcher.registerOnBackInvokedCallback(
-                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT
-            ) { handleAppBack() }
-        }
+        // Un seul dispatcher, avant comme après Android 13. Les écrans Views
+        // gardent leur navigation, et Compose reçoit les propriétaires AndroidX.
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() { handleAppBack() }
+        })
         // Restaure l'installation en attente après une rotation ou un passage
         // par l'écran système d'autorisation.
         savedInstanceState?.let { state ->
@@ -699,9 +769,13 @@ class MainActivity : Activity() {
             }
         }
         palette = paletteForMode(themeMode())
+        novaUi = palette === NOVA_PALETTE
+        oracleUi = themeMode() == THEME_MODE_ORACLE
+        composeRealUi = themeMode() == THEME_MODE_COMPOSE_REAL
         // Le thème choisi dans Paramètres l’emporte sur celui du système ;
         // il couvre aussi la fenêtre et les dialogues, pas seulement les vues.
         when (themeMode()) {
+            THEME_MODE_NOVA, THEME_MODE_ORACLE, THEME_MODE_COMPOSE_REAL -> setTheme(R.style.Theme_ORACXPRED_Nova)
             THEME_MODE_LIGHT -> setTheme(R.style.Theme_ORACXPRED_Light)
             THEME_MODE_DARK -> setTheme(R.style.Theme_ORACXPRED_Dark)
             THEME_MODE_MARS -> setTheme(R.style.Theme_ORACXPRED_Mars)
@@ -743,8 +817,8 @@ class MainActivity : Activity() {
             // sont deux appels réseau qui laissaient la page vide plusieurs
             // secondes. Le bouton Admin et le bandeau d'essai, eux, se posent
             // dès que le rôle est connu (applyRoleToFeedChrome).
-            if (homeLaunch && launchGeneration == contentGeneration && currentRoute == "home") {
-                showMatches(load = true)
+            if (homeLaunch && launchGeneration == contentGeneration && currentRoute == rootRoute) {
+                if (oracleUi) showOracle() else showMatches(load = true)
             }
             refreshAccountRole {
                 if (reopenScreen != null) {
@@ -765,7 +839,7 @@ class MainActivity : Activity() {
             when {
                 reopenScreen != null -> showMore()
                 !launchMessageId.isNullOrBlank() -> showNotifications()
-                launchRoute.isNullOrBlank() -> showMatches(load = true)
+                launchRoute.isNullOrBlank() -> if (oracleUi) showOracle() else showMatches(load = true)
                 else -> {
                     intent?.removeExtra(EXTRA_NOTIFICATION_ROUTE)
                     navigateNative(launchRoute)
@@ -829,8 +903,8 @@ class MainActivity : Activity() {
             elevation = dp(2).toFloat()
         }
         val identity = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        identity.addView(label("ORACXPRED", 19f, LIME, bold = true).apply { letterSpacing = 0.02f })
-        identity.addView(label("PRONOSTICS FOOTBALL", 9f, MUTED, bold = true).apply { letterSpacing = 0.08f })
+        identity.addView(label("ORACXPRED", 19f, LIME, bold = true).apply { letterSpacing = if (novaUi) 0.14f else 0.02f })
+        identity.addView(label("PRONOSTICS FOOTBALL", 9f, MUTED, bold = true).apply { letterSpacing = if (novaUi) 0.2f else 0.08f })
         val brand = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -854,6 +928,16 @@ class MainActivity : Activity() {
         statusText.setOnClickListener { if (hasSession()) showMore() else showLogin() }
         header.addView(statusText, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(10) })
         root.addView(header, LinearLayout.LayoutParams(-1, headerHeightPx))
+        if (novaUi) {
+            // Liseré cyan → violet : la seule ligne lumineuse de la coque.
+            root.addView(View(this).apply {
+                background = GradientDrawable(
+                    GradientDrawable.Orientation.LEFT_RIGHT,
+                    intArrayOf(palette.gradientStart, palette.gradientEnd)
+                )
+                alpha = 0.6f
+            }, LinearLayout.LayoutParams(-1, dp(1)))
+        }
         // Barre fixe des deux mondes : elle reste sous l'en-tête pendant que la
         // liste défile, et les autres écrans la masquent via clearContent().
         val dock = LinearLayout(this).apply {
@@ -957,7 +1041,14 @@ class MainActivity : Activity() {
             background = GradientDrawable().apply { setColor(PANEL); cornerRadius = dp(19).toFloat(); setStroke(dp(1), LINE) }
             elevation = dp(10).toFloat()
         }
-        val navItemsSpec = listOf(
+        // Disposition Oracle : l'orbe prend la tête des onglets et remplace
+        // l'onglet Pronostics (l'orbe génère le coupon, « Réglages » ouvre le
+        // formulaire complet). Cinq onglets dans les deux cas.
+        val navItemsSpec = if (oracleUi) listOf(
+            Triple("oracle", "◉", "Oracle"), Triple("home", "▦", "Matchs"),
+            Triple("analysis", "◎", "Analyses"), Triple("tracking", "⌁", "Suivi"),
+            Triple("profile", "●", "Profil")
+        ) else listOf(
             Triple("home", "▦", "Matchs"), Triple("coupon", "▤", "Pronostics"),
             Triple("analysis", "◎", "Analyses"), Triple("tracking", "⌁", "Suivi"),
             Triple("profile", "●", "Profil")
@@ -990,7 +1081,7 @@ class MainActivity : Activity() {
         root.addView(navWrap, LinearLayout.LayoutParams(-1, navHeightPx))
         setContentView(root)
         installMessagesPreviewOverlay()
-        updateNavActive("home")
+        updateNavActive(rootRoute)
         applyAuthNavigation()
     }
 
@@ -1049,10 +1140,17 @@ class MainActivity : Activity() {
         for (i in 0 until bar.childCount) {
             val item = bar.getChildAt(i) as? LinearLayout ?: continue
             val active = item.tag == route
-            item.background = if (active) GradientDrawable().apply { setColor(SOFT_PURPLE); cornerRadius = dp(12).toFloat() } else null
+            item.background = if (active) {
+                if (novaUi) GradientDrawable(
+                    GradientDrawable.Orientation.TL_BR,
+                    intArrayOf(palette.gradientStart, palette.gradientEnd)
+                ).apply { cornerRadius = dp(14).toFloat() }
+                else GradientDrawable().apply { setColor(SOFT_PURPLE); cornerRadius = dp(12).toFloat() }
+            } else null
+            val activeInk = if (novaUi) palette.onGradient else ACCENT_DARK
             val icon = item.getChildAt(0) as? NavIconView
-            icon?.iconColor = if (active) ACCENT_DARK else MUTED
-            (item.getChildAt(1) as? TextView)?.setTextColor(if (active) ACCENT_DARK else MUTED)
+            icon?.iconColor = if (active) activeInk else MUTED
+            (item.getChildAt(1) as? TextView)?.setTextColor(if (active) activeInk else MUTED)
             if (icon != null) {
                 icon.animate().cancel()
                 if (active && changed) {
@@ -1093,8 +1191,8 @@ class MainActivity : Activity() {
             } finally {
                 restoringScreen = false
             }
-        } else if (screenStack.lastOrNull()?.key != "home") {
-            showMatches(load = true)
+        } else if (screenStack.lastOrNull()?.key != rootRoute) {
+            if (oracleUi) showOracle() else showMatches(load = true)
         } else {
             finish()
         }
@@ -1207,6 +1305,614 @@ class MainActivity : Activity() {
         return chip
     }
 
+    // ───────────────────────── Thème « Oracle » ─────────────────────────
+    // Disposition optionnelle : orbe central qui génère le coupon, matchs en
+    // orbite, lecture du match choisi. Les données, les moteurs et les règles
+    // de génération restent ceux de l'application ; seule la mise en page change.
+
+    private fun oracleColors(): OracleColors = OracleColors(
+        NAVY, PANEL, WHITE, MUTED, LINE, LIME, GRADIENT_START, GRADIENT_END,
+        LIVE_TEXT, palette.onGradient, SOFT_PURPLE
+    )
+
+    private fun oracleWorldName(world: String = feedWorld): String = when (world) {
+        "real" -> "football réel"
+        "pes" -> "PES virtuel"
+        else -> "FIFA virtuel"
+    }
+
+    private fun oracleClock(at: Long): String =
+        java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(at))
+
+    /** « dans 12 min », « dans 2 h 05 » ou vide si le coup d'envoi est passé. */
+    private fun oracleCountdown(match: JSONObject): String {
+        val start = match.optLong("S", 0) * 1000
+        if (start <= 0) return ""
+        val minutes = (start - System.currentTimeMillis()) / 60_000
+        return when {
+            minutes < 1 -> ""
+            minutes < 60 -> "dans $minutes min"
+            else -> "dans ${minutes / 60} h ${(minutes % 60).toString().padStart(2, '0')}"
+        }
+    }
+
+    /** Probabilités implicites des cotes 1X2, marge du bookmaker retirée. */
+    private fun oracleImplied(match: JSONObject): FloatArray? {
+        val odds = oddsMap(match)
+        val values = listOf(1, 2, 3).map { key ->
+            odds[key]?.replace(',', '.')?.trim()?.toDoubleOrNull()?.takeIf { it > 1.0 } ?: return null
+        }
+        val inverse = values.map { 1.0 / it }
+        val total = inverse.sum().takeIf { it > 0 } ?: return null
+        return FloatArray(3) { (inverse[it] / total).toFloat() }
+    }
+
+    private fun oraclePercent(value: Float): String = "${(value * 100).toInt()} %"
+
+    /** Matchs mis en orbite : le direct d'abord, puis les prochains coups d'envoi. */
+    private fun oracleCandidates(matches: JSONArray): List<JSONObject> {
+        val live = mutableListOf<JSONObject>()
+        val upcoming = mutableListOf<JSONObject>()
+        for (i in 0 until matches.length()) {
+            val match = matches.optJSONObject(i) ?: continue
+            when (matchStatus(match)) {
+                "En direct" -> live.add(match)
+                "À venir" -> upcoming.add(match)
+            }
+        }
+        upcoming.sortBy { it.optLong("S", Long.MAX_VALUE).takeIf { s -> s > 0 } ?: Long.MAX_VALUE }
+        return (live + upcoming).take(8)
+    }
+
+    private fun oracleNode(match: JSONObject): OracleNode {
+        val status = matchStatus(match)
+        val live = status == "En direct"
+        val caption = if (live) feedScoreText(match, status).let { if (it == "VS") "DIRECT" else it }
+            else match.optLong("S", 0).takeIf { it > 0 }?.let { oracleClock(it * 1000) } ?: "À VENIR"
+        return OracleNode(
+            id = match.optString("I"),
+            home = match.optString("O1", "Domicile"),
+            away = match.optString("O2", "Extérieur"),
+            homeLogo = feedLogoUrl(match, "O1IMG", "O1I", "logo_teams"),
+            awayLogo = feedLogoUrl(match, "O2IMG", "O2I", "logo_teams"),
+            caption = caption,
+            live = live
+        )
+    }
+
+    /** Charge les logos de l'orbite (mémoire, disque puis réseau) et la redessine. */
+    private fun warmOracleLogos(nodes: List<OracleNode>) {
+        val urls = nodes.flatMap { listOf(it.homeLogo, it.awayLogo) }.filter(String::isNotBlank).distinct()
+        urls.forEach { url ->
+            if (logoCache.get(url) != null || url in logoFailed || !logoPending.add(url)) return@forEach
+            logoExecutor.execute {
+                try {
+                    val disk = logoDiskFile(url)
+                    val bitmap = (if (disk.isFile) BitmapFactory.decodeFile(disk.absolutePath) else null)
+                        ?: downloadLogo(url)?.also { fresh ->
+                            runCatching {
+                                disk.parentFile?.mkdirs()
+                                FileOutputStream(disk).use { fresh.compress(android.graphics.Bitmap.CompressFormat.PNG, 92, it) }
+                            }
+                        }
+                    if (bitmap != null) {
+                        logoFailed.remove(url)
+                        logoCache.put(url, bitmap)
+                        mainHandler.post { oracleOrbit?.invalidate() }
+                    } else logoFailed.add(url)
+                } finally {
+                    logoPending.remove(url)
+                }
+            }
+        }
+    }
+
+    private fun showOracle() {
+        updateNavActive("oracle")
+        noteScreen("oracle") { showOracle() }
+        clearContent()
+        showPullHint(0f)
+        oracleOrbit = null
+        oracleStatusLabel = null
+        oracleReading = null
+        oracleSettingsLine = null
+        worldDock?.let { dock ->
+            dock.removeAllViews()
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(dp(4), dp(4), dp(4), dp(4))
+                background = softBox(999)
+            }
+            row.addView(worldChip("Football réel", "real", REAL_ACCENT, REAL_INK, onPick = ::oracleSwitchWorld),
+                LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(worldChip("FIFA virtuel", "fifa", VIRTUAL_ACCENT, VIRTUAL_INK, onPick = ::oracleSwitchWorld),
+                LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(4) })
+            row.addView(worldChip("PES virtuel", "pes", PES_ACCENT, PES_INK, onPick = ::oracleSwitchWorld),
+                LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(4) })
+            dock.addView(row)
+            dock.visibility = View.VISIBLE
+        }
+        val existing = feedCache ?: readFeedDiskCache()?.also {
+            feedCache = it.first
+            feedCacheAt = it.second
+            feedCacheStale = true
+        }?.first
+        renderOracle(existing)
+        if (existing == null || !isFresh(feedCacheAt, FEED_CACHE_MS)) loadOracleFeed() else scheduleOracleRefresh()
+    }
+
+    private fun oracleSwitchWorld(world: String) {
+        if (feedWorld == world) return
+        feedWorld = world
+        feedCache = null
+        feedCacheAt = 0L
+        feedCacheStale = false
+        feedSportFilter = null
+        feedLeagueFilter = emptySet()
+        feedStatusFilter = 0
+        feedChunks = 1
+        oracleSelectedId = null
+        showOracle()
+    }
+
+    /** Lecture du flux du monde actif ; seule la dernière réponse s'applique. */
+    private fun loadOracleFeed() {
+        val token = ++oracleLoadToken
+        val endpoint = feedEndpoint()
+        val world = feedWorld
+        val generation = contentGeneration
+        oracleStatusLabel?.text = "Lecture du flux…"
+        executor.execute {
+            val result = runCatching { api.get(endpoint) }
+                .getOrElse { ApiResult(false, 0, "", it.message ?: "Erreur réseau") }
+            mainHandler.post {
+                if (token != oracleLoadToken || generation != contentGeneration ||
+                    currentRoute != "oracle" || world != feedWorld) return@post
+                if (result.status == 401 && hasSession()) {
+                    expireSession()
+                    return@post
+                }
+                val json = result.jsonOrNull()
+                if (!result.ok || json == null || !json.optBoolean("Success")) {
+                    if (feedCache == null) {
+                        clearContent()
+                        worldDock?.visibility = View.VISIBLE
+                        renderOracle(null, failure = result.errorMessage("Le flux de matchs est indisponible."))
+                    } else {
+                        oracleStatusLabel?.text = "Actualisation impossible · " + feedUpdatedLabel(feedCacheStale, feedCache?.length() ?: 0)
+                    }
+                    scheduleOracleRefresh()
+                    return@post
+                }
+                val matches = json.optJSONArray("Value") ?: JSONArray()
+                feedCache = matches
+                feedCacheAt = System.currentTimeMillis()
+                feedCacheStale = json.optBoolean("stale")
+                writeFeedDiskCache(matches, feedCacheAt)
+                val hadOrbit = oracleOrbit != null
+                val hasNodes = oracleCandidates(matches).isNotEmpty()
+                if (hadOrbit && hasNodes) updateOracle(matches) else {
+                    clearContent()
+                    worldDock?.visibility = View.VISIBLE
+                    renderOracle(matches)
+                }
+                scheduleOracleRefresh()
+            }
+        }
+    }
+
+    private fun scheduleOracleRefresh() {
+        oracleRefreshRunnable?.let { feedRefreshHandler.removeCallbacks(it) }
+        val generation = contentGeneration
+        val runnable = Runnable {
+            if (generation != contentGeneration || currentRoute != "oracle") return@Runnable
+            loadOracleFeed()
+        }
+        oracleRefreshRunnable = runnable
+        feedRefreshHandler.postDelayed(runnable, ORACLE_REFRESH_MS)
+    }
+
+    private fun oracleStatusText(matches: JSONArray?): String {
+        if (matches == null) return "Lecture du flux…"
+        val count = oraclePicks.size
+        val stamp = oracleClock(feedCacheAt)
+        val base = if (count == 0) "Aucun match en orbite" else "$count match${if (count > 1) "s" else ""} en orbite"
+        return "$base · ${if (feedCacheStale) "flux en cache" else "actualisé"} à $stamp"
+    }
+
+    private fun renderOracle(matches: JSONArray?, failure: String? = null) {
+        val generation = contentGeneration
+        content.addView(label("L'ORACLE · ${oracleWorldName().uppercase(java.util.Locale.FRENCH)}", 11f, LIME, bold = true).apply {
+            letterSpacing = 0.14f
+        }, fullWidth())
+        oraclePicks = if (matches == null) emptyList() else oracleCandidates(matches)
+        val status = label(oracleStatusText(matches), 12f, MUTED).withMargin(top = 2)
+        oracleStatusLabel = status
+        content.addView(status)
+
+        if (failure != null) {
+            content.addView(messageCard(failure), fullWidth().also { it.topMargin = dp(14) })
+            content.addView(secondaryButton("Réessayer") { loadOracleFeed() }, fullWidth().also { it.topMargin = dp(10) })
+            return
+        }
+        if (matches == null) {
+            content.addView(label("L'orbe se charge…", 14f, MUTED).withMargin(top = 18))
+            return
+        }
+        if (oraclePicks.isEmpty()) {
+            content.addView(messageCard("Aucun match en direct ou à venir dans le flux ${oracleWorldName()} pour l'instant. L'écran se met à jour tout seul chaque minute."),
+                fullWidth().also { it.topMargin = dp(14) })
+            content.addView(secondaryButton("Voir tous les matchs") { showMatches(load = true) },
+                fullWidth().also { it.topMargin = dp(10) })
+            return
+        }
+
+        val orbit = OracleOrbitView(this, oracleColors()).apply {
+            logoProvider = { url -> logoCache.get(url) }
+            onCoreTap = { oracleGenerate() }
+            onNodeTap = { index -> oracleSelect(index) }
+        }
+        oracleOrbit = orbit
+        content.addView(orbit, fullWidth().also { it.topMargin = dp(6) })
+        val nodes = oraclePicks.map(::oracleNode)
+        orbit.setNodes(nodes)
+        orbit.selectedIndex = oraclePicks.indexOfFirst { it.optString("I") == oracleSelectedId }.coerceAtLeast(0)
+        oracleSelectedId = oraclePicks.getOrNull(orbit.selectedIndex)?.optString("I")
+        warmOracleLogos(nodes)
+
+        val reading = cardColumn()
+        oracleReading = reading
+        content.addView(reading, fullWidth().also { it.topMargin = dp(8) })
+        fillOracleReading()
+        reading.riseIn(1)
+
+        val settings = label(oracleSettingsText(), 12f, MUTED).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            background = softBox(14)
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Réglages du coupon : ${oracleSettingsText()}"
+            setOnClickListener {
+                if (generation != contentGeneration) return@setOnClickListener
+                lastCouponSettings = JSONObject(lastCouponSettings.toString()).put("world", feedWorld)
+                showCouponForm()
+            }
+            tactile(0.98f)
+        }
+        oracleSettingsLine = settings
+        content.addView(settings, fullWidth().also { it.topMargin = dp(10) })
+        content.addView(label("Touchez l'orbe pour générer le coupon avec ces réglages, ou un match en orbite pour le lire.", 11f, MUTED).apply {
+            gravity = Gravity.CENTER
+        }.withMargin(top = 8, bottom = 6))
+    }
+
+    /** Actualisation sur place : l'orbe garde son animation et sa sélection. */
+    private fun updateOracle(matches: JSONArray) {
+        val orbit = oracleOrbit ?: return
+        oraclePicks = oracleCandidates(matches)
+        val nodes = oraclePicks.map(::oracleNode)
+        orbit.setNodes(nodes)
+        val index = oraclePicks.indexOfFirst { it.optString("I") == oracleSelectedId }.coerceAtLeast(0)
+        orbit.selectedIndex = index
+        oracleSelectedId = oraclePicks.getOrNull(index)?.optString("I")
+        warmOracleLogos(nodes)
+        oracleStatusLabel?.text = oracleStatusText(matches)
+        fillOracleReading()
+    }
+
+    private fun oracleSelect(index: Int) {
+        val match = oraclePicks.getOrNull(index) ?: return
+        oracleSelectedId = match.optString("I")
+        oracleOrbit?.selectedIndex = index
+        fillOracleReading()
+    }
+
+    /** Carte « lecture » du match choisi dans l'orbite. */
+    private fun fillOracleReading() {
+        val reading = oracleReading ?: return
+        reading.removeAllViews()
+        val index = oraclePicks.indexOfFirst { it.optString("I") == oracleSelectedId }.coerceAtLeast(0)
+        val match = oraclePicks.getOrNull(index) ?: return
+        val realWorld = match.optBoolean("REAL")
+        val pesWorld = match.optBoolean("PES")
+        val status = matchStatus(match)
+        val home = match.optString("O1", "Domicile")
+        val away = match.optString("O2", "Extérieur")
+        val league = leagueOf(match)
+
+        val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        head.addView(label("${index + 1}/${oraclePicks.size} · ${league.uppercase(java.util.Locale.FRENCH)}", 10f, MUTED, bold = true).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        head.addView(statusPill(status), LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
+        reading.addView(head)
+
+        val scoreline = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        scoreline.addView(teamBlock(home, feedLogoUrl(match, "O1IMG", "O1I", "logo_teams"), awaySide = false), LinearLayout.LayoutParams(0, -2, 1f))
+        scoreline.addView(label(feedScoreText(match, status), 16f, WHITE, bold = true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+        }, LinearLayout.LayoutParams(-2, -2))
+        scoreline.addView(teamBlock(away, feedLogoUrl(match, "O2IMG", "O2I", "logo_teams"), awaySide = true), LinearLayout.LayoutParams(0, -2, 1f))
+        reading.addView(scoreline, fullWidth().also { it.topMargin = dp(10) })
+
+        val timing = listOf(kickoff(match.optLong("S", 0)), oracleCountdown(match)).filter(String::isNotBlank).joinToString(" · ")
+        reading.addView(label(timing, 11f, MUTED).withMargin(top = 6))
+
+        val shares = oracleImplied(match)
+        if (shares != null) {
+            reading.addView(OracleSplitBar(this, shares, intArrayOf(HOME_SIDE, DRAW_SIDE, AWAY_SIDE)),
+                fullWidth().also { it.topMargin = dp(10) })
+            reading.addView(label("1 ${oraclePercent(shares[0])} · X ${oraclePercent(shares[1])} · 2 ${oraclePercent(shares[2])} · selon les cotes", 11f, MUTED).withMargin(top = 5))
+        }
+
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        actions.addView(secondaryButton("‹") {
+            if (oraclePicks.isNotEmpty()) oracleSelect((index - 1 + oraclePicks.size) % oraclePicks.size)
+        }.apply { contentDescription = "Match précédent" }, LinearLayout.LayoutParams(dp(48), dp(48)))
+        actions.addView(actionButton("Lecture Oracle") { showOracleMatch(match) },
+            LinearLayout.LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(6) })
+        if (!pesWorld) {
+            actions.addView(secondaryButton("Analyser") {
+                if (realWorld) showRealMatchDetail(match, includePrediction = true) else requestMatchAnalysis(match)
+            }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(6) })
+        }
+        actions.addView(secondaryButton("›") {
+            if (oraclePicks.isNotEmpty()) oracleSelect((index + 1) % oraclePicks.size)
+        }.apply { contentDescription = "Match suivant" }, LinearLayout.LayoutParams(dp(48), dp(48)).apply { leftMargin = dp(6) })
+        reading.addView(actions, fullWidth().also { it.topMargin = dp(12) })
+    }
+
+    private fun oracleSettingsText(): String {
+        val s = lastCouponSettings
+        val count = s.optInt("count", 3).coerceIn(1, 10)
+        val risk = when (s.optInt("risk_threshold", 55)) {
+            70 -> "Super Safe 70 %"
+            40 -> "Agressif 40 %"
+            else -> "Safe 55 %"
+        }
+        val market = s.optString("market").ifBlank { "Jouables ≥1.50" }
+        return "$count match${if (count > 1) "s" else ""} · $risk · $market — Réglages ›"
+    }
+
+    /** L'orbe reprend les derniers réglages du générateur, validés comme le formulaire. */
+    private fun oracleGenerate() {
+        if (!hasSession()) {
+            showLogin("Connectez-vous pour générer un coupon.")
+            return
+        }
+        val s = lastCouponSettings
+        val world = feedWorld
+        val sameWorld = s.optString("world") == world
+        val families = setOf("Toutes", "Penalty", "Highscore", "Rush", "Classic")
+        val markets = setOf("Jouables ≥1.50", "Auto", "1X2", "Over / Under", "Pair / Impair", "Score exact",
+            "Double chance", "Total individuel domicile", "Total individuel extérieur", "Les deux marquent", "Handicap")
+        val autoTypes = setOf("Automatique (meilleure valeur)", "Vainqueur 1X2", "Double chance", "Total de buts",
+            "Total individuel domicile", "Total individuel extérieur", "Pair / Impair", "Les deux marquent", "Handicap", "Score exact")
+        val virtualEngine = s.optString("virtual_engine").takeIf { it in listOf("old", "auto", "oracxpred", "master", "pitch", "solana") } ?: "auto"
+        val leagues = JSONArray()
+        if (world == "real" && sameWorld) s.optJSONArray("leagues")?.let { saved ->
+            for (i in 0 until saved.length()) saved.optString(i).trim().takeIf { it.isNotEmpty() }?.let { leagues.put(it) }
+        }
+        val payload = JSONObject()
+            .put("league", if (world == "fifa" && sameWorld) s.optString("league").takeIf { it in families } ?: "Toutes" else "Toutes")
+            .put("leagues", leagues)
+            .put("market", s.optString("market").takeIf { it in markets } ?: "Jouables ≥1.50")
+            .put("auto_type", s.optString("auto_type").takeIf { it in autoTypes } ?: "Automatique (meilleure valeur)")
+            .put("count", s.optInt("count", 3).coerceIn(1, 10))
+            .put("risk_threshold", s.optInt("risk_threshold", 55).takeIf { it in setOf(70, 55, 40) } ?: 55)
+            .put("prediction_engine", when (world) { "real" -> "calibre"; "pes" -> "pes"; else -> virtualEngine })
+            .put("world", world)
+            .put("virtual_engine", virtualEngine)
+        val generation = contentGeneration
+        val orbit = oracleOrbit
+        val launch = {
+            if (generation == contentGeneration && currentRoute == "oracle") {
+                lastCouponSettings = JSONObject(payload.toString())
+                generateCoupon(payload)
+            }
+        }
+        if (orbit == null) launch() else orbit.charge(launch)
+    }
+
+    /** Lecture d'un match : bandeau aux couleurs des camps et anneau des cotes. */
+    private fun showOracleMatch(match: JSONObject) {
+        val id = match.optString("I")
+        updateNavActive("oracle-match")
+        noteScreen("oracle-match:$id") { showOracleMatch(match) }
+        clearContent()
+        showPullHint(0f)
+        val realWorld = match.optBoolean("REAL")
+        val pesWorld = match.optBoolean("PES")
+        val status = matchStatus(match)
+        val home = match.optString("O1", "Domicile")
+        val away = match.optString("O2", "Extérieur")
+        val league = leagueOf(match)
+
+        val hero = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            minimumHeight = dp(200)
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            background = OracleHeroDrawable(PANEL, LINE, HOME_SIDE, AWAY_SIDE, GRADIENT_START, GRADIENT_END, dp(20).toFloat())
+        }
+        val leagueRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        leagueRow.addView(logoView(feedLogoUrl(match, "CHIMG", "LI", "logo_leagues"), league, 18), LinearLayout.LayoutParams(dp(18), dp(18)))
+        leagueRow.addView(label(league.uppercase(java.util.Locale.FRENCH), 10f, MUTED, bold = true).apply {
+            setPadding(dp(6), 0, 0, 0)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        })
+        leagueRow.addView(worldPill(realWorld, pesWorld), LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
+        hero.addView(leagueRow, fullWidth())
+
+        fun side(name: String, url: String): LinearLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            addView(logoView(url, name, 56), LinearLayout.LayoutParams(dp(56), dp(56)))
+            addView(label(name, 13f, WHITE, bold = true).apply {
+                gravity = Gravity.CENTER
+                maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }, fullWidth().also { it.topMargin = dp(8) })
+        }
+        val duel = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        duel.addView(side(home, feedLogoUrl(match, "O1IMG", "O1I", "logo_teams")), LinearLayout.LayoutParams(0, -2, 1f))
+        val middle = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            addView(label(feedScoreText(match, status), 24f, WHITE, bold = true).apply { gravity = Gravity.CENTER })
+            addView(statusPill(status), LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(6); gravity = Gravity.CENTER_HORIZONTAL })
+        }
+        duel.addView(middle, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(8); rightMargin = dp(8) })
+        duel.addView(side(away, feedLogoUrl(match, "O2IMG", "O2I", "logo_teams")), LinearLayout.LayoutParams(0, -2, 1f))
+        hero.addView(duel, fullWidth().also { it.topMargin = dp(16) })
+        val timing = listOf(kickoff(match.optLong("S", 0)), oracleCountdown(match)).filter(String::isNotBlank).joinToString(" · ")
+        hero.addView(label(timing, 11f, MUTED).apply { gravity = Gravity.CENTER }, fullWidth().also { it.topMargin = dp(12) })
+        content.addView(hero, fullWidth())
+        hero.riseIn(0)
+
+        val shares = oracleImplied(match)
+        if (shares != null) {
+            val card = cardColumn()
+            card.addView(label("LECTURE DES COTES", 11f, LIME, bold = true).apply { letterSpacing = 0.12f })
+            val best = shares.indices.maxByOrNull { shares[it] } ?: 0
+            val bestName = when (best) { 0 -> home; 1 -> "Match nul"; else -> away }
+            val ring = OracleRingView(this, shares, intArrayOf(HOME_SIDE, DRAW_SIDE, AWAY_SIDE), LINE, WHITE, MUTED, bestName)
+            card.addView(ring, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(10) })
+            val legend = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            listOf(Triple("1 · $home", shares[0], HOME_SIDE), Triple("X · Nul", shares[1], DRAW_SIDE), Triple("2 · $away", shares[2], AWAY_SIDE))
+                .forEachIndexed { i, (name, value, color) ->
+                    val cell = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        gravity = Gravity.CENTER_HORIZONTAL
+                        setPadding(dp(4), dp(8), dp(4), dp(8))
+                        background = softBox(10)
+                    }
+                    cell.addView(View(this).apply { background = roundedFill(color, 999) }, LinearLayout.LayoutParams(dp(18), dp(4)))
+                    cell.addView(label(oraclePercent(value), 15f, WHITE, bold = true).apply { gravity = Gravity.CENTER }, fullWidth().also { it.topMargin = dp(5) })
+                    cell.addView(label(name, 10f, MUTED).apply {
+                        gravity = Gravity.CENTER
+                        maxLines = 1
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                    }, fullWidth())
+                    legend.addView(cell, LinearLayout.LayoutParams(0, -2, 1f).apply { if (i > 0) leftMargin = dp(6) })
+                }
+            card.addView(legend, fullWidth().also { it.topMargin = dp(12) })
+            card.addView(label("Probabilités déduites des cotes 1X2 du flux, marge du bookmaker retirée. Ce n'est pas une prédiction d'un moteur : pour celle-ci, lancez l'analyse ou générez un coupon.", 11f, MUTED).withMargin(top = 10))
+            content.addView(card, fullWidth().also { it.topMargin = dp(12) })
+            card.riseIn(1)
+        } else {
+            content.addView(messageCard("Les cotes 1X2 de ce match ne sont pas disponibles dans le flux."), fullWidth().also { it.topMargin = dp(12) })
+        }
+
+        when {
+            pesWorld -> content.addView(label("Cotes du flux · probabilités Solana PES dans le coupon.", 12f, MUTED).withMargin(top = 12))
+            realWorld -> {
+                val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                actions.addView(actionButton("Analyser ce match") { showRealMatchDetail(match, includePrediction = true) }, LinearLayout.LayoutParams(0, dp(48), 1f))
+                actions.addView(secondaryButton("Détails") { showRealMatchDetail(match, includePrediction = false) }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(8) })
+                content.addView(actions, fullWidth().also { it.topMargin = dp(12) })
+            }
+            else -> {
+                val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                actions.addView(actionButton("Analyser ce match") { requestMatchAnalysis(match) }, LinearLayout.LayoutParams(0, dp(48), 1f))
+                actions.addView(secondaryButton("Détails") { showMatchDetail(match) }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(8) })
+                content.addView(actions, fullWidth().also { it.topMargin = dp(12) })
+            }
+        }
+        content.addView(secondaryButton("Retour") { restorePreviousScreen() }, fullWidth().also { it.topMargin = dp(10) })
+    }
+
+    /** Ligne de la liste « Matchs » en thème Oracle : heure, rail, carte. */
+    private fun oracleTimelineRow(match: JSONObject): View {
+        val status = matchStatus(match)
+        val realWorld = match.optBoolean("REAL")
+        val pesWorld = match.optBoolean("PES")
+        val home = match.optString("O1", "Domicile")
+        val away = match.optString("O2", "Extérieur")
+        val league = leagueOf(match)
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+
+        val timeColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.END
+            setPadding(0, dp(14), dp(4), 0)
+        }
+        val start = match.optLong("S", 0)
+        val timeText = when (status) {
+            "En direct" -> "DIRECT"
+            "Terminé" -> "FIN"
+            else -> if (start > 0) oracleClock(start * 1000) else "—"
+        }
+        timeColumn.addView(label(timeText, 13f, if (status == "En direct") LIVE_TEXT else WHITE, bold = true).apply { gravity = Gravity.END }, fullWidth())
+        if (status == "À venir") oracleCountdown(match).takeIf(String::isNotBlank)?.let {
+            timeColumn.addView(label(it, 10f, MUTED).apply { gravity = Gravity.END }, fullWidth())
+        }
+        row.addView(timeColumn, LinearLayout.LayoutParams(dp(56), -2))
+
+        val railState = when (status) {
+            "En direct" -> OracleRailView.STATE_LIVE
+            "Terminé" -> OracleRailView.STATE_FINISHED
+            else -> OracleRailView.STATE_UPCOMING
+        }
+        row.addView(OracleRailView(this, railState, LINE, LIME, LIVE_TEXT, MUTED, NAVY),
+            LinearLayout.LayoutParams(dp(18), -1))
+
+        val wrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(4), 0, 0, dp(10))
+        }
+        val card = cardColumn().apply { setPadding(dp(12), dp(10), dp(12), dp(12)) }
+        val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        head.addView(logoView(feedLogoUrl(match, "CHIMG", "LI", "logo_leagues"), league, 16), LinearLayout.LayoutParams(dp(16), dp(16)))
+        head.addView(label(league.uppercase(java.util.Locale.FRENCH), 9f, MUTED, bold = true).apply {
+            setPadding(dp(6), 0, 0, 0)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        head.addView(worldPill(realWorld, pesWorld), LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
+        card.addView(head)
+
+        val score = feedScoreText(match, status)
+        val parts = score.split(":").map(String::trim)
+        val homeGoals = if (parts.size == 2) parts[0] else ""
+        val awayGoals = if (parts.size == 2) parts[1] else ""
+        fun teamLine(name: String, url: String, goals: String): LinearLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(logoView(url, name, 22), LinearLayout.LayoutParams(dp(22), dp(22)))
+            addView(label(name, 14f, WHITE, bold = true).apply {
+                setPadding(dp(8), 0, dp(6), 0)
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            if (goals.isNotBlank()) addView(label(goals, 15f, if (status == "En direct") LIVE_TEXT else WHITE, bold = true))
+        }
+        card.addView(teamLine(home, feedLogoUrl(match, "O1IMG", "O1I", "logo_teams"), homeGoals), fullWidth().also { it.topMargin = dp(9) })
+        card.addView(teamLine(away, feedLogoUrl(match, "O2IMG", "O2I", "logo_teams"), awayGoals), fullWidth().also { it.topMargin = dp(6) })
+
+        val shares = oracleImplied(match)
+        val odds = oddsMap(match)
+        if (shares != null) {
+            card.addView(OracleSplitBar(this, shares, intArrayOf(HOME_SIDE, DRAW_SIDE, AWAY_SIDE)), fullWidth().also { it.topMargin = dp(10) })
+        }
+        if (odds.isNotEmpty()) {
+            card.addView(label(listOf(1 to "1", 2 to "X", 3 to "2").joinToString("   ") { (key, name) -> "$name ${odds[key] ?: "—"}" },
+                11f, MUTED, bold = true).withMargin(top = 6))
+        }
+        card.isClickable = true
+        card.isFocusable = true
+        card.contentDescription = "Match $home contre $away, $league, $status. Ouvrir la lecture Oracle."
+        card.setOnClickListener { showOracleMatch(match) }
+        card.tactile(0.985f)
+        wrapper.addView(card, fullWidth())
+        row.addView(wrapper, LinearLayout.LayoutParams(0, -2, 1f))
+        return row
+    }
+
     private fun showMatches(load: Boolean, force: Boolean = false, silent: Boolean = false) {
         updateNavActive("home")
         if (!silent) {
@@ -1296,6 +2002,7 @@ class MainActivity : Activity() {
             return
         }
         feedSilentInFlight = true
+        realFeedComposeView?.setRefreshing(true)
         feedStatusLabel?.text = "Actualisation…"
         val generation = contentGeneration
         executor.execute {
@@ -1303,6 +2010,7 @@ class MainActivity : Activity() {
                 .getOrElse { ApiResult(false, 0, "", it.message ?: "Erreur réseau") }
             mainHandler.post {
                 feedSilentInFlight = false
+                realFeedComposeView?.setRefreshing(false)
                 if (generation != contentGeneration) return@post
                 if (result.status == 401 && hasSession()) {
                     expireSession()
@@ -1442,7 +2150,173 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Le flux reste commun : seule cette branche de présentation est Compose.
+     * Aucun changement de collecte, de cache ou de moteur pour FIFA/PES. */
+    private fun renderRealComposeFeed(matches: JSONArray, stale: Boolean) {
+        pullBusy = false
+        feedPulling = false
+        showPullHint(0f)
+        if (realFeedComposeView == null) {
+            clearContent()
+            feedChunks = 1
+            feedScroll?.scrollTo(0, 0)
+            feedAtTop = true
+            tutorialAnchors["feed.title"] = sectionTitle("Matchs", feedWorldSubtitle())
+            addWorldSwitch()
+            val toolbar = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            feedStatusLabel = label(feedUpdatedLabel(stale, matches.length()), 12f, MUTED)
+            toolbar.addView(feedStatusLabel, LinearLayout.LayoutParams(0, -2, 1f))
+            if (isAdminAccount) toolbar.addView(
+                secondaryButton("Admin") { showAdminMenu() }, LinearLayout.LayoutParams(-2, dp(46)),
+            )
+            feedToolbar = toolbar
+            content.addView(toolbar, fullWidth().also { it.bottomMargin = dp(12) })
+            if (trialPredictionAvailable && !isAdminAccount) {
+                feedTrialBanner = trialBanner().also {
+                    content.addView(it, fullWidth().also { params -> params.bottomMargin = dp(12) })
+                }
+            }
+            val host = FrameLayout(this)
+            // Le tutoriel attend une View : ce repère transparent suit les
+            // coordonnées du premier tableau Compose, sans intercepter le toucher.
+            val firstCardAnchor = View(this).apply {
+                alpha = 0f
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            val compose = RealFeedComposeView(
+                context = this,
+                colors = RealFeedColors(PANEL, SOFT, WHITE, MUTED, LINE, LIME, PANEL, LIVE_TEXT, LIVE_BG),
+                createFilterButton = {
+                    filterButton {
+                        val rows = (0 until currentMatches.length()).mapNotNull { currentMatches.optJSONObject(it) }
+                        openFilterSheet(rows.map(::sportOf).distinct().sorted(), rows.map(::leagueOf).distinct().sorted())
+                    }
+                },
+                createLogo = { url, name, size -> logoView(url, name, size) },
+                onStatus = { index ->
+                    feedStatusFilter = index.coerceIn(0, 3)
+                    feedChunks = 1
+                    updateFilterButton()
+                    feedRenderList?.invoke()
+                },
+                onRefresh = {
+                    if (!feedSilentInFlight) showMatches(load = true, force = true, silent = true)
+                },
+                onResetFilters = {
+                    feedSportFilter = null
+                    feedStatusFilter = 0
+                    feedLeagueFilter = emptySet()
+                    feedChunks = 1
+                    updateFilterButton()
+                    feedRenderList?.invoke()
+                },
+                onAnalyze = { key -> realFeedFixtureLookup[key]?.let { showRealMatchDetail(it, includePrediction = true) } },
+                onDetails = { key -> realFeedFixtureLookup[key]?.let { showRealMatchDetail(it, includePrediction = false) } },
+                onLoadMore = {
+                    if (feedChunks * FEED_PAGE_SIZE < feedFilteredCount) {
+                        feedChunks++
+                        feedRenderList?.invoke()
+                    }
+                },
+                onFirstCardBounds = { bounds ->
+                    val params = firstCardAnchor.layoutParams as? FrameLayout.LayoutParams
+                    if (params == null || params.width != bounds.width() || params.height != bounds.height() ||
+                        params.leftMargin != bounds.left || params.topMargin != bounds.top) {
+                        firstCardAnchor.layoutParams = FrameLayout.LayoutParams(bounds.width(), bounds.height()).apply {
+                            leftMargin = bounds.left
+                            topMargin = bounds.top
+                        }
+                    }
+                },
+            ).apply { id = View.generateViewId() }
+            realFeedComposeView = compose
+            host.addView(compose, FrameLayout.LayoutParams(-1, -2))
+            host.addView(firstCardAnchor, FrameLayout.LayoutParams(1, 1))
+            content.addView(host, fullWidth())
+            // Ce repère reste dans le même hôte lors des filtres et actualisations.
+            firstCardAnchor.tag = "compose.first.card"
+            feedRenderList = {
+                updateRealComposeList()
+                if (feedFilteredCount == 0) tutorialAnchors.remove("feed.card")
+                else tutorialAnchors["feed.card"] = firstCardAnchor
+            }
+        }
+        currentMatches = matches
+        preloadVisibleLogos(matches)
+        feedLeagueLogos = (0 until matches.length()).mapNotNull { matches.optJSONObject(it) }
+            .associate { leagueOf(it) to feedLogoUrl(it, "CHIMG", "LI", "logo_leagues") }
+        feedStatusLabel?.text = feedUpdatedLabel(stale, matches.length())
+        feedRenderList?.invoke()
+        feedAutoAllowed = {
+            currentMatches.length() > 0 && feedAtTop && !feedPulling &&
+                feedSportFilter == null && feedStatusFilter == 0 && feedLeagueFilter.isEmpty() && feedChunks == 1
+        }
+        scheduleFeedAutoRefresh()
+        consumePendingTutorial()
+    }
+
+    private fun updateRealComposeList() {
+        val view = realFeedComposeView ?: return
+        val filtered = ArrayList<Pair<String, JSONObject>>()
+        val counts = IntArray(4)
+        val occurrences = HashMap<String, Int>()
+        for (i in 0 until currentMatches.length()) {
+            val match = currentMatches.optJSONObject(i) ?: continue
+            // Identité de la rencontre, jamais sa position ni son score courant.
+            // Le JSON évite les collisions de séparateurs dans les noms.
+            val identity = JSONArray(listOf(
+                match.optString("I"), match.optString("LI"), leagueOf(match), match.optLong("S", 0),
+                match.optString("O1I"), match.optString("O2I"), match.optString("O1"), match.optString("O2"),
+            )).toString()
+            val occurrence = occurrences[identity] ?: 0
+            occurrences[identity] = occurrence + 1
+            // Comptage avant filtres : un critère ne renumérote pas les doublons.
+            if (feedSportFilter != null && sportOf(match) != feedSportFilter) continue
+            if (feedLeagueFilter.isNotEmpty() && leagueOf(match) !in feedLeagueFilter) continue
+            val status = matchStatus(match)
+            counts[0]++
+            val statusIndex = when (status) { "En direct" -> 1; "À venir" -> 2; else -> 3 }
+            counts[statusIndex]++
+            when (feedStatusFilter) {
+                1 -> if (status != "En direct") continue
+                2 -> if (status != "À venir") continue
+                3 -> if (status != "Terminé") continue
+            }
+            filtered.add("$identity:$occurrence" to match)
+        }
+        feedFilteredCount = filtered.size
+        val page = filtered.take(feedChunks * FEED_PAGE_SIZE)
+        realFeedFixtureLookup = page.toMap()
+        view.submit(RealFeedPresentation(
+            fixtures = page.map { (key, match) ->
+                val status = matchStatus(match)
+                val odds = oddsMap(match)
+                RealFeedFixture(
+                    key, match.optString("O1", "Domicile"), match.optString("O2", "Extérieur"),
+                    "${leagueOf(match)} · ${sportOf(match)}", kickoff(match.optLong("S", 0)),
+                    status, feedScoreText(match, status),
+                    feedLogoUrl(match, "O1IMG", "O1I", "logo_teams"),
+                    feedLogoUrl(match, "O2IMG", "O2I", "logo_teams"),
+                    listOf(1, 2, 3).map { odds[it] ?: "—" },
+                )
+            },
+            total = filtered.size,
+            selectedStatus = feedStatusFilter,
+            statusCounts = counts.toList(),
+            refreshing = feedSilentInFlight,
+            filtersActive = activeFilterCount() > 0,
+            sourceEmpty = currentMatches.length() == 0,
+        ))
+    }
+
     private fun renderFeed(matches: JSONArray, stale: Boolean, animateEntry: Boolean = false) {
+        if (composeRealUi && feedWorld == "real") {
+            renderRealComposeFeed(matches, stale)
+            return
+        }
         clearContent()
         pullBusy = false
         feedPulling = false
@@ -1504,7 +2378,14 @@ class MainActivity : Activity() {
             }
             feedFilteredCount = filtered.size
             val pageItems = filtered.take(feedChunks * FEED_PAGE_SIZE)
-            if (isWideLayout && resources.configuration.fontScale <= 1.3f) {
+            if (oracleUi) {
+                // Disposition Oracle : ligne du temps continue, rail à gauche.
+                pageItems.forEach { match ->
+                    val row = oracleTimelineRow(match)
+                    if (cascade) row.riseIn(order++)
+                    list.addView(row, fullWidth())
+                }
+            } else if (isWideLayout && resources.configuration.fontScale <= 1.3f) {
                 pageItems.chunked(2).forEach { pair ->
                     val row = LinearLayout(this@MainActivity).apply {
                         orientation = LinearLayout.HORIZONTAL
@@ -10270,6 +11151,7 @@ class MainActivity : Activity() {
         if (path in animatedNativePaths) beginScreenTransition()
         messageDetailOpen = false
         when {
+            path == "oracle" || (path == "/" && oracleUi) -> showOracle()
             path == "/" || path == "home" -> showMatches(true)
             path == "/coupon" || path == "coupon" -> showCouponForm()
             path == "/analysis" || path == "analysis" -> showAnalysisHub()
@@ -10474,7 +11356,7 @@ class MainActivity : Activity() {
         pendingExport = null
     }
 
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
         if (requestCode == REQUEST_SAVE_GALLERY) {
@@ -10800,6 +11682,14 @@ class MainActivity : Activity() {
         contentGeneration++
         pronosticPulse?.cancel()
         pronosticPulse = null
+        realFeedComposeView?.let {
+            it.disposeComposition()
+            feedRenderList = null
+            feedFilterButton = null
+            feedFilterBadge = null
+        }
+        realFeedComposeView = null
+        realFeedFixtureLookup = emptyMap()
         content.removeAllViews()
         worldDock?.visibility = View.GONE
         feedToolbar = null
@@ -10809,19 +11699,22 @@ class MainActivity : Activity() {
     }
 
     private fun themeMode(): String = getSharedPreferences(THEME_PREFS, MODE_PRIVATE)
-        .getString(THEME_MODE_KEY, THEME_MODE_SYSTEM)
+        // Nova est l'apparence de l'application ; « Automatique » reste
+        // disponible pour suivre le mode nuit du téléphone.
+        .getString(THEME_MODE_KEY, THEME_MODE_NOVA)
         ?.takeIf { it in setOf(
-            THEME_MODE_SYSTEM, THEME_MODE_LIGHT, THEME_MODE_DARK, THEME_MODE_MARS,
-            THEME_MODE_AURORA, THEME_MODE_IVORY, THEME_MODE_SLATE,
-            THEME_MODE_FOREST, THEME_MODE_GRAPHITE
+            THEME_MODE_SYSTEM, THEME_MODE_NOVA, THEME_MODE_LIGHT, THEME_MODE_DARK,
+            THEME_MODE_MARS, THEME_MODE_AURORA, THEME_MODE_IVORY, THEME_MODE_SLATE,
+            THEME_MODE_FOREST, THEME_MODE_GRAPHITE, THEME_MODE_ORACLE, THEME_MODE_COMPOSE_REAL
         ) }
-        ?: THEME_MODE_SYSTEM
+        ?: THEME_MODE_NOVA
 
     private fun systemNightMode(): Boolean =
         (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
 
     private fun paletteForMode(mode: String): Palette = when (mode) {
+        THEME_MODE_NOVA, THEME_MODE_ORACLE, THEME_MODE_COMPOSE_REAL -> NOVA_PALETTE
         THEME_MODE_LIGHT -> LIGHT_PALETTE
         THEME_MODE_DARK -> DARK_PALETTE
         THEME_MODE_MARS -> MARS_PALETTE
@@ -10834,6 +11727,9 @@ class MainActivity : Activity() {
     }
 
     private fun themeModeLabel(): String = when (themeMode()) {
+        THEME_MODE_NOVA -> "Nova"
+        THEME_MODE_ORACLE -> "Oracle"
+        THEME_MODE_COMPOSE_REAL -> "Compose · Matchs réel"
         THEME_MODE_LIGHT -> "Clair"
         THEME_MODE_DARK -> "Sombre"
         THEME_MODE_MARS -> "Mars"
@@ -10846,7 +11742,7 @@ class MainActivity : Activity() {
     }
 
     private fun isNightMode(): Boolean = when (themeMode()) {
-        THEME_MODE_DARK, THEME_MODE_MARS, THEME_MODE_AURORA,
+        THEME_MODE_NOVA, THEME_MODE_ORACLE, THEME_MODE_COMPOSE_REAL, THEME_MODE_DARK, THEME_MODE_MARS, THEME_MODE_AURORA,
         THEME_MODE_FOREST, THEME_MODE_GRAPHITE -> true
         THEME_MODE_LIGHT, THEME_MODE_IVORY, THEME_MODE_SLATE -> false
         else -> systemNightMode()
@@ -10854,12 +11750,15 @@ class MainActivity : Activity() {
 
     private fun showThemeDialog(reopen: String) {
         val modes = arrayOf(
-            THEME_MODE_SYSTEM, THEME_MODE_LIGHT, THEME_MODE_IVORY, THEME_MODE_SLATE,
-            THEME_MODE_DARK, THEME_MODE_MARS, THEME_MODE_AURORA,
+            THEME_MODE_SYSTEM, THEME_MODE_NOVA, THEME_MODE_ORACLE, THEME_MODE_COMPOSE_REAL, THEME_MODE_LIGHT, THEME_MODE_IVORY,
+            THEME_MODE_SLATE, THEME_MODE_DARK, THEME_MODE_MARS, THEME_MODE_AURORA,
             THEME_MODE_FOREST, THEME_MODE_GRAPHITE
         )
         val labels = arrayOf(
             "Automatique · suivre le système",
+            "Nova · nuit spatiale, cyan et violet",
+            "Oracle · nouvelle disposition : orbe central, matchs en orbite",
+            "Compose · nouvelle disposition des matchs réels uniquement",
             "Clair",
             "Ivoire · papier chaud et encre verte",
             "Ardoise · gris bleuté, sobre",
@@ -10882,7 +11781,9 @@ class MainActivity : Activity() {
     private fun applyThemeMode(mode: String, reopen: String) {
         val target = paletteForMode(mode)
         getSharedPreferences(THEME_PREFS, MODE_PRIVATE).edit().putString(THEME_MODE_KEY, mode).apply()
-        if (palette === target) {
+        // Nova, Oracle et Compose partagent la palette mais pas la disposition.
+        if (palette === target && oracleUi == (mode == THEME_MODE_ORACLE) &&
+            composeRealUi == (mode == THEME_MODE_COMPOSE_REAL)) {
             // Même apparence effective : inutile de recréer l’activité, on
             // rafraîchit seulement le libellé affiché dans les menus.
             if (reopen == "profile") showMore() else showSettings()
@@ -11131,7 +12032,7 @@ class MainActivity : Activity() {
         textSize = 14f
         maxLines = 3
         gravity = Gravity.CENTER
-        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+        typeface = Typeface.create(if (novaUi) "sans-serif-condensed" else "sans-serif-medium", Typeface.BOLD)
         setTextColor(android.content.res.ColorStateList(
             arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
             intArrayOf(MUTED, palette.onGradient)
@@ -11170,7 +12071,14 @@ class MainActivity : Activity() {
         this.text = text
         textSize = size
         setTextColor(color)
-        typeface = Typeface.create(if (bold) "sans-serif-medium" else "sans-serif", if (bold) Typeface.BOLD else Typeface.NORMAL)
+        // Nova parle en condensation : les libellés gras prennent une
+        // grotesque étroite, les textes courants restent en sans-serif.
+        val family = when {
+            bold && novaUi -> "sans-serif-condensed"
+            bold -> "sans-serif-medium"
+            else -> "sans-serif"
+        }
+        typeface = Typeface.create(family, if (bold) Typeface.BOLD else Typeface.NORMAL)
     }
 
     private fun TextView.withMargin(top: Int = 0, bottom: Int = 0): TextView = apply {
@@ -11280,6 +12188,7 @@ class MainActivity : Activity() {
         refreshMessagesBadge()
         // Le flux reprend son rafraîchissement automatique au retour au premier plan.
         if (currentRoute == "home") scheduleFeedAutoRefresh()
+        else if (currentRoute == "oracle") scheduleOracleRefresh()
         // La surveillance ne mesure que le temps réellement passé à l'écran.
         presenceForeground = true
         startPresencePulse()
@@ -11302,6 +12211,7 @@ class MainActivity : Activity() {
     override fun onPause() {
         // Aucun appel réseau pendant que l'écran est en arrière-plan.
         feedAutoRunnable?.let { feedRefreshHandler.removeCallbacks(it) }
+        oracleRefreshRunnable?.let { feedRefreshHandler.removeCallbacks(it) }
         presenceForeground = false
         stopPresencePulse()
         // Le worker restaure ces cookies chiffrés pour interroger le serveur en
@@ -11312,6 +12222,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         feedAutoRunnable?.let { feedRefreshHandler.removeCallbacks(it) }
+        oracleRefreshRunnable?.let { feedRefreshHandler.removeCallbacks(it) }
         stopPresencePulse()
         (tutorialOverlay?.parent as? ViewGroup)?.removeView(tutorialOverlay)
         tutorialOverlay = null
@@ -11338,11 +12249,6 @@ class MainActivity : Activity() {
         longExecutor.shutdownNow()
         logoExecutor.shutdownNow()
         super.onDestroy()
-    }
-
-    @Deprecated("Use the system back dispatcher")
-    override fun onBackPressed() {
-        handleAppBack()
     }
 
     // ------------------------------------------------------------------
@@ -11506,7 +12412,7 @@ class MainActivity : Activity() {
         ),
         TutorialStep(
             "Profil, crédits et alertes",
-            "Votre Profil réunit les statistiques du compte, « Crédits et forfaits » pour recharger des prédictions, « Messages » pour les résultats et informations du compte, et « Paramètres et sécurité ». La rubrique Services contient l’apparence (Clair, Ivoire, Ardoise, Sombre, Mars, Aurores boréales, Forêt ou Graphite) et ce tutoriel.",
+            "Votre Profil réunit les statistiques du compte, « Crédits et forfaits » pour recharger des prédictions, « Messages » pour les résultats et informations du compte, et « Paramètres et sécurité ». La rubrique Services contient l’apparence (Nova, Clair, Ivoire, Ardoise, Sombre, Mars, Aurores boréales, Forêt ou Graphite) et ce tutoriel.",
             { tutorialAnchors["profile.account"] ?: tutorialAnchors["profile.services"] },
             { if (tutorialAnchors["profile.account"] == null) showMore() }
         ),
@@ -11932,6 +12838,16 @@ class MainActivity : Activity() {
                         cubicTo(15.5f, 13.5f, 19.5f, 15.5f, 19.5f, 21f)
                     }
                     canvas.drawPath(path, stroke)
+                }
+                "oracle" -> {
+                    // Orbe et orbite inclinée, satellite plein.
+                    canvas.drawCircle(12f, 12f, 3.2f, stroke)
+                    canvas.save()
+                    canvas.rotate(-20f, 12f, 12f)
+                    canvas.drawOval(RectF(2.5f, 7.8f, 21.5f, 16.2f), stroke)
+                    canvas.restore()
+                    val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = iconColor }
+                    canvas.drawCircle(19.4f, 8.6f, 1.7f, dot)
                 }
             }
             canvas.restore()

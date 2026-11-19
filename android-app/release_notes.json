@@ -1,4 +1,11 @@
 {
+  "1.5.69": [
+    "Nova devient l’apparence par défaut ; les anciens thèmes restent disponibles dans Apparence",
+    "L’apparence Oracle ajoute une navigation dédiée et un orbe entouré de rencontres ; elle reste au choix",
+    "L’option Compose réorganise uniquement la liste des matchs réels : équipes sur deux lignes, scores à droite, cotes 1X2 et boutons Analyser ce match et Détails du match",
+    "Tous, En direct, À venir et Terminés deviennent directement accessibles avec leurs compteurs ; les filtres et l’actualisation restent disponibles",
+    "Le rendu des listes FIFA et PES reste inchangé dans l’option Compose ; aucun moteur de pronostic n’est modifié par cette mise à jour"
+  ],
   "1.5.68": [
     "Le monde PES virtuel a maintenant un modèle : le moteur Solana PES donne la probabilité de chaque sélection, et le coupon retient la plus probable du marché choisi, payée à la cote du flux",
     "Le niveau de risque filtre quand le marché le permet ; sinon le coupon annonce le seuil réellement appliqué, au lieu de faire semblant de le tenir",

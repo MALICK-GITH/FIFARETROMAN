@@ -3,6 +3,7 @@ import java.util.Properties
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
     id("com.google.gms.google-services")
 }
 
@@ -14,6 +15,9 @@ val appVersion = Properties().apply {
 android {
     namespace = "com.oracxpred.android"
     compileSdk = 35
+    buildFeatures {
+        compose = true
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -30,6 +34,13 @@ android {
 }
 
 dependencies {
+    // Compose est disponible pour les futurs écrans, sans remplacer les vues actuelles.
+    implementation(platform("androidx.compose:compose-bom:2025.02.00"))
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.compose.ui:ui-tooling-preview")
+    implementation("androidx.activity:activity-compose:1.10.1")
+
     implementation("org.jsoup:jsoup:1.23.2")
     implementation("com.caverock:androidsvg-aar:1.4")
     implementation("androidx.work:work-runtime-ktx:2.10.0")

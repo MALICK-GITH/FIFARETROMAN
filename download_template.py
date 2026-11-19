@@ -8,7 +8,7 @@ DOWNLOAD_TEMPLATE = r'''<!doctype html>
   <link rel="apple-touch-icon" href="/static/assets/apple-touch-icon-2026.png">
   <meta name="theme-color" content="#667eea">
   <title>Application Android — ORACXPRED</title>
-  <meta name="description" content="Téléchargez l'application Android officielle ORACXPRED : matchs en direct, coupons Luna, suivi des prédictions, galerie intelligente, alertes push et neuf thèmes d'apparence.">
+  <meta name="description" content="Téléchargez l'application Android officielle ORACXPRED : matchs en direct, coupons Luna, suivi des prédictions, galerie intelligente, alertes push et apparences Nova, Oracle et Compose.">
   <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
   <style>
@@ -82,11 +82,11 @@ DOWNLOAD_TEMPLATE = r'''<!doctype html>
     <div>
       <div class="eyebrow"><i></i> Application officielle</div>
       <h1>ORACXPRED<br>dans votre poche.</h1>
-      <p>Matchs en direct, coupons Luna, suivi des prédictions, galerie intelligente, alertes push et neuf thèmes, du clair Ivoire au sombre Graphite : retrouvez tout ORACXPRED dans une application Android légère et rapide.</p>
+      <p>Matchs en direct, coupons Luna, suivi des prédictions, galerie intelligente et alertes push : choisissez Nova, Oracle ou la nouvelle disposition Compose pour les matchs réels. Les anciens thèmes restent disponibles.</p>
       <div class="meta">
         <span class="pill">Version {{ app_version }}</span>
-        <span class="pill new">Nouveau : la galerie intelligente</span>
-        <span class="pill">Android 7.0+</span>
+        <span class="pill new">Nouveau : Nova, Oracle et Compose</span>
+        <span class="pill">Android 6.0+</span>
         {% if app_size_mb %}<span class="pill">{{ app_size_mb }} Mo</span>{% endif %}
         {% if app_updated %}<span class="pill">Mise à jour {{ app_updated }}</span>{% endif %}
       </div>
@@ -112,9 +112,9 @@ DOWNLOAD_TEMPLATE = r'''<!doctype html>
         <div class="feature"><b>Suivi et galerie</b><small>Résultats des coupons et images retrouvées par équipe, ligue ou code.</small></div>
         <div class="feature"><b>Alertes push</b><small>Coups d'envoi, résultats et crédits.</small></div>
         <div class="feature"><b>Mise à jour intégrée</b><small>Téléchargement et installation depuis l'application.</small></div>
-        <div class="feature"><b>Neuf apparences</b><small>Automatique, Clair, Ivoire, Ardoise, Sombre, Mars, Aurores, Forêt et Graphite.</small></div>
+        <div class="feature"><b>Apparences au choix</b><small>Nova par défaut, Oracle et Compose pour les matchs réels, avec les anciens thèmes toujours disponibles.</small></div>
       </div>
-      <div class="status">✔ Coupon Android aligné sur le site depuis la 1.5.49 : causes affichées quand aucun choix ne sort, lignes Starz Relay lisibles et solde annoncé sans ambiguïté avant débit. Le bloc forme et contexte de la 1.5.48 reste inclus.</div>
+      <div class="status">Version {{ app_version }} : Nova et Oracle sont disponibles dans Apparence. Pour la nouvelle liste des matchs réels, choisissez Compose, puis Réel. Les moteurs de pronostic restent inchangés.</div>
     </section>
 
     {% if app_notes %}
@@ -138,7 +138,7 @@ DOWNLOAD_TEMPLATE = r'''<!doctype html>
         <div class="fact"><span>Version</span><b>{{ app_version }}</b></div>
         <div class="fact"><span>Identifiant</span><b>{{ app_package }}</b></div>
         {% if app_size_mb %}<div class="fact"><span>Taille du fichier</span><b>{{ app_size_mb }} Mo</b></div>{% endif %}
-        <div class="fact"><span>Système</span><b>Android 7.0 ou plus récent</b></div>
+        <div class="fact"><span>Système</span><b>Android 6.0 ou plus récent</b></div>
       </div>
     </section>
   </div>
