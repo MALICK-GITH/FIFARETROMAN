@@ -52,7 +52,8 @@ internal class OracleColors(
     val soft: Int,
 )
 
-/** Un match posé sur une orbite : deux logos et une légende courte. */
+/** Un match posé sur une orbite ou sur l'horizon Nexus : deux logos et une légende courte.
+ *  [edge] est la part implicite du favori (0 si les cotes manquent). Seul Nexus l'affiche. */
 internal data class OracleNode(
     val id: String,
     val home: String,
@@ -61,7 +62,21 @@ internal data class OracleNode(
     val awayLogo: String,
     val caption: String,
     val live: Boolean,
+    val edge: Float = 0f,
 )
+
+/** Surface commune à l'orbe Oracle et au prisme Nexus : mêmes matchs, même charge. */
+internal interface CouponStage {
+    var logoProvider: (String) -> Bitmap?
+    var onCoreTap: (() -> Unit)?
+    var onNodeTap: ((Int) -> Unit)?
+    var coreTitle: String
+    var coreSubtitle: String
+    var selectedIndex: Int
+    fun setNodes(list: List<OracleNode>)
+    fun charge(onDone: () -> Unit)
+    fun redraw()
+}
 
 /** Les animateurs système coupés (accessibilité) : rendu fixe, aucune boucle. */
 internal fun oracleReducedMotion(context: Context): Boolean = runCatching {
@@ -86,16 +101,16 @@ private fun initials(name: String): String {
  * simulée (taille, opacité, ordre de dessin) : les nœuds de l'arrière
  * passent derrière l'orbe, ceux de l'avant devant.
  */
-internal class OracleOrbitView(context: Context, private val colors: OracleColors) : View(context) {
+internal class OracleOrbitView(context: Context, private val colors: OracleColors) : View(context), CouponStage {
 
-    var logoProvider: (String) -> Bitmap? = { null }
-    var onCoreTap: (() -> Unit)? = null
-    var onNodeTap: ((Int) -> Unit)? = null
-    var coreTitle = "GÉNÉRER"
+    override var logoProvider: (String) -> Bitmap? = { null }
+    override var onCoreTap: (() -> Unit)? = null
+    override var onNodeTap: ((Int) -> Unit)? = null
+    override var coreTitle = "GÉNÉRER"
         set(value) { field = value; invalidate() }
-    var coreSubtitle = "le coupon"
+    override var coreSubtitle = "le coupon"
         set(value) { field = value; invalidate() }
-    var selectedIndex = -1
+    override var selectedIndex = -1
         set(value) { field = value; invalidate() }
 
     private var nodes: List<OracleNode> = emptyList()
@@ -181,7 +196,7 @@ internal class OracleOrbitView(context: Context, private val colors: OracleColor
         updateDescription()
     }
 
-    fun setNodes(list: List<OracleNode>) {
+    override fun setNodes(list: List<OracleNode>) {
         nodes = list.take(8)
         if (selectedIndex > nodes.lastIndex) selectedIndex = if (nodes.isEmpty()) -1 else 0
         updateDescription()
@@ -190,7 +205,9 @@ internal class OracleOrbitView(context: Context, private val colors: OracleColor
 
     /** Charge de l'orbe : rotation accélérée, particules aspirées, puis onde
      *  de choc. [onDone] part une seule fois, à la fin de la charge. */
-    fun charge(onDone: () -> Unit) {
+    override fun redraw() = invalidate()
+
+    override fun charge(onDone: () -> Unit) {
         if (charging) return
         charging = true
         chargeFired = false

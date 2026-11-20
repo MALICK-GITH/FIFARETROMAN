@@ -1,4 +1,11 @@
 {
+  "1.5.70": [
+    "Nexus rejoint Apparence : obsidienne, or et teal, avec un prisme central qui forge le coupon",
+    "Les matchs se posent sur un horizon devant le prisme ; un glissement change de rencontre et l’anneau du prisme montre la part implicite du favori",
+    "La disposition Nexus reprend le parcours d’Oracle — génération, lecture, ligne du temps — sans changer les moteurs ni les règles du coupon",
+    "Nova reste l’apparence par défaut ; Nexus est un choix, comme Oracle et Compose",
+    "Aucune donnée, aucun moteur et aucun seuil de risque ne sont modifiés par cette mise à jour"
+  ],
   "1.5.69": [
     "Nova devient l’apparence par défaut ; les anciens thèmes restent disponibles dans Apparence",
     "L’apparence Oracle ajoute une navigation dédiée et un orbe entouré de rencontres ; elle reste au choix",

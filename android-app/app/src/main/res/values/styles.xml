@@ -206,4 +206,22 @@
         <item name="android:windowBackground">#0C1424</item>
         <item name="android:windowAnimationStyle">@style/Animation.ORACXPRED.Card</item>
     </style>
+
+    <!-- Nexus : obsidienne, or et teal. Le prisme et l'horizon utilisent le dégradé. -->
+    <style name="Theme.ORACXPRED.Nexus" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:colorPrimary">#E8C56B</item>
+        <item name="android:colorPrimaryDark">#07060C</item>
+        <item name="android:colorAccent">#E8C56B</item>
+        <item name="android:windowBackground">#07060C</item>
+        <item name="android:statusBarColor">#07060C</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:alertDialogTheme">@style/Theme.ORACXPRED.Dialog.Nexus</item>
+    </style>
+
+    <style name="Theme.ORACXPRED.Dialog.Nexus" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#E8C56B</item>
+        <item name="android:colorPrimary">#E8C56B</item>
+        <item name="android:windowBackground">#12101C</item>
+        <item name="android:windowAnimationStyle">@style/Animation.ORACXPRED.Card</item>
+    </style>
 </resources>

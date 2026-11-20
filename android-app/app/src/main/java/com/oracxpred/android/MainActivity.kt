@@ -159,11 +159,25 @@ private const val THEME_MODE_IVORY = "ivory"
 private const val THEME_MODE_SLATE = "slate"
 private const val THEME_MODE_FOREST = "forest"
 private const val THEME_MODE_GRAPHITE = "graphite"
+// Accents inspirés du sélecteur d'apparence de la référence web. Ils ne
+// reprennent ni son nom ni ses éléments de marque : seules les palettes de
+// couleur complètent les thèmes ORACXPRED existants.
+private const val THEME_MODE_ACCENT_APP = "accent_app"
+private const val THEME_MODE_ACCENT_CYAN = "accent_cyan"
+private const val THEME_MODE_ACCENT_CARMIN = "accent_carmin"
+private const val THEME_MODE_ACCENT_ROI = "accent_roi"
+private const val THEME_MODE_ACCENT_VIOLET = "accent_violet"
+private const val THEME_MODE_ACCENT_EMERAUDE = "accent_emeraude"
+private const val THEME_MODE_ACCENT_CIEL = "accent_ciel"
+private const val THEME_MODE_ACCENT_ORANGE = "accent_orange"
+private const val THEME_MODE_ACCENT_OR = "accent_or"
+private const val THEME_MODE_ACCENT_ROSE = "accent_rose"
 // « Nova » : nuit spatiale, cyan électrique et violet. Apparence par défaut.
 private const val THEME_MODE_NOVA = "nova"
 // « Oracle » : palette Nova et nouvelle disposition (orbe central, matchs en
 // orbite, ligne du temps). Option de Profil → Apparence, jamais par défaut.
 private const val THEME_MODE_ORACLE = "oracle"
+private const val THEME_MODE_NEXUS = "nexus"
 private const val THEME_MODE_COMPOSE_REAL = "compose_real"
 private const val ORACLE_REFRESH_MS = 60_000L
 private const val TUTORIAL_DONE_KEY = "tutorial_done"
@@ -525,6 +539,71 @@ private val NOVA_PALETTE = Palette(
     onGradient = Color.rgb(6, 16, 24),         // encre sur dégradé
 )
 
+// « Nexus » : obsidienne, or et teal. Même famille de nuit que Nova, avec
+// un dégradé or → teal pour le prisme et les actions.
+private val NEXUS_PALETTE = Palette(
+    background = Color.rgb(7, 6, 12),
+    panel = Color.rgb(18, 16, 28),
+    accent = Color.rgb(232, 197, 107),
+    muted = Color.rgb(168, 158, 140),
+    text = Color.rgb(247, 242, 230),
+    border = Color.rgb(46, 40, 62),
+    field = Color.rgb(10, 9, 16),
+    softAccent = Color.rgb(28, 24, 40),
+    accentDark = Color.rgb(244, 220, 150),
+    gradientStart = Color.rgb(232, 197, 107),
+    gradientEnd = Color.rgb(46, 230, 199),
+    hint = Color.rgb(138, 128, 112),
+    success = Color.rgb(62, 224, 168),
+    warn = Color.rgb(255, 186, 92),
+    danger = Color.rgb(255, 107, 138),
+    liveBg = Color.rgb(48, 16, 28),
+    liveText = Color.rgb(255, 154, 176),
+    neutralPillBg = Color.rgb(28, 24, 38),
+    neutralPillText = Color.rgb(190, 180, 164),
+    accentPillText = Color.rgb(255, 228, 160),
+    dangerSurface = Color.rgb(42, 16, 24),
+    dangerBorder = Color.rgb(92, 36, 52),
+    ownBubble = Color.rgb(24, 28, 32),
+    ownBubbleBorder = Color.rgb(46, 70, 68),
+    disabled = Color.rgb(32, 28, 40),
+    homeSide = Color.rgb(255, 138, 154),
+    awaySide = Color.rgb(94, 232, 208),
+    drawSide = Color.rgb(232, 197, 107),
+    onGradient = Color.rgb(18, 14, 8),
+)
+
+/**
+ * Décline Nova avec un accent unique, comme le sélecteur de couleurs du site.
+ * Les surfaces et les contrastes restent inchangés, afin que les listes de
+ * matchs, statuts et alertes demeurent lisibles quelle que soit la couleur.
+ */
+private fun novaAccentPalette(color: String, onGradient: Int = Color.WHITE): Palette {
+    val accent = Color.parseColor(color)
+    return NOVA_PALETTE.copy(
+        accent = accent,
+        accentDark = accent,
+        gradientStart = accent,
+        gradientEnd = accent,
+        softAccent = Color.argb(58, Color.red(accent), Color.green(accent), Color.blue(accent)),
+        accentPillText = accent,
+        ownBubble = Color.argb(86, Color.red(accent), Color.green(accent), Color.blue(accent)),
+        ownBubbleBorder = Color.argb(132, Color.red(accent), Color.green(accent), Color.blue(accent)),
+        onGradient = onGradient,
+    )
+}
+
+private val ACCENT_APP_PALETTE = novaAccentPalette("#E11D3A")
+private val ACCENT_CYAN_PALETTE = novaAccentPalette("#1DB5CC", Color.rgb(15, 42, 48))
+private val ACCENT_CARMIN_PALETTE = novaAccentPalette("#C1122C")
+private val ACCENT_ROI_PALETTE = novaAccentPalette("#1D3FBF")
+private val ACCENT_VIOLET_PALETTE = novaAccentPalette("#7B2FF7")
+private val ACCENT_EMERAUDE_PALETTE = novaAccentPalette("#0FA968", Color.rgb(4, 21, 13))
+private val ACCENT_CIEL_PALETTE = novaAccentPalette("#3EC7F5", Color.rgb(3, 32, 43))
+private val ACCENT_ORANGE_PALETTE = novaAccentPalette("#E2610F")
+private val ACCENT_OR_PALETTE = novaAccentPalette("#E3B23C", Color.rgb(36, 26, 2))
+private val ACCENT_ROSE_PALETTE = novaAccentPalette("#F08FB4", Color.rgb(42, 13, 24))
+
 @Volatile private var palette = LIGHT_PALETTE
 
 // Signature « Nova » : libellés condensés, liseré lumineux sous l'en-tête
@@ -532,9 +611,11 @@ private val NOVA_PALETTE = Palette(
 // typographie et leurs surfaces actuelles.
 @Volatile private var novaUi = false
 
-// Disposition « Oracle » : seul l'agencement change (accueil en orbite,
-// ligne du temps des matchs). Faux pour toutes les autres apparences.
+// Disposition « Oracle » : accueil en orbite. « Nexus » reprend le même
+// parcours (génération, lecture, ligne du temps) avec le prisme.
 @Volatile private var oracleUi = false
+@Volatile private var nexusUi = false
+private val hubUi: Boolean get() = oracleUi || nexusUi
 
 // Disposition Compose strictement réservée au flux de football réel.
 @Volatile private var composeRealUi = false
@@ -656,10 +737,10 @@ class MainActivity : ComponentActivity() {
     private val screenStack = ArrayDeque<AppScreen>()
     private var restoringScreen = false
     private val tabScreens = setOf("home", "coupon", "analysis", "tracking", "profile", "oracle")
-    // Écran racine : l'orbe en disposition Oracle, le flux sinon.
-    private val rootRoute: String get() = if (oracleUi) "oracle" else "home"
+    // Écran racine : l'orbe (Oracle) ou le prisme (Nexus), le flux sinon.
+    private val rootRoute: String get() = if (hubUi) "oracle" else "home"
     private var oracleSelectedId: String? = null
-    private var oracleOrbit: OracleOrbitView? = null
+    private var oracleOrbit: CouponStage? = null
     private var oracleRefreshRunnable: Runnable? = null
     // Jeton de chargement : seule la dernière requête du flux Oracle s'applique.
     private var oracleLoadToken = 0
@@ -771,11 +852,13 @@ class MainActivity : ComponentActivity() {
         palette = paletteForMode(themeMode())
         novaUi = palette === NOVA_PALETTE
         oracleUi = themeMode() == THEME_MODE_ORACLE
+        nexusUi = themeMode() == THEME_MODE_NEXUS
         composeRealUi = themeMode() == THEME_MODE_COMPOSE_REAL
         // Le thème choisi dans Paramètres l’emporte sur celui du système ;
         // il couvre aussi la fenêtre et les dialogues, pas seulement les vues.
         when (themeMode()) {
             THEME_MODE_NOVA, THEME_MODE_ORACLE, THEME_MODE_COMPOSE_REAL -> setTheme(R.style.Theme_ORACXPRED_Nova)
+            THEME_MODE_NEXUS -> setTheme(R.style.Theme_ORACXPRED_Nexus)
             THEME_MODE_LIGHT -> setTheme(R.style.Theme_ORACXPRED_Light)
             THEME_MODE_DARK -> setTheme(R.style.Theme_ORACXPRED_Dark)
             THEME_MODE_MARS -> setTheme(R.style.Theme_ORACXPRED_Mars)
@@ -818,7 +901,7 @@ class MainActivity : ComponentActivity() {
             // secondes. Le bouton Admin et le bandeau d'essai, eux, se posent
             // dès que le rôle est connu (applyRoleToFeedChrome).
             if (homeLaunch && launchGeneration == contentGeneration && currentRoute == rootRoute) {
-                if (oracleUi) showOracle() else showMatches(load = true)
+                if (hubUi) showOracle() else showMatches(load = true)
             }
             refreshAccountRole {
                 if (reopenScreen != null) {
@@ -839,7 +922,7 @@ class MainActivity : ComponentActivity() {
             when {
                 reopenScreen != null -> showMore()
                 !launchMessageId.isNullOrBlank() -> showNotifications()
-                launchRoute.isNullOrBlank() -> if (oracleUi) showOracle() else showMatches(load = true)
+                launchRoute.isNullOrBlank() -> if (hubUi) showOracle() else showMatches(load = true)
                 else -> {
                     intent?.removeExtra(EXTRA_NOTIFICATION_ROUTE)
                     navigateNative(launchRoute)
@@ -1041,11 +1124,11 @@ class MainActivity : ComponentActivity() {
             background = GradientDrawable().apply { setColor(PANEL); cornerRadius = dp(19).toFloat(); setStroke(dp(1), LINE) }
             elevation = dp(10).toFloat()
         }
-        // Disposition Oracle : l'orbe prend la tête des onglets et remplace
-        // l'onglet Pronostics (l'orbe génère le coupon, « Réglages » ouvre le
-        // formulaire complet). Cinq onglets dans les deux cas.
-        val navItemsSpec = if (oracleUi) listOf(
-            Triple("oracle", "◉", "Oracle"), Triple("home", "▦", "Matchs"),
+        // Disposition Oracle ou Nexus : le hub prend la tête des onglets et
+        // remplace l'onglet Pronostics (le prisme ou l'orbe génère le coupon,
+        // « Réglages » ouvre le formulaire complet). Cinq onglets dans les deux cas.
+        val navItemsSpec = if (hubUi) listOf(
+            Triple("oracle", "◉", if (nexusUi) "Nexus" else "Oracle"), Triple("home", "▦", "Matchs"),
             Triple("analysis", "◎", "Analyses"), Triple("tracking", "⌁", "Suivi"),
             Triple("profile", "●", "Profil")
         ) else listOf(
@@ -1192,7 +1275,7 @@ class MainActivity : ComponentActivity() {
                 restoringScreen = false
             }
         } else if (screenStack.lastOrNull()?.key != rootRoute) {
-            if (oracleUi) showOracle() else showMatches(load = true)
+            if (hubUi) showOracle() else showMatches(load = true)
         } else {
             finish()
         }
@@ -1305,10 +1388,11 @@ class MainActivity : ComponentActivity() {
         return chip
     }
 
-    // ───────────────────────── Thème « Oracle » ─────────────────────────
-    // Disposition optionnelle : orbe central qui génère le coupon, matchs en
-    // orbite, lecture du match choisi. Les données, les moteurs et les règles
-    // de génération restent ceux de l'application ; seule la mise en page change.
+    // ─────────────────── Thèmes « Oracle » et « Nexus » ───────────────────
+    // Dispositions optionnelles : orbe central (Oracle) ou prisme (Nexus) qui
+    // génère le coupon, matchs en orbite ou sur l'horizon, lecture du match
+    // choisi. Les données, les moteurs et les règles de génération restent
+    // ceux de l'application ; seules la mise en page et la palette changent.
 
     private fun oracleColors(): OracleColors = OracleColors(
         NAVY, PANEL, WHITE, MUTED, LINE, LIME, GRADIENT_START, GRADIENT_END,
@@ -1369,6 +1453,15 @@ class MainActivity : ComponentActivity() {
         val live = status == "En direct"
         val caption = if (live) feedScoreText(match, status).let { if (it == "VS") "DIRECT" else it }
             else match.optLong("S", 0).takeIf { it > 0 }?.let { oracleClock(it * 1000) } ?: "À VENIR"
+        // Part implicite du favori : les cotes 1X2 normalisées. Elle alimente
+        // l'anneau du prisme Nexus ; Oracle l'ignore.
+        val odds = oddsMap(match)
+        val prices = listOf(1, 2, 3).mapNotNull { key ->
+            odds[key]?.replace(',', '.')?.trim()?.toDoubleOrNull()?.takeIf { it > 1.0 }
+        }
+        val implied = prices.map { 1.0 / it }
+        val edge = implied.sum().takeIf { it > 0.0 }
+            ?.let { total -> implied.max() / total } ?: 0.0
         return OracleNode(
             id = match.optString("I"),
             home = match.optString("O1", "Domicile"),
@@ -1376,7 +1469,8 @@ class MainActivity : ComponentActivity() {
             homeLogo = feedLogoUrl(match, "O1IMG", "O1I", "logo_teams"),
             awayLogo = feedLogoUrl(match, "O2IMG", "O2I", "logo_teams"),
             caption = caption,
-            live = live
+            live = live,
+            edge = edge.toFloat().coerceIn(0f, 1f)
         )
     }
 
@@ -1398,7 +1492,7 @@ class MainActivity : ComponentActivity() {
                     if (bitmap != null) {
                         logoFailed.remove(url)
                         logoCache.put(url, bitmap)
-                        mainHandler.post { oracleOrbit?.invalidate() }
+                        mainHandler.post { oracleOrbit?.redraw() }
                     } else logoFailed.add(url)
                 } finally {
                     logoPending.remove(url)
@@ -1516,13 +1610,14 @@ class MainActivity : ComponentActivity() {
         if (matches == null) return "Lecture du flux…"
         val count = oraclePicks.size
         val stamp = oracleClock(feedCacheAt)
-        val base = if (count == 0) "Aucun match en orbite" else "$count match${if (count > 1) "s" else ""} en orbite"
+        val base = if (count == 0) "Aucun match ${if (nexusUi) "sur l'horizon" else "en orbite"}"
+            else "$count match${if (count > 1) "s" else ""} ${if (nexusUi) "sur l'horizon" else "en orbite"}"
         return "$base · ${if (feedCacheStale) "flux en cache" else "actualisé"} à $stamp"
     }
 
     private fun renderOracle(matches: JSONArray?, failure: String? = null) {
         val generation = contentGeneration
-        content.addView(label("L'ORACLE · ${oracleWorldName().uppercase(java.util.Locale.FRENCH)}", 11f, LIME, bold = true).apply {
+        content.addView(label("${if (nexusUi) "NEXUS" else "L'ORACLE"} · ${oracleWorldName().uppercase(java.util.Locale.FRENCH)}", 11f, LIME, bold = true).apply {
             letterSpacing = 0.14f
         }, fullWidth())
         oraclePicks = if (matches == null) emptyList() else oracleCandidates(matches)
@@ -1536,7 +1631,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         if (matches == null) {
-            content.addView(label("L'orbe se charge…", 14f, MUTED).withMargin(top = 18))
+            content.addView(label(if (nexusUi) "Le prisme se charge…" else "L'orbe se charge…", 14f, MUTED).withMargin(top = 18))
             return
         }
         if (oraclePicks.isEmpty()) {
@@ -1547,13 +1642,14 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        val orbit = OracleOrbitView(this, oracleColors()).apply {
+        val stage: CouponStage = if (nexusUi) NexusStageView(this, oracleColors()) else OracleOrbitView(this, oracleColors())
+        val orbit = stage.apply {
             logoProvider = { url -> logoCache.get(url) }
             onCoreTap = { oracleGenerate() }
             onNodeTap = { index -> oracleSelect(index) }
         }
         oracleOrbit = orbit
-        content.addView(orbit, fullWidth().also { it.topMargin = dp(6) })
+        content.addView(orbit as View, fullWidth().also { it.topMargin = dp(6) })
         val nodes = oraclePicks.map(::oracleNode)
         orbit.setNodes(nodes)
         orbit.selectedIndex = oraclePicks.indexOfFirst { it.optString("I") == oracleSelectedId }.coerceAtLeast(0)
@@ -1582,12 +1678,16 @@ class MainActivity : ComponentActivity() {
         }
         oracleSettingsLine = settings
         content.addView(settings, fullWidth().also { it.topMargin = dp(10) })
-        content.addView(label("Touchez l'orbe pour générer le coupon avec ces réglages, ou un match en orbite pour le lire.", 11f, MUTED).apply {
+        content.addView(label(
+            if (nexusUi) "Touchez le prisme pour forger le coupon avec ces réglages, ou un match sur l'horizon pour le lire."
+            else "Touchez l'orbe pour générer le coupon avec ces réglages, ou un match en orbite pour le lire.",
+            11f, MUTED
+        ).apply {
             gravity = Gravity.CENTER
         }.withMargin(top = 8, bottom = 6))
     }
 
-    /** Actualisation sur place : l'orbe garde son animation et sa sélection. */
+    /** Actualisation sur place : la scène garde son animation et sa sélection. */
     private fun updateOracle(matches: JSONArray) {
         val orbit = oracleOrbit ?: return
         oraclePicks = oracleCandidates(matches)
@@ -2378,8 +2478,8 @@ class MainActivity : ComponentActivity() {
             }
             feedFilteredCount = filtered.size
             val pageItems = filtered.take(feedChunks * FEED_PAGE_SIZE)
-            if (oracleUi) {
-                // Disposition Oracle : ligne du temps continue, rail à gauche.
+            if (hubUi) {
+                // Disposition Oracle ou Nexus : ligne du temps continue, rail à gauche.
                 pageItems.forEach { match ->
                     val row = oracleTimelineRow(match)
                     if (cascade) row.riseIn(order++)
@@ -11151,7 +11251,7 @@ class MainActivity : ComponentActivity() {
         if (path in animatedNativePaths) beginScreenTransition()
         messageDetailOpen = false
         when {
-            path == "oracle" || (path == "/" && oracleUi) -> showOracle()
+            path == "oracle" || (path == "/" && hubUi) -> showOracle()
             path == "/" || path == "home" -> showMatches(true)
             path == "/coupon" || path == "coupon" -> showCouponForm()
             path == "/analysis" || path == "analysis" -> showAnalysisHub()
@@ -11705,7 +11805,12 @@ class MainActivity : ComponentActivity() {
         ?.takeIf { it in setOf(
             THEME_MODE_SYSTEM, THEME_MODE_NOVA, THEME_MODE_LIGHT, THEME_MODE_DARK,
             THEME_MODE_MARS, THEME_MODE_AURORA, THEME_MODE_IVORY, THEME_MODE_SLATE,
-            THEME_MODE_FOREST, THEME_MODE_GRAPHITE, THEME_MODE_ORACLE, THEME_MODE_COMPOSE_REAL
+            THEME_MODE_FOREST, THEME_MODE_GRAPHITE, THEME_MODE_ORACLE, THEME_MODE_NEXUS,
+            THEME_MODE_COMPOSE_REAL,
+            THEME_MODE_ACCENT_APP, THEME_MODE_ACCENT_CYAN, THEME_MODE_ACCENT_CARMIN,
+            THEME_MODE_ACCENT_ROI, THEME_MODE_ACCENT_VIOLET, THEME_MODE_ACCENT_EMERAUDE,
+            THEME_MODE_ACCENT_CIEL, THEME_MODE_ACCENT_ORANGE, THEME_MODE_ACCENT_OR,
+            THEME_MODE_ACCENT_ROSE
         ) }
         ?: THEME_MODE_NOVA
 
@@ -11715,6 +11820,7 @@ class MainActivity : ComponentActivity() {
 
     private fun paletteForMode(mode: String): Palette = when (mode) {
         THEME_MODE_NOVA, THEME_MODE_ORACLE, THEME_MODE_COMPOSE_REAL -> NOVA_PALETTE
+        THEME_MODE_NEXUS -> NEXUS_PALETTE
         THEME_MODE_LIGHT -> LIGHT_PALETTE
         THEME_MODE_DARK -> DARK_PALETTE
         THEME_MODE_MARS -> MARS_PALETTE
@@ -11723,12 +11829,23 @@ class MainActivity : ComponentActivity() {
         THEME_MODE_SLATE -> SLATE_PALETTE
         THEME_MODE_FOREST -> FOREST_PALETTE
         THEME_MODE_GRAPHITE -> GRAPHITE_PALETTE
+        THEME_MODE_ACCENT_APP -> ACCENT_APP_PALETTE
+        THEME_MODE_ACCENT_CYAN -> ACCENT_CYAN_PALETTE
+        THEME_MODE_ACCENT_CARMIN -> ACCENT_CARMIN_PALETTE
+        THEME_MODE_ACCENT_ROI -> ACCENT_ROI_PALETTE
+        THEME_MODE_ACCENT_VIOLET -> ACCENT_VIOLET_PALETTE
+        THEME_MODE_ACCENT_EMERAUDE -> ACCENT_EMERAUDE_PALETTE
+        THEME_MODE_ACCENT_CIEL -> ACCENT_CIEL_PALETTE
+        THEME_MODE_ACCENT_ORANGE -> ACCENT_ORANGE_PALETTE
+        THEME_MODE_ACCENT_OR -> ACCENT_OR_PALETTE
+        THEME_MODE_ACCENT_ROSE -> ACCENT_ROSE_PALETTE
         else -> if (systemNightMode()) DARK_PALETTE else LIGHT_PALETTE
     }
 
     private fun themeModeLabel(): String = when (themeMode()) {
         THEME_MODE_NOVA -> "Nova"
         THEME_MODE_ORACLE -> "Oracle"
+        THEME_MODE_NEXUS -> "Nexus"
         THEME_MODE_COMPOSE_REAL -> "Compose · Matchs réel"
         THEME_MODE_LIGHT -> "Clair"
         THEME_MODE_DARK -> "Sombre"
@@ -11738,26 +11855,44 @@ class MainActivity : ComponentActivity() {
         THEME_MODE_SLATE -> "Ardoise"
         THEME_MODE_FOREST -> "Forêt"
         THEME_MODE_GRAPHITE -> "Graphite"
+        THEME_MODE_ACCENT_APP -> "Accent rouge"
+        THEME_MODE_ACCENT_CYAN -> "Accent cyan"
+        THEME_MODE_ACCENT_CARMIN -> "Accent carmin"
+        THEME_MODE_ACCENT_ROI -> "Accent bleu roi"
+        THEME_MODE_ACCENT_VIOLET -> "Accent violet"
+        THEME_MODE_ACCENT_EMERAUDE -> "Accent émeraude"
+        THEME_MODE_ACCENT_CIEL -> "Accent ciel"
+        THEME_MODE_ACCENT_ORANGE -> "Accent orange"
+        THEME_MODE_ACCENT_OR -> "Accent or"
+        THEME_MODE_ACCENT_ROSE -> "Accent rose"
         else -> "Automatique"
     }
 
     private fun isNightMode(): Boolean = when (themeMode()) {
-        THEME_MODE_NOVA, THEME_MODE_ORACLE, THEME_MODE_COMPOSE_REAL, THEME_MODE_DARK, THEME_MODE_MARS, THEME_MODE_AURORA,
-        THEME_MODE_FOREST, THEME_MODE_GRAPHITE -> true
+        THEME_MODE_NOVA, THEME_MODE_ORACLE, THEME_MODE_NEXUS, THEME_MODE_COMPOSE_REAL, THEME_MODE_DARK, THEME_MODE_MARS, THEME_MODE_AURORA,
+        THEME_MODE_FOREST, THEME_MODE_GRAPHITE, THEME_MODE_ACCENT_APP, THEME_MODE_ACCENT_CYAN,
+        THEME_MODE_ACCENT_CARMIN, THEME_MODE_ACCENT_ROI, THEME_MODE_ACCENT_VIOLET,
+        THEME_MODE_ACCENT_EMERAUDE, THEME_MODE_ACCENT_CIEL, THEME_MODE_ACCENT_ORANGE,
+        THEME_MODE_ACCENT_OR, THEME_MODE_ACCENT_ROSE -> true
         THEME_MODE_LIGHT, THEME_MODE_IVORY, THEME_MODE_SLATE -> false
         else -> systemNightMode()
     }
 
     private fun showThemeDialog(reopen: String) {
         val modes = arrayOf(
-            THEME_MODE_SYSTEM, THEME_MODE_NOVA, THEME_MODE_ORACLE, THEME_MODE_COMPOSE_REAL, THEME_MODE_LIGHT, THEME_MODE_IVORY,
+            THEME_MODE_SYSTEM, THEME_MODE_NOVA, THEME_MODE_ORACLE, THEME_MODE_NEXUS, THEME_MODE_COMPOSE_REAL, THEME_MODE_LIGHT, THEME_MODE_IVORY,
             THEME_MODE_SLATE, THEME_MODE_DARK, THEME_MODE_MARS, THEME_MODE_AURORA,
-            THEME_MODE_FOREST, THEME_MODE_GRAPHITE
+            THEME_MODE_FOREST, THEME_MODE_GRAPHITE,
+            THEME_MODE_ACCENT_APP, THEME_MODE_ACCENT_CYAN, THEME_MODE_ACCENT_CARMIN,
+            THEME_MODE_ACCENT_ROI, THEME_MODE_ACCENT_VIOLET, THEME_MODE_ACCENT_EMERAUDE,
+            THEME_MODE_ACCENT_CIEL, THEME_MODE_ACCENT_ORANGE, THEME_MODE_ACCENT_OR,
+            THEME_MODE_ACCENT_ROSE
         )
         val labels = arrayOf(
             "Automatique · suivre le système",
             "Nova · nuit spatiale, cyan et violet",
             "Oracle · nouvelle disposition : orbe central, matchs en orbite",
+            "Nexus · prisme central, obsidienne, or et teal",
             "Compose · nouvelle disposition des matchs réels uniquement",
             "Clair",
             "Ivoire · papier chaud et encre verte",
@@ -11766,7 +11901,17 @@ class MainActivity : ComponentActivity() {
             "Mars · sable, rouille et ciel poussiéreux",
             "Aurores boréales · cyan, vert et violet",
             "Forêt · sous-bois, cuivre et canopée",
-            "Graphite · monochrome, accents blancs"
+            "Graphite · monochrome, accents blancs",
+            "Accent rouge · énergie et alertes",
+            "Accent cyan · moderne et contrasté",
+            "Accent carmin · rouge profond",
+            "Accent bleu roi · institutionnel",
+            "Accent violet · créatif et vif",
+            "Accent émeraude · calme et réussite",
+            "Accent ciel · lumineux et frais",
+            "Accent orange · chaleureux et dynamique",
+            "Accent or · premium et élégant",
+            "Accent rose · doux et affirmé"
         )
         AlertDialog.Builder(this)
             .setTitle("Apparence")
@@ -11783,6 +11928,7 @@ class MainActivity : ComponentActivity() {
         getSharedPreferences(THEME_PREFS, MODE_PRIVATE).edit().putString(THEME_MODE_KEY, mode).apply()
         // Nova, Oracle et Compose partagent la palette mais pas la disposition.
         if (palette === target && oracleUi == (mode == THEME_MODE_ORACLE) &&
+            nexusUi == (mode == THEME_MODE_NEXUS) &&
             composeRealUi == (mode == THEME_MODE_COMPOSE_REAL)) {
             // Même apparence effective : inutile de recréer l’activité, on
             // rafraîchit seulement le libellé affiché dans les menus.
