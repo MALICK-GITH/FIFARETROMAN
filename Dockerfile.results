@@ -1,0 +1,9 @@
+# Collecte et validation dans Docker ; règlement/notifications sur le serveur.
+FROM python:3.12-slim
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+WORKDIR /app
+# Liste explicite : ni .env, ni base, ni Firebase, ni clé Patterno embarquée.
+COPY coupon_results_worker.py ./
+COPY veritas/__init__.py veritas/collector.py veritas/resolver.py veritas/starz_results.py ./veritas/
+USER 10001:10001
+CMD ["python", "coupon_results_worker.py"]

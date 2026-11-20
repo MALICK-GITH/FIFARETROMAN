@@ -1,0 +1,42 @@
+# Préparation locale uniquement ; rien n'est lancé par la création de ce fichier.
+# Fournir l'URL du serveur où les nouvelles routes auront été déployées et
+# le chemin d'un fichier contenant seulement le secret cron (jamais le .env).
+services:
+  coupon-results:
+    build:
+      context: .
+      dockerfile: Dockerfile.results
+    init: true
+    restart: unless-stopped
+    environment:
+      COUPON_RESULTS_SERVER_URL: ${COUPON_RESULTS_SERVER_URL:?URL HTTPS du serveur requise}
+      TRACKING_CRON_SECRET_FILE: /run/secrets/tracking_cron_secret
+      COUPON_RESULTS_INTERVAL: ${COUPON_RESULTS_INTERVAL:-60}
+      COUPON_RESULTS_WINDOW_OFFSET: ${COUPON_RESULTS_WINDOW_OFFSET:--1200}
+    secrets:
+      - tracking_cron_secret
+    read_only: true
+    tmpfs:
+      - /tmp:size=4m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 32
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,time; from pathlib import Path; p=Path('/tmp/coupon-results-heartbeat'); raise SystemExit(0 if p.exists() and time.time()-p.stat().st_mtime < max(180,3*int(os.environ.get('COUPON_RESULTS_INTERVAL','60'))) else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 90s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: 5m
+        max-file: "2"
+secrets:
+  tracking_cron_secret:
+    file: ${COUPON_RESULTS_SECRET_FILE:?Chemin du fichier du secret cron requis}

@@ -1,0 +1,11 @@
+# Contexte fermé par défaut, même avant les COPY.
+**
+!Dockerfile.results
+!Dockerfile.results.dockerignore
+!coupon_results_worker.py
+!veritas/
+veritas/**
+!veritas/__init__.py
+!veritas/collector.py
+!veritas/resolver.py
+!veritas/starz_results.py

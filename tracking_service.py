@@ -442,8 +442,13 @@ def _announce_remaining_checks(coupon, picks, statuses, pending_pushes=None):
         })
 
 
-def _refresh_coupons(pending_pushes=None, touched=None):
-    for coupon in TrackingCoupon.query.all():
+def _refresh_coupons(pending_pushes=None, touched=None, coupon_ids=None):
+    # Le collecteur réel ne recalcule que ses coupons ; les appels existants
+    # gardent exactement leur périmètre historique quand coupon_ids est absent.
+    query = TrackingCoupon.query
+    if coupon_ids is not None:
+        query = query.filter(TrackingCoupon.id.in_(set(coupon_ids)))
+    for coupon in query.all():
         previous_status = coupon.status
         coupon_picks = list(coupon.picks.all())
         statuses = [pick.status for pick in coupon_picks]

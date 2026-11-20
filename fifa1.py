@@ -124,8 +124,10 @@ limiter = Limiter(
 _TRACKING_SYNC_LOCK = threading.Lock()
 from admin_ui import install_admin_ui
 install_admin_ui(app)
-from cron_routes import register_cron_routes
+from cron_routes import register_cron_routes, verify_cron_secret
 register_cron_routes(app)
+from coupon_results_routes import register_coupon_results_routes
+register_coupon_results_routes(app, verify_cron_secret)
 app.config["SQLALCHEMY_DATABASE_URI"] = os.getenv("DATABASE_URL", "sqlite:///oracxpred.db")
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
 if not app.config["SQLALCHEMY_DATABASE_URI"].startswith("sqlite"):
