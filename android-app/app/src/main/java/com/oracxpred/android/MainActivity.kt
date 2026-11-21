@@ -3179,7 +3179,7 @@ class MainActivity : ComponentActivity() {
 
     private fun statusPill(status: String): TextView {
         val (background, foreground) = when (status) {
-            "En direct" -> LIVE_BG to LIVE_TEXT
+            "En direct" -> if (nexusUi) palette.softAccent to GRADIENT_END else LIVE_BG to LIVE_TEXT
             "Terminé" -> palette.neutralPillBg to palette.neutralPillText
             else -> SOFT_PURPLE to palette.accentPillText
         }

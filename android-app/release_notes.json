@@ -1,4 +1,8 @@
 {
+  "1.5.72": [
+    "La pastille « En direct » de Nexus passe au teal, en cohérence avec le prisme et la ligne du temps",
+    "Aucune autre modification : les moteurs, les données et les seuils de risque restent identiques"
+  ],
   "1.5.71": [
     "Nexus gagne un prisme de verre : ombre, facettes 3D, arête lumineuse et rais réfractés or → teal",
     "La grille d’horizon converge vers le prisme, les nœuds affichent la cote 1X2 du match actif et la part implicite du favori",
