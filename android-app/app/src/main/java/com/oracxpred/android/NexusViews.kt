@@ -115,6 +115,7 @@ internal class NexusStageView(context: Context, private val colors: OracleColors
         fontFeatureSettings = "tnum"
     }
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val layerPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val hex = Path()
     private val facetPath = Path()
     private val ribbon = Path()
@@ -445,7 +446,7 @@ internal class NexusStageView(context: Context, private val colors: OracleColors
         }
         layoutNodes()
 
-        staticLayer?.let { canvas.drawBitmap(it, 0f, 0f, bitmapPaint) } ?: drawWash(canvas)
+        staticLayer?.let { canvas.drawBitmap(it, 0f, 0f, layerPaint) } ?: drawWash(canvas)
         drawRibbons(canvas)
         drawDust(canvas, chargeP)
         if (nodes.isEmpty()) {

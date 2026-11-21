@@ -1,4 +1,8 @@
 {
+  "1.5.73": [
+    "Le fond du prisme garde sa luminosité pendant le chargement des logos, au lieu de s’assombrir",
+    "Aucune autre modification : les moteurs, les données et les seuils de risque restent identiques"
+  ],
   "1.5.72": [
     "La pastille « En direct » de Nexus passe au teal, en cohérence avec le prisme et la ligne du temps",
     "Aucune autre modification : les moteurs, les données et les seuils de risque restent identiques"
