@@ -178,7 +178,11 @@ private const val THEME_MODE_NOVA = "nova"
 // orbite, ligne du temps). Option de Profil → Apparence, jamais par défaut.
 private const val THEME_MODE_ORACLE = "oracle"
 private const val THEME_MODE_NEXUS = "nexus"
+// Même scène que Nexus, sur parchemin : or foncé, teal profond, encre brune.
+private const val THEME_MODE_NEXUS_IVORY = "nexus_ivory"
 private const val THEME_MODE_COMPOSE_REAL = "compose_real"
+private const val NEXUS_ONBOARDING_KEY = "nexus_onboarding_v1"
+private const val ORACLE_SELECTION_KEY = "oracle_selected_id"
 private const val ORACLE_REFRESH_MS = 60_000L
 private const val TUTORIAL_DONE_KEY = "tutorial_done"
 private const val TUTORIAL_STEP_KEY = "tutorial_step"
@@ -573,6 +577,42 @@ private val NEXUS_PALETTE = Palette(
     onGradient = Color.rgb(18, 14, 8),
 )
 
+// « Nexus Ivoire » : la même scène, posée sur du parchemin. L'or s'assombrit
+// pour rester lisible sur clair, le teal devient profond, et l'encre brune
+// remplace le blanc. Aucune inversion automatique : les contrastes sont
+// choisis à la main.
+private val NEXUS_IVORY_PALETTE = Palette(
+    background = Color.rgb(244, 239, 227),
+    panel = Color.rgb(255, 251, 241),
+    accent = Color.rgb(154, 123, 46),
+    muted = Color.rgb(110, 100, 85),
+    text = Color.rgb(26, 23, 18),
+    border = Color.rgb(220, 209, 187),
+    field = Color.rgb(239, 231, 214),
+    softAccent = Color.rgb(231, 220, 198),
+    accentDark = Color.rgb(122, 95, 34),
+    gradientStart = Color.rgb(154, 123, 46),
+    gradientEnd = Color.rgb(15, 127, 112),
+    hint = Color.rgb(139, 127, 107),
+    success = Color.rgb(15, 127, 112),
+    warn = Color.rgb(181, 115, 26),
+    danger = Color.rgb(176, 58, 78),
+    liveBg = Color.rgb(243, 225, 226),
+    liveText = Color.rgb(15, 127, 112),
+    neutralPillBg = Color.rgb(237, 228, 210),
+    neutralPillText = Color.rgb(95, 86, 72),
+    accentPillText = Color.rgb(122, 95, 34),
+    dangerSurface = Color.rgb(247, 228, 229),
+    dangerBorder = Color.rgb(226, 185, 190),
+    ownBubble = Color.rgb(237, 241, 234),
+    ownBubbleBorder = Color.rgb(191, 212, 200),
+    disabled = Color.rgb(228, 218, 200),
+    homeSide = Color.rgb(176, 58, 78),
+    awaySide = Color.rgb(15, 127, 112),
+    drawSide = Color.rgb(154, 123, 46),
+    onGradient = Color.rgb(255, 253, 247),
+)
+
 /**
  * Décline Nova avec un accent unique, comme le sélecteur de couleurs du site.
  * Les surfaces et les contrastes restent inchangés, afin que les listes de
@@ -852,13 +892,14 @@ class MainActivity : ComponentActivity() {
         palette = paletteForMode(themeMode())
         novaUi = palette === NOVA_PALETTE
         oracleUi = themeMode() == THEME_MODE_ORACLE
-        nexusUi = themeMode() == THEME_MODE_NEXUS
+        nexusUi = themeMode() == THEME_MODE_NEXUS || themeMode() == THEME_MODE_NEXUS_IVORY
         composeRealUi = themeMode() == THEME_MODE_COMPOSE_REAL
         // Le thème choisi dans Paramètres l’emporte sur celui du système ;
         // il couvre aussi la fenêtre et les dialogues, pas seulement les vues.
         when (themeMode()) {
             THEME_MODE_NOVA, THEME_MODE_ORACLE, THEME_MODE_COMPOSE_REAL -> setTheme(R.style.Theme_ORACXPRED_Nova)
             THEME_MODE_NEXUS -> setTheme(R.style.Theme_ORACXPRED_Nexus)
+            THEME_MODE_NEXUS_IVORY -> setTheme(R.style.Theme_ORACXPRED_NexusIvoire)
             THEME_MODE_LIGHT -> setTheme(R.style.Theme_ORACXPRED_Light)
             THEME_MODE_DARK -> setTheme(R.style.Theme_ORACXPRED_Dark)
             THEME_MODE_MARS -> setTheme(R.style.Theme_ORACXPRED_Mars)
@@ -1148,7 +1189,7 @@ class MainActivity : ComponentActivity() {
                 setOnClickListener { navigateNative(route) }
                 tactile(0.94f)
             }
-            button.addView(NavIconView(this, route), LinearLayout.LayoutParams(dp(19), dp(19)))
+            button.addView(NavIconView(this, if (nexusUi && route == "oracle") "nexus" else route), LinearLayout.LayoutParams(dp(19), dp(19)))
             button.addView(label(title, 9f, MUTED, bold = true).apply { gravity = Gravity.CENTER })
             button.tag = route
             navItems[route] = button
@@ -1396,7 +1437,7 @@ class MainActivity : ComponentActivity() {
 
     private fun oracleColors(): OracleColors = OracleColors(
         NAVY, PANEL, WHITE, MUTED, LINE, LIME, GRADIENT_START, GRADIENT_END,
-        LIVE_TEXT, palette.onGradient, SOFT_PURPLE
+        LIVE_TEXT, palette.onGradient, SOFT_PURPLE, light = !isNightMode()
     )
 
     private fun oracleWorldName(world: String = feedWorld): String = when (world) {
@@ -1454,14 +1495,16 @@ class MainActivity : ComponentActivity() {
         val caption = if (live) feedScoreText(match, status).let { if (it == "VS") "DIRECT" else it }
             else match.optLong("S", 0).takeIf { it > 0 }?.let { oracleClock(it * 1000) } ?: "À VENIR"
         // Part implicite du favori : les cotes 1X2 normalisées. Elle alimente
-        // l'anneau du prisme Nexus ; Oracle l'ignore.
+        // l'anneau du prisme Nexus ; Oracle l'ignore. La marge du bookmaker est
+        // retirée par la normalisation, et zéro signale des cotes manquantes.
         val odds = oddsMap(match)
         val prices = listOf(1, 2, 3).mapNotNull { key ->
             odds[key]?.replace(',', '.')?.trim()?.toDoubleOrNull()?.takeIf { it > 1.0 }
         }
-        val implied = prices.map { 1.0 / it }
-        val edge = implied.sum().takeIf { it > 0.0 }
-            ?.let { total -> implied.max() / total } ?: 0.0
+        val edge = nexusFavoriteShare(prices)
+        val oddsLabel = listOf(1 to "1", 2 to "X", 3 to "2")
+            .mapNotNull { (key, name) -> odds[key]?.takeIf { it.isNotBlank() }?.let { "$name $it" } }
+            .joinToString(" · ")
         return OracleNode(
             id = match.optString("I"),
             home = match.optString("O1", "Domicile"),
@@ -1470,7 +1513,8 @@ class MainActivity : ComponentActivity() {
             awayLogo = feedLogoUrl(match, "O2IMG", "O2I", "logo_teams"),
             caption = caption,
             live = live,
-            edge = edge.toFloat().coerceIn(0f, 1f)
+            edge = edge,
+            odds = oddsLabel
         )
     }
 
@@ -1546,6 +1590,7 @@ class MainActivity : ComponentActivity() {
         feedStatusFilter = 0
         feedChunks = 1
         oracleSelectedId = null
+        rememberOracleSelection(null)
         showOracle()
     }
 
@@ -1621,6 +1666,8 @@ class MainActivity : ComponentActivity() {
             letterSpacing = 0.14f
         }, fullWidth())
         oraclePicks = if (matches == null) emptyList() else oracleCandidates(matches)
+        val totalHorizon = if (matches == null) 0 else oracleHorizonTotal(matches)
+        if (oracleSelectedId == null) oracleSelectedId = savedOracleSelection()
         val status = label(oracleStatusText(matches), 12f, MUTED).withMargin(top = 2)
         oracleStatusLabel = status
         content.addView(status)
@@ -1635,8 +1682,15 @@ class MainActivity : ComponentActivity() {
             return
         }
         if (oraclePicks.isEmpty()) {
+            // Le prisme reste visible, en veille : l'écran vide garde son identité.
+            if (nexusUi) {
+                val idle = NexusStageView(this, oracleColors())
+                oracleOrbit = idle
+                idle.setNodes(emptyList())
+                content.addView(idle, fullWidth().also { it.topMargin = dp(4) })
+            }
             content.addView(messageCard("Aucun match en direct ou à venir dans le flux ${oracleWorldName()} pour l'instant. L'écran se met à jour tout seul chaque minute."),
-                fullWidth().also { it.topMargin = dp(14) })
+                fullWidth().also { it.topMargin = dp(10) })
             content.addView(secondaryButton("Voir tous les matchs") { showMatches(load = true) },
                 fullWidth().also { it.topMargin = dp(10) })
             return
@@ -1648,24 +1702,29 @@ class MainActivity : ComponentActivity() {
             onCoreTap = { oracleGenerate() }
             onNodeTap = { index -> oracleSelect(index) }
         }
+        (orbit as? NexusStageView)?.let { nexus ->
+            nexus.totalMatches = totalHorizon
+            nexus.onNodeOpen = { index ->
+                oraclePicks.getOrNull(index)?.let { showOracleMatch(it) }
+            }
+        }
         oracleOrbit = orbit
-        content.addView(orbit as View, fullWidth().also { it.topMargin = dp(6) })
+        val stageView = orbit as View
         val nodes = oraclePicks.map(::oracleNode)
         orbit.setNodes(nodes)
         orbit.selectedIndex = oraclePicks.indexOfFirst { it.optString("I") == oracleSelectedId }.coerceAtLeast(0)
         oracleSelectedId = oraclePicks.getOrNull(orbit.selectedIndex)?.optString("I")
+        rememberOracleSelection(oracleSelectedId)
         warmOracleLogos(nodes)
 
-        val reading = cardColumn()
+        val reading = if (nexusUi) nexusCardColumn() else cardColumn()
         oracleReading = reading
-        content.addView(reading, fullWidth().also { it.topMargin = dp(8) })
         fillOracleReading()
-        reading.riseIn(1)
 
         val settings = label(oracleSettingsText(), 12f, MUTED).apply {
             gravity = Gravity.CENTER
             setPadding(dp(12), dp(12), dp(12), dp(12))
-            background = softBox(14)
+            background = if (nexusUi) nexusSoftBox(14) else softBox(14)
             isClickable = true
             isFocusable = true
             contentDescription = "Réglages du coupon : ${oracleSettingsText()}"
@@ -1677,14 +1736,59 @@ class MainActivity : ComponentActivity() {
             tactile(0.98f)
         }
         oracleSettingsLine = settings
-        content.addView(settings, fullWidth().also { it.topMargin = dp(10) })
-        content.addView(label(
-            if (nexusUi) "Touchez le prisme pour forger le coupon avec ces réglages, ou un match sur l'horizon pour le lire."
+
+        val help = label(
+            if (nexusUi) "Touchez le prisme pour forger le coupon, ou un match sur l'horizon pour le lire. Double-touchez un match pour ouvrir sa fiche. L'anneau gradué indique la part implicite du favori, calculée sur les cotes 1X2."
             else "Touchez l'orbe pour générer le coupon avec ces réglages, ou un match en orbite pour le lire.",
             11f, MUTED
-        ).apply {
-            gravity = Gravity.CENTER
-        }.withMargin(top = 8, bottom = 6))
+        ).apply { gravity = Gravity.CENTER }
+
+        // Tablette et paysage : la scène à gauche, la lecture et les réglages à
+        // droite, au lieu d'empiler quatre blocs et de repousser le prisme.
+        val wide = nexusUi && resources.configuration.screenWidthDp >= 600
+        if (wide) {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            row.addView(stageView, LinearLayout.LayoutParams(0, -2, 1.08f))
+            val right = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            right.addView(reading, fullWidth())
+            right.addView(settings, fullWidth().also { it.topMargin = dp(10) })
+            right.addView(help, fullWidth().also { it.topMargin = dp(8) })
+            row.addView(right, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(12) })
+            content.addView(row, fullWidth().also { it.topMargin = dp(6) })
+        } else {
+            content.addView(stageView, fullWidth().also { it.topMargin = dp(6) })
+            content.addView(reading, fullWidth().also { it.topMargin = dp(8) })
+            reading.riseIn(1)
+            content.addView(settings, fullWidth().also { it.topMargin = dp(10) })
+            content.addView(help.withMargin(top = 8, bottom = 6))
+        }
+        if (nexusUi) maybeShowNexusOnboarding()
+    }
+
+    /** Nombre de rencontres éligibles avant la limite des huit nœuds. */
+    private fun oracleHorizonTotal(matches: JSONArray): Int {
+        var count = 0
+        for (i in 0 until matches.length()) {
+            val match = matches.optJSONObject(i) ?: continue
+            if (matchStatus(match) == "En direct" || matchStatus(match) == "À venir") count++
+        }
+        return count
+    }
+
+    /** Première activation de Nexus : trois gestes, une seule fois. */
+    private fun maybeShowNexusOnboarding() {
+        val prefs = getSharedPreferences(THEME_PREFS, MODE_PRIVATE)
+        if (prefs.getBoolean(NEXUS_ONBOARDING_KEY, false)) return
+        prefs.edit().putBoolean(NEXUS_ONBOARDING_KEY, true).apply()
+        AlertDialog.Builder(this)
+            .setTitle("Nexus · trois gestes")
+            .setMessage(
+                "1. Glissez sur l'horizon, ou utilisez les flèches, pour changer de match.\n\n" +
+                    "2. Touchez le prisme pour forger le coupon avec vos réglages.\n\n" +
+                    "3. L'anneau gradué montre la part implicite du favori ; double-touchez un match pour ouvrir sa fiche."
+            )
+            .setPositiveButton("Forger") { _, _ -> }
+            .show()
     }
 
     /** Actualisation sur place : la scène garde son animation et sa sélection. */
@@ -1696,6 +1800,7 @@ class MainActivity : ComponentActivity() {
         val index = oraclePicks.indexOfFirst { it.optString("I") == oracleSelectedId }.coerceAtLeast(0)
         orbit.selectedIndex = index
         oracleSelectedId = oraclePicks.getOrNull(index)?.optString("I")
+        rememberOracleSelection(oracleSelectedId)
         warmOracleLogos(nodes)
         oracleStatusLabel?.text = oracleStatusText(matches)
         fillOracleReading()
@@ -1704,9 +1809,20 @@ class MainActivity : ComponentActivity() {
     private fun oracleSelect(index: Int) {
         val match = oraclePicks.getOrNull(index) ?: return
         oracleSelectedId = match.optString("I")
+        rememberOracleSelection(oracleSelectedId)
         oracleOrbit?.selectedIndex = index
         fillOracleReading()
     }
+
+    /** La sélection survit à un changement d'apparence et à un retour d'écran. */
+    private fun rememberOracleSelection(id: String?) {
+        getSharedPreferences(THEME_PREFS, MODE_PRIVATE).edit()
+            .putString(ORACLE_SELECTION_KEY, id.orEmpty()).apply()
+    }
+
+    private fun savedOracleSelection(): String? =
+        getSharedPreferences(THEME_PREFS, MODE_PRIVATE)
+            .getString(ORACLE_SELECTION_KEY, null)?.takeIf { it.isNotBlank() }
 
     /** Carte « lecture » du match choisi dans l'orbite. */
     private fun fillOracleReading() {
@@ -1722,7 +1838,10 @@ class MainActivity : ComponentActivity() {
         val league = leagueOf(match)
 
         val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        head.addView(label("${index + 1}/${oraclePicks.size} · ${league.uppercase(java.util.Locale.FRENCH)}", 10f, MUTED, bold = true).apply {
+        val horizonTotal = if (nexusUi) {
+            feedCache?.let(::oracleHorizonTotal)?.takeIf { it > oraclePicks.size } ?: oraclePicks.size
+        } else oraclePicks.size
+        head.addView(label("${index + 1}/$horizonTotal · ${league.uppercase(java.util.Locale.FRENCH)}", 10f, MUTED, bold = true).apply {
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
         }, LinearLayout.LayoutParams(0, -2, 1f))
@@ -1742,17 +1861,45 @@ class MainActivity : ComponentActivity() {
         reading.addView(label(timing, 11f, MUTED).withMargin(top = 6))
 
         val shares = oracleImplied(match)
+        val odds = oddsMap(match)
         if (shares != null) {
             reading.addView(OracleSplitBar(this, shares, intArrayOf(HOME_SIDE, DRAW_SIDE, AWAY_SIDE)),
                 fullWidth().also { it.topMargin = dp(10) })
-            reading.addView(label("1 ${oraclePercent(shares[0])} · X ${oraclePercent(shares[1])} · 2 ${oraclePercent(shares[2])} · selon les cotes", 11f, MUTED).withMargin(top = 5))
+            reading.addView(label("1 ${oraclePercent(shares[0])} · X ${oraclePercent(shares[1])} · 2 ${oraclePercent(shares[2])} · selon les cotes", 11f, MUTED)
+                .apply { fontFeatureSettings = "tnum" }.withMargin(top = 5))
+            if (nexusUi) {
+                val favoriteIndex = shares.indices.maxByOrNull { shares[it] } ?: 0
+                val favoriteName = when (favoriteIndex) {
+                    0 -> home
+                    1 -> "Match nul"
+                    else -> away
+                }
+                reading.addView(label(
+                    "Favori : $favoriteName · ${oraclePercent(shares[favoriteIndex])} (marge retirée)",
+                    12f, GRADIENT_END, bold = true
+                ).apply { fontFeatureSettings = "tnum" }.withMargin(top = 6))
+            }
+        } else if (nexusUi) {
+            reading.addView(label("Cotes indisponibles pour ce match : l'anneau du prisme reste vide.", 11f, MUTED)
+                .withMargin(top = 8))
+        }
+        if (odds.isNotEmpty()) {
+            val oddsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            listOf(1 to "1", 2 to "X", 3 to "2").forEach { (key, name) ->
+                val value = odds[key] ?: "—"
+                oddsRow.addView(label("$name $value", 12f, if (nexusUi) GRADIENT_START else MUTED, bold = true).apply {
+                    fontFeatureSettings = "tnum"
+                    setPadding(dp(8), dp(4), dp(8), dp(4))
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+            }
+            reading.addView(oddsRow, fullWidth().also { it.topMargin = dp(6) })
         }
 
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         actions.addView(secondaryButton("‹") {
             if (oraclePicks.isNotEmpty()) oracleSelect((index - 1 + oraclePicks.size) % oraclePicks.size)
         }.apply { contentDescription = "Match précédent" }, LinearLayout.LayoutParams(dp(48), dp(48)))
-        actions.addView(actionButton("Lecture Oracle") { showOracleMatch(match) },
+        actions.addView(actionButton(if (nexusUi) "Lecture Nexus" else "Lecture Oracle") { showOracleMatch(match) },
             LinearLayout.LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(6) })
         if (!pesWorld) {
             actions.addView(secondaryButton("Analyser") {
@@ -1934,6 +2081,10 @@ class MainActivity : ComponentActivity() {
         val home = match.optString("O1", "Domicile")
         val away = match.optString("O2", "Extérieur")
         val league = leagueOf(match)
+        // Nexus garde le parcours d'Oracle mais avec son propre rail : or pour
+        // les repères, teal pour le direct.
+        val hubAccent = if (nexusUi) GRADIENT_START else LIME
+        val hubLive = if (nexusUi) GRADIENT_END else LIVE_TEXT
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
 
         val timeColumn = LinearLayout(this).apply {
@@ -1947,7 +2098,7 @@ class MainActivity : ComponentActivity() {
             "Terminé" -> "FIN"
             else -> if (start > 0) oracleClock(start * 1000) else "—"
         }
-        timeColumn.addView(label(timeText, 13f, if (status == "En direct") LIVE_TEXT else WHITE, bold = true).apply { gravity = Gravity.END }, fullWidth())
+        timeColumn.addView(label(timeText, 13f, if (status == "En direct") hubLive else WHITE, bold = true).apply { gravity = Gravity.END }, fullWidth())
         if (status == "À venir") oracleCountdown(match).takeIf(String::isNotBlank)?.let {
             timeColumn.addView(label(it, 10f, MUTED).apply { gravity = Gravity.END }, fullWidth())
         }
@@ -1958,14 +2109,14 @@ class MainActivity : ComponentActivity() {
             "Terminé" -> OracleRailView.STATE_FINISHED
             else -> OracleRailView.STATE_UPCOMING
         }
-        row.addView(OracleRailView(this, railState, LINE, LIME, LIVE_TEXT, MUTED, NAVY),
+        row.addView(OracleRailView(this, railState, LINE, hubAccent, hubLive, MUTED, NAVY),
             LinearLayout.LayoutParams(dp(18), -1))
 
         val wrapper = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(4), 0, 0, dp(10))
         }
-        val card = cardColumn().apply { setPadding(dp(12), dp(10), dp(12), dp(12)) }
+        val card = (if (nexusUi) nexusCardColumn() else cardColumn()).apply { setPadding(dp(12), dp(10), dp(12), dp(12)) }
         val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         head.addView(logoView(feedLogoUrl(match, "CHIMG", "LI", "logo_leagues"), league, 16), LinearLayout.LayoutParams(dp(16), dp(16)))
         head.addView(label(league.uppercase(java.util.Locale.FRENCH), 9f, MUTED, bold = true).apply {
@@ -1989,7 +2140,7 @@ class MainActivity : ComponentActivity() {
                 maxLines = 1
                 ellipsize = android.text.TextUtils.TruncateAt.END
             }, LinearLayout.LayoutParams(0, -2, 1f))
-            if (goals.isNotBlank()) addView(label(goals, 15f, if (status == "En direct") LIVE_TEXT else WHITE, bold = true))
+            if (goals.isNotBlank()) addView(label(goals, 15f, if (status == "En direct") hubLive else WHITE, bold = true).apply { fontFeatureSettings = "tnum" })
         }
         card.addView(teamLine(home, feedLogoUrl(match, "O1IMG", "O1I", "logo_teams"), homeGoals), fullWidth().also { it.topMargin = dp(9) })
         card.addView(teamLine(away, feedLogoUrl(match, "O2IMG", "O2I", "logo_teams"), awayGoals), fullWidth().also { it.topMargin = dp(6) })
@@ -2001,11 +2152,11 @@ class MainActivity : ComponentActivity() {
         }
         if (odds.isNotEmpty()) {
             card.addView(label(listOf(1 to "1", 2 to "X", 3 to "2").joinToString("   ") { (key, name) -> "$name ${odds[key] ?: "—"}" },
-                11f, MUTED, bold = true).withMargin(top = 6))
+                11f, if (nexusUi) GRADIENT_START else MUTED, bold = true).apply { fontFeatureSettings = "tnum" }.withMargin(top = 6))
         }
         card.isClickable = true
         card.isFocusable = true
-        card.contentDescription = "Match $home contre $away, $league, $status. Ouvrir la lecture Oracle."
+        card.contentDescription = "Match $home contre $away, $league, $status. Ouvrir la lecture ${if (nexusUi) "Nexus" else "Oracle"}."
         card.setOnClickListener { showOracleMatch(match) }
         card.tactile(0.985f)
         wrapper.addView(card, fullWidth())
@@ -11806,7 +11957,7 @@ class MainActivity : ComponentActivity() {
             THEME_MODE_SYSTEM, THEME_MODE_NOVA, THEME_MODE_LIGHT, THEME_MODE_DARK,
             THEME_MODE_MARS, THEME_MODE_AURORA, THEME_MODE_IVORY, THEME_MODE_SLATE,
             THEME_MODE_FOREST, THEME_MODE_GRAPHITE, THEME_MODE_ORACLE, THEME_MODE_NEXUS,
-            THEME_MODE_COMPOSE_REAL,
+            THEME_MODE_NEXUS_IVORY, THEME_MODE_COMPOSE_REAL,
             THEME_MODE_ACCENT_APP, THEME_MODE_ACCENT_CYAN, THEME_MODE_ACCENT_CARMIN,
             THEME_MODE_ACCENT_ROI, THEME_MODE_ACCENT_VIOLET, THEME_MODE_ACCENT_EMERAUDE,
             THEME_MODE_ACCENT_CIEL, THEME_MODE_ACCENT_ORANGE, THEME_MODE_ACCENT_OR,
@@ -11821,6 +11972,7 @@ class MainActivity : ComponentActivity() {
     private fun paletteForMode(mode: String): Palette = when (mode) {
         THEME_MODE_NOVA, THEME_MODE_ORACLE, THEME_MODE_COMPOSE_REAL -> NOVA_PALETTE
         THEME_MODE_NEXUS -> NEXUS_PALETTE
+        THEME_MODE_NEXUS_IVORY -> NEXUS_IVORY_PALETTE
         THEME_MODE_LIGHT -> LIGHT_PALETTE
         THEME_MODE_DARK -> DARK_PALETTE
         THEME_MODE_MARS -> MARS_PALETTE
@@ -11846,6 +11998,7 @@ class MainActivity : ComponentActivity() {
         THEME_MODE_NOVA -> "Nova"
         THEME_MODE_ORACLE -> "Oracle"
         THEME_MODE_NEXUS -> "Nexus"
+        THEME_MODE_NEXUS_IVORY -> "Nexus Ivoire"
         THEME_MODE_COMPOSE_REAL -> "Compose · Matchs réel"
         THEME_MODE_LIGHT -> "Clair"
         THEME_MODE_DARK -> "Sombre"
@@ -11874,13 +12027,13 @@ class MainActivity : ComponentActivity() {
         THEME_MODE_ACCENT_CARMIN, THEME_MODE_ACCENT_ROI, THEME_MODE_ACCENT_VIOLET,
         THEME_MODE_ACCENT_EMERAUDE, THEME_MODE_ACCENT_CIEL, THEME_MODE_ACCENT_ORANGE,
         THEME_MODE_ACCENT_OR, THEME_MODE_ACCENT_ROSE -> true
-        THEME_MODE_LIGHT, THEME_MODE_IVORY, THEME_MODE_SLATE -> false
+        THEME_MODE_LIGHT, THEME_MODE_IVORY, THEME_MODE_SLATE, THEME_MODE_NEXUS_IVORY -> false
         else -> systemNightMode()
     }
 
     private fun showThemeDialog(reopen: String) {
         val modes = arrayOf(
-            THEME_MODE_SYSTEM, THEME_MODE_NOVA, THEME_MODE_ORACLE, THEME_MODE_NEXUS, THEME_MODE_COMPOSE_REAL, THEME_MODE_LIGHT, THEME_MODE_IVORY,
+            THEME_MODE_SYSTEM, THEME_MODE_NOVA, THEME_MODE_ORACLE, THEME_MODE_NEXUS, THEME_MODE_NEXUS_IVORY, THEME_MODE_COMPOSE_REAL, THEME_MODE_LIGHT, THEME_MODE_IVORY,
             THEME_MODE_SLATE, THEME_MODE_DARK, THEME_MODE_MARS, THEME_MODE_AURORA,
             THEME_MODE_FOREST, THEME_MODE_GRAPHITE,
             THEME_MODE_ACCENT_APP, THEME_MODE_ACCENT_CYAN, THEME_MODE_ACCENT_CARMIN,
@@ -11893,6 +12046,7 @@ class MainActivity : ComponentActivity() {
             "Nova · nuit spatiale, cyan et violet",
             "Oracle · nouvelle disposition : orbe central, matchs en orbite",
             "Nexus · prisme central, obsidienne, or et teal",
+            "Nexus Ivoire · même prisme, sur parchemin clair",
             "Compose · nouvelle disposition des matchs réels uniquement",
             "Clair",
             "Ivoire · papier chaud et encre verte",
@@ -11928,7 +12082,7 @@ class MainActivity : ComponentActivity() {
         getSharedPreferences(THEME_PREFS, MODE_PRIVATE).edit().putString(THEME_MODE_KEY, mode).apply()
         // Nova, Oracle et Compose partagent la palette mais pas la disposition.
         if (palette === target && oracleUi == (mode == THEME_MODE_ORACLE) &&
-            nexusUi == (mode == THEME_MODE_NEXUS) &&
+            nexusUi == (mode == THEME_MODE_NEXUS || mode == THEME_MODE_NEXUS_IVORY) &&
             composeRealUi == (mode == THEME_MODE_COMPOSE_REAL)) {
             // Même apparence effective : inutile de recréer l’activité, on
             // rafraîchit seulement le libellé affiché dans les menus.
@@ -11977,6 +12131,31 @@ class MainActivity : ComponentActivity() {
     private fun softBox(radius: Int): GradientDrawable = GradientDrawable().apply {
         setColor(SOFT)
         cornerRadius = dp(radius).toFloat()
+        setStroke(dp(1), LINE)
+    }
+
+    /** Coins coupés façon HUD Nexus : deux angles francs, deux arrondis. */
+    private fun nexusCorners(radius: Int): FloatArray {
+        val big = dp(radius).toFloat()
+        val cut = dp(5).toFloat()
+        // Ordre : haut-gauche, haut-droit, bas-droit, bas-gauche (x2 pour les rayons).
+        return floatArrayOf(big, big, cut, cut, big, big, cut, cut)
+    }
+
+    private fun nexusCardColumn(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(16), dp(15), dp(16), dp(15))
+        background = GradientDrawable().apply {
+            setColor(PANEL)
+            cornerRadii = nexusCorners(18)
+            setStroke(dp(1), LINE)
+        }
+        elevation = dp(2).toFloat()
+    }
+
+    private fun nexusSoftBox(radius: Int): GradientDrawable = GradientDrawable().apply {
+        setColor(SOFT)
+        cornerRadii = nexusCorners(radius)
         setStroke(dp(1), LINE)
     }
 
@@ -12994,6 +13173,27 @@ class MainActivity : ComponentActivity() {
                     canvas.restore()
                     val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = iconColor }
                     canvas.drawCircle(19.4f, 8.6f, 1.7f, dot)
+                }
+                "nexus" -> {
+                    // Prisme : triangle de verre et deux rais réfractés.
+                    val prism = Path().apply {
+                        moveTo(12f, 4.2f)
+                        lineTo(20.2f, 18.4f)
+                        lineTo(3.8f, 18.4f)
+                        close()
+                    }
+                    canvas.drawPath(prism, stroke)
+                    canvas.drawLine(7.4f, 15.6f, 12f, 9.2f, stroke)
+                    canvas.drawLine(12f, 9.2f, 16.6f, 15.6f, stroke)
+                    val ray = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        style = Paint.Style.STROKE
+                        strokeWidth = 1.2f
+                        strokeCap = Paint.Cap.ROUND
+                        color = iconColor
+                        alpha = 150
+                    }
+                    canvas.drawLine(1.5f, 21.5f, 6.4f, 16.6f, ray)
+                    canvas.drawLine(17.6f, 16.6f, 22.5f, 21.5f, ray)
                 }
             }
             canvas.restore()

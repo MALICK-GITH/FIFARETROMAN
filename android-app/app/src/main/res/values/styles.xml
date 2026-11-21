@@ -224,4 +224,22 @@
         <item name="android:windowBackground">#12101C</item>
         <item name="android:windowAnimationStyle">@style/Animation.ORACXPRED.Card</item>
     </style>
+
+    <!-- Nexus Ivoire : même prisme sur parchemin, or foncé et teal profond. -->
+    <style name="Theme.ORACXPRED.NexusIvoire" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorPrimary">#9A7B2E</item>
+        <item name="android:colorPrimaryDark">#F4EFE3</item>
+        <item name="android:colorAccent">#9A7B2E</item>
+        <item name="android:windowBackground">#F4EFE3</item>
+        <item name="android:statusBarColor">#F4EFE3</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:alertDialogTheme">@style/Theme.ORACXPRED.Dialog.NexusIvoire</item>
+    </style>
+
+    <style name="Theme.ORACXPRED.Dialog.NexusIvoire" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#9A7B2E</item>
+        <item name="android:colorPrimary">#9A7B2E</item>
+        <item name="android:windowBackground">#FFFBF1</item>
+        <item name="android:windowAnimationStyle">@style/Animation.ORACXPRED.Card</item>
+    </style>
 </resources>

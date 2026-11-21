@@ -1,4 +1,14 @@
 {
+  "1.5.71": [
+    "Nexus gagne un prisme de verre : ombre, facettes 3D, arête lumineuse et rais réfractés or → teal",
+    "La grille d’horizon converge vers le prisme, les nœuds affichent la cote 1X2 du match actif et la part implicite du favori",
+    "L’anneau du prisme est gradué et chiffré ; les cotes manquantes sont annoncées au lieu de laisser un anneau vide",
+    "Glissement, flèches du clavier, actions d’accessibilité et double appui pour ouvrir la fiche d’un match",
+    "Le prisme entre en veille après quelques secondes, avec haptique progressive pendant la forge et pulsation de confirmation",
+    "Nexus Ivoire rejoint Apparence : la même scène sur parchemin clair, or foncé et teal profond",
+    "Tablette et paysage placent le prisme à gauche, la lecture et les réglages à droite ; les cartes Nexus ont des coins coupés",
+    "Aucune donnée, aucun moteur et aucun seuil de risque ne sont modifiés par cette mise à jour"
+  ],
   "1.5.70": [
     "Nexus rejoint Apparence : obsidienne, or et teal, avec un prisme central qui forge le coupon",
     "Les matchs se posent sur un horizon devant le prisme ; un glissement change de rencontre et l’anneau du prisme montre la part implicite du favori",

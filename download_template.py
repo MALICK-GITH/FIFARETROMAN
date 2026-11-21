@@ -82,10 +82,10 @@ DOWNLOAD_TEMPLATE = r'''<!doctype html>
     <div>
       <div class="eyebrow"><i></i> Application officielle</div>
       <h1>ORACXPRED<br>dans votre poche.</h1>
-      <p>Matchs en direct, coupons Luna, suivi des prédictions, galerie intelligente et alertes push : choisissez Nova, Oracle, Nexus ou la nouvelle disposition Compose pour les matchs réels. Les anciens thèmes restent disponibles.</p>
+      <p>Matchs en direct, coupons Luna, suivi des prédictions, galerie intelligente et alertes push : choisissez Nova, Oracle, Nexus — nuit ou Ivoire — ou la disposition Compose pour les matchs réels. Les anciens thèmes restent disponibles.</p>
       <div class="meta">
         <span class="pill">Version {{ app_version }}</span>
-        <span class="pill new">Nouveau : Nexus, le prisme</span>
+        <span class="pill new">Nouveau : Nexus, le prisme de verre</span>
         <span class="pill">Android 6.0+</span>
         {% if app_size_mb %}<span class="pill">{{ app_size_mb }} Mo</span>{% endif %}
         {% if app_updated %}<span class="pill">Mise à jour {{ app_updated }}</span>{% endif %}
@@ -112,9 +112,9 @@ DOWNLOAD_TEMPLATE = r'''<!doctype html>
         <div class="feature"><b>Suivi et galerie</b><small>Résultats des coupons et images retrouvées par équipe, ligue ou code.</small></div>
         <div class="feature"><b>Alertes push</b><small>Coups d'envoi, résultats et crédits.</small></div>
         <div class="feature"><b>Mise à jour intégrée</b><small>Téléchargement et installation depuis l'application.</small></div>
-        <div class="feature"><b>Apparences au choix</b><small>Nova par défaut, Oracle et Nexus avec leur propre accueil, Compose pour les matchs réels, et les anciens thèmes toujours disponibles.</small></div>
+        <div class="feature"><b>Apparences au choix</b><small>Nova par défaut, Oracle et Nexus (nuit ou Ivoire) avec leur propre accueil, Compose pour les matchs réels, et les anciens thèmes toujours disponibles.</small></div>
       </div>
-      <div class="status">Version {{ app_version }} : Nexus arrive dans Apparence — un prisme d’obsidienne, d’or et de teal, avec les matchs sur l’horizon. Nova reste par défaut ; Oracle et Compose restent disponibles. Les moteurs de pronostic sont inchangés.</div>
+      <div class="status">Version {{ app_version }} : Nexus gagne un prisme de verre — facettes 3D, rais réfractés, anneau gradué du favori, grille d’horizon et veille automatique. Nexus Ivoire rejoint Apparence. Nova reste par défaut ; Oracle et Compose restent disponibles. Les moteurs de pronostic sont inchangés.</div>
     </section>
 
     {% if app_notes %}

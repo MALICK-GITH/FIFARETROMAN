@@ -50,6 +50,7 @@ internal class OracleColors(
     val live: Int,
     val onGradient: Int,
     val soft: Int,
+    val light: Boolean = false,
 )
 
 /** Un match posé sur une orbite ou sur l'horizon Nexus : deux logos et une légende courte.
@@ -63,6 +64,7 @@ internal data class OracleNode(
     val caption: String,
     val live: Boolean,
     val edge: Float = 0f,
+    val odds: String = "",
 )
 
 /** Surface commune à l'orbe Oracle et au prisme Nexus : mêmes matchs, même charge. */
