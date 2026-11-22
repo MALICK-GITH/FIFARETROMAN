@@ -3,10 +3,11 @@ import io
 import json
 import os
 import unittest
+from contextlib import redirect_stdout
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from coupon_results_worker import Backend, Config, Worker, _NoRedirect
+from coupon_results_worker import Backend, Config, Worker, _NoRedirect, main
 
 
 class WorkerTests(unittest.TestCase):
@@ -16,7 +17,8 @@ class WorkerTests(unittest.TestCase):
         self.client = Mock()
         self.worker = Worker(self.config, self.backend, self.client)
         self.client.collect_refs.return_value = SimpleNamespace(
-            rows=[{"id": 772297185}], rejected=0, budget_exceeded=False, error="")
+            rows=[{"id": 772297185}], rejected=0, budget_exceeded=False, error="",
+            attempted=2, diagnostics=[])
         self.refs = {"items": [{"match_id": "772297185"}], "next_cursor": 42}
         self.reply = {"settled": 1, "busy": False, "review": 0}
 
@@ -82,6 +84,55 @@ class WorkerTests(unittest.TestCase):
         self.assertTrue(result["notification_dispatch_failed"])
         self.assertEqual(self.backend.request.call_count, 2)
         self.assertEqual(self.worker.cursor, 42)
+
+    def test_diagnostic_counts_are_logged_but_never_sent_to_ingestion(self):
+        diagnostics = [{"match_id": 99, "reason": "match_id_not_found"},
+                       {"match_id": 100, "reason": "match_id_not_found"},
+                       {"match_id": 101, "reason": "periods_incomplete"}]
+        self.client.collect_refs.return_value.diagnostics = diagnostics
+        self.client.collect_refs.return_value.rejected = 3
+        self.backend.request.side_effect = [self.refs, self.reply]
+        result = self.worker.tick()
+        self.assertEqual(result["diagnostics"], diagnostics)
+        self.assertEqual(result["rejected_reasons"], {
+            "match_id_not_found": 2, "periods_incomplete": 1})
+        self.assertEqual(result["attempted"], 2)
+        self.assertEqual(self.backend.request.call_args.args[1], {"rows": [{"id": 772297185}]})
+        self.assertNotIn(self.config.cron_secret, json.dumps(result))
+
+    def test_main_prints_one_line_per_rejection_without_heartbeat_file_write(self):
+        diagnostic = {"match_id": 99, "reason": "match_id_not_found",
+                      "message": "Identifiant absent du championnat consulté."}
+        summary = {"event": "coupon_results", "refs": 1, "rows": 0, "settled": 0,
+                   "diagnostics": [diagnostic], "rejected_reasons": {"match_id_not_found": 1}}
+        output = io.StringIO()
+        with patch("sys.argv", ["coupon_results_worker.py", "--once"]), \
+                patch("coupon_results_worker.Config.from_env", return_value=self.config), \
+                patch("coupon_results_worker.Worker") as worker, \
+                patch("coupon_results_worker.HEARTBEAT") as heartbeat, \
+                patch("coupon_results_worker.signal.signal"), redirect_stdout(output):
+            worker.return_value.tick.return_value = summary
+            self.assertEqual(main(), 0)
+            worker.return_value.tick.assert_called_once()
+            heartbeat.write_text.assert_called_once()
+        lines = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(lines[0]["event"], "coupon_results")
+        self.assertNotIn("diagnostics", lines[0])
+        self.assertEqual(lines[1], {"event": "coupon_result_rejected", **diagnostic})
+        self.assertNotIn(self.config.cron_secret, output.getvalue())
+
+    def test_zero_results_still_reports_each_rejection_without_post(self):
+        report = self.client.collect_refs.return_value
+        report.rows = []
+        report.rejected = 45
+        report.diagnostics = [{"match_id": i, "reason": "championship_not_found"}
+                              for i in range(45)]
+        self.backend.request.return_value = self.refs
+        result = self.worker.tick()
+        self.assertEqual(len(result["diagnostics"]), 45)
+        self.assertEqual(result["rejected_reasons"], {"championship_not_found": 45})
+        self.backend.request.assert_called_once()
 
     def test_configuration_never_loads_dotenv(self):
         with patch.dict(os.environ, {}, clear=True):

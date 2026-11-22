@@ -1,4 +1,10 @@
 {
+  "1.5.74": [
+    "Les matchs PES virtuels s’analysent enfin un par un, comme les matchs réels et FIFA : « Analyser ce match » lance Solana PES sur la rencontre",
+    "La fiche d’un match PES montre toutes ses cotes du flux, regroupées par marché, avant toute confirmation",
+    "L’analyse suit les mêmes règles que CALIBRE : essai gratuit ou 1 crédit, confirmés avant le débit, et jamais facturée si le moteur ne couvre pas le match",
+    "Le pronostic principal et chaque marché affichent la probabilité du modèle, la cote du flux, la cote juste et le badge VALUE quand il existe"
+  ],
   "1.5.73": [
     "Le fond du prisme garde sa luminosité pendant le chargement des logos, au lieu de s’assombrir",
     "Aucune autre modification : les moteurs, les données et les seuils de risque restent identiques"

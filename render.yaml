@@ -16,5 +16,17 @@ services:
         value: https://router.bynara.id/v1
       - key: BYNARA_MODEL
         value: laguna-s-2.1
+      - key: DEVX_MINIMODEL_API_KEY
+        sync: false
+      - key: DEVX_MINIMODEL_API_BASE
+        value: https://devx-minimodel-apis.vercel.app/v1
+      - key: DEVX_MINIMODEL_MODEL
+        value: openai-fast
+      - key: DEVX_RENDER_API_KEY
+        sync: false
+      - key: DEVX_RENDER_API_BASE
+        value: https://aimodelapi.onrender.com/v1
+      - key: DEVX_RENDER_MODEL
+        value: dev-x
       - key: FIREBASE_SERVICE_ACCOUNT_JSON
         sync: false

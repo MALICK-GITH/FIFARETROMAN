@@ -13,6 +13,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -100,14 +101,18 @@ class Worker:
                 type(cursor) is not int or cursor < 0):
             raise ValueError("Références serveur invalides")
         summary = {"event": "coupon_results", "refs": len(refs), "rows": 0,
-                   "settled": 0, "busy": False}
+                   "settled": 0, "busy": False, "diagnostics": [], "rejected_reasons": {}}
         if refs:
             now = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
             report = self.client.collect_refs(refs, now=now,
                 budget=min(20.0, max(1.0, self.config.interval - 5.0)))
             summary.update(rows=len(report.rows), rejected=report.rejected,
+                           attempted=report.attempted,
                            budget_exceeded=report.budget_exceeded,
-                           source_error=report.error or "")
+                           source_error=report.error or "",
+                           diagnostics=report.diagnostics,
+                           rejected_reasons=dict(Counter(
+                               item["reason"] for item in report.diagnostics)))
             if report.rows:
                 reply = self.backend.request("/cron/coupon-results/ingest",
                                              {"rows": report.rows})
@@ -143,7 +148,11 @@ def main():
         try:
             summary = worker.tick()
             HEARTBEAT.write_text(str(time.time()), encoding="ascii")
+            diagnostics = summary.pop("diagnostics", [])
             print(json.dumps(summary, ensure_ascii=False), flush=True)
+            for item in diagnostics:
+                print(json.dumps({"event": "coupon_result_rejected", **item},
+                                 ensure_ascii=False), flush=True)
         except Exception as exc:
             # Jamais d'URL contenant un secret, ni de paramètres SQL dans les logs.
             summary = {"event": "pass_failed", "error_type": type(exc).__name__}

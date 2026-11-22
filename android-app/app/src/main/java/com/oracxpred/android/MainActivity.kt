@@ -3121,10 +3121,12 @@ class MainActivity : ComponentActivity() {
         }
 
         if (pesWorld) {
-            // La liste PES montre les cotes du flux ; les probabilités du
-            // moteur Solana PES n'apparaissent que sur le coupon généré.
-            card.addView(label("Cotes du flux · probabilités Solana PES dans le coupon", 11f, MUTED)
-                .withMargin(top = 11))
+            val cardActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            cardActions.addView(actionButton("Analyser ce match") { showPesMatchDetail(match, includePrediction = true) },
+                LinearLayout.LayoutParams(0, dp(48), 1f))
+            cardActions.addView(secondaryButton("Détails") { showPesMatchDetail(match, includePrediction = false) },
+                LinearLayout.LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(8) })
+            card.addView(cardActions, fullWidth().also { it.topMargin = dp(11) })
         } else if (realWorld) {
             val cardActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             cardActions.addView(actionButton("Analyser ce match") { showRealMatchDetail(match, includePrediction = true) },
@@ -3145,14 +3147,15 @@ class MainActivity : ComponentActivity() {
         card.isClickable = true
         card.isFocusable = true
         card.contentDescription = "Match $home contre $away, $league, $status, " +
-            (if (pesWorld) "PES virtuel. Cotes du flux ; le coupon affiche les probabilités Solana PES."
+            (if (pesWorld) "PES virtuel. Analyser avec Solana PES ou ouvrir le détail."
             else if (realWorld) "football réel. Analyser avec CALIBRE ou ouvrir le direct et les statistiques."
             else "FIFA virtuel. Analyser ou ouvrir le détail.")
-        if (pesWorld) {
-            card.isClickable = false
-            card.isFocusable = false
-        } else card.setOnClickListener {
-            if (realWorld) showRealMatchDetail(match, includePrediction = false) else showMatchDetail(match)
+        card.setOnClickListener {
+            when {
+                realWorld -> showRealMatchDetail(match, includePrediction = false)
+                pesWorld -> showPesMatchDetail(match, includePrediction = false)
+                else -> showMatchDetail(match)
+            }
         }
         card.tactile(0.985f)
         return card
@@ -3691,6 +3694,229 @@ class MainActivity : ComponentActivity() {
 
     private fun realNumber(text: String): Double? =
         text.replace("%", "").trim().replace(',', '.').toDoubleOrNull()
+
+    /* ---------------------------------------------------------------------
+     * Match PES : fiche du flux (cotes seules) puis analyse Solana PES
+     * payante, avec la même confirmation essai/crédit que CALIBRE.
+     * ------------------------------------------------------------------ */
+
+    private var pesDetailMatch: JSONObject? = null
+
+    private fun showPesMatchDetail(match: JSONObject, includePrediction: Boolean = true) {
+        val id = match.optString("I")
+        if (id.isBlank()) return
+        pesDetailMatch = match
+        noteScreen("pes:$id:${if (includePrediction) "prediction" else "details"}") {
+            showPesMatchDetail(match, includePrediction)
+        }
+        request(if (includePrediction) "Démarrage de l’analyse Solana PES…" else "Chargement du match PES…",
+            showImmediately = includePrediction, task = { api.get("/api/pes/match/$id") }) { result ->
+            val payload = result.jsonOrNull()?.optJSONObject("Value")
+            if (!result.ok || payload == null) {
+                clearContent()
+                sectionTitle("Détail du match", leagueOf(match))
+                content.addView(messageCard(result.errorMessage("Ce match n'est plus dans le flux PES.")))
+                content.addView(secondaryButton("Retour") { restorePreviousScreen() },
+                    fullWidth().also { it.topMargin = dp(10) })
+                return@request
+            }
+            renderPesMatch(payload, showAnalyze = !includePrediction)
+            if (includePrediction) loadPesPrediction(id)
+        }
+    }
+
+    private fun renderPesMatch(payload: JSONObject, showAnalyze: Boolean) {
+        val match = payload.optJSONObject("match") ?: JSONObject()
+        val league = leagueOf(match)
+        val status = matchStatus(match)
+        val home = match.optString("O1", "Domicile")
+        val away = match.optString("O2", "Extérieur")
+        clearContent()
+        sectionTitle("Détail du match", "$league · PES virtuel")
+
+        // En-tête : ligue, statut, logos, score et heure — mêmes briques que
+        // la fiche réelle, aux couleurs PES.
+        val hero = cardColumn().apply { background = worldCardBackground(PES_ACCENT) }
+        val leagueRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        leagueRow.addView(logoView(feedLogoUrl(match, "CHIMG", "LI", "logo_leagues"), league, 20), LinearLayout.LayoutParams(dp(20), dp(20)))
+        leagueRow.addView(label(league.uppercase(java.util.Locale.FRENCH), 10f, MUTED, bold = true).apply {
+            setPadding(dp(6), 0, 0, 0)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        leagueRow.addView(worldPill(false, true), LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
+        leagueRow.addView(statusPill(status), LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
+        hero.addView(leagueRow)
+        hero.addView(label(kickoff(match.optLong("S", 0)), 10f, MUTED).withMargin(top = 3))
+
+        val scoreline = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        scoreline.addView(teamBlock(home, feedLogoUrl(match, "O1IMG", "O1I", "logo_teams"), awaySide = false),
+            LinearLayout.LayoutParams(0, -2, 1f))
+        scoreline.addView(label(feedScoreText(match, status), 15f, ACCENT_DARK, bold = true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(7), dp(10), dp(7))
+            background = roundedFill(SOFT_PURPLE, 10)
+        }, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6); rightMargin = dp(6) })
+        scoreline.addView(teamBlock(away, feedLogoUrl(match, "O2IMG", "O2I", "logo_teams"), awaySide = true),
+            LinearLayout.LayoutParams(0, -2, 1f))
+        hero.addView(scoreline, fullWidth().also { it.topMargin = dp(11); it.bottomMargin = dp(6) })
+        content.addView(hero, fullWidth().also { it.bottomMargin = dp(4) })
+
+        // Toutes les sélections cotées du flux, regroupées par marché.
+        val markets = payload.optJSONArray("markets") ?: JSONArray()
+        val groups = LinkedHashMap<String, MutableList<JSONObject>>()
+        for (index in 0 until markets.length()) {
+            val row = markets.optJSONObject(index) ?: continue
+            groups.getOrPut(row.optString("market")) { mutableListOf() }.add(row)
+        }
+        if (groups.isEmpty()) {
+            content.addView(messageCard("Aucune cote publiée pour ce match."), fullWidth())
+        } else {
+            content.addView(realSectionTitle("Cotes du flux"))
+            for ((name, rows) in groups) {
+                val card = cardColumn()
+                card.addView(label(name, 12f, WHITE, bold = true))
+                for (row in rows) {
+                    val line = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                    }
+                    line.addView(label(row.optString("selection"), 11f, MUTED),
+                        LinearLayout.LayoutParams(0, -2, 1f))
+                    line.addView(label("cote ${row.optString("odds", "—")}", 11f, WHITE, bold = true))
+                    card.addView(line, fullWidth().also { it.topMargin = dp(5) })
+                }
+                content.addView(card, fullWidth().also { it.bottomMargin = dp(6) })
+            }
+        }
+        content.addView(label("Les probabilités du moteur Solana PES apparaissent après confirmation de l’analyse.",
+            10f, MUTED).withMargin(top = 3))
+        if (showAnalyze) {
+            content.addView(actionButton("Analyser ce match — Solana PES") {
+                pesDetailMatch?.let { showPesMatchDetail(it, includePrediction = true) }
+            }, fullWidth().also { it.topMargin = dp(10) })
+        }
+    }
+
+    private fun loadPesPrediction(matchId: String) {
+        request("Vérification de l'accès à l'analyse PES…", showImmediately = true, task = {
+            api.get("/api/pes/match/$matchId/prediction")
+        }) { result ->
+            val response = result.jsonOrNull()
+            if (result.ok && response?.optBoolean("confirmation_required") == true) {
+                val trial = response.optBoolean("trial_prediction")
+                AlertDialog.Builder(this)
+                    .setTitle(if (trial) "🎁 Confirmer la prédiction d’essai" else "Confirmer l’analyse Solana PES")
+                    .setMessage(response.optString("message"))
+                    .setNegativeButton("Annuler", null)
+                    .setPositiveButton(if (trial) "Confirmer l’essai" else "Confirmer et utiliser 1 crédit") { _, _ ->
+                        request("Analyse Solana PES du match…", showImmediately = true, task = {
+                            api.post("/api/pes/match/$matchId/prediction",
+                                JSONObject().put("confirmation_token", response.optString("confirmation_token")))
+                        }) { confirmed -> renderPesPrediction(confirmed) }
+                    }
+                    .show()
+                return@request
+            }
+            renderPesPrediction(result)
+        }
+    }
+
+    private fun renderPesPrediction(result: ApiResult) {
+        val response = result.jsonOrNull()
+        val prediction = response?.optJSONObject("prediction")
+        content.addView(realSectionTitle("Analyse Solana PES"))
+        if (!result.ok || response?.optBoolean("success") != true || prediction == null) {
+            val reason = response?.optString("error")?.takeIf { it.isNotBlank() && it != "null" }
+                ?: result.errorMessage("Prédiction Solana PES momentanément indisponible.")
+            content.addView(messageCard(reason), fullWidth().also { it.bottomMargin = dp(8) })
+            return
+        }
+        val summary = cardColumn().apply { background = worldCardBackground(PES_ACCENT) }
+        summary.addView(label("Moteur Solana PES · football virtuel", 13f, WHITE, bold = true))
+        prediction.optString("generated_at").takeIf { it.isNotBlank() && it != "null" }?.let {
+            summary.addView(label("Données moteur du $it", 10f, MUTED).withMargin(top = 5))
+        }
+        if (response.optBoolean("credit_charged")) {
+            val balance = response.optInt("credits_remaining", -1)
+            summary.addView(label("1 crédit de prédiction utilisé${if (balance >= 0) " · solde restant : $balance" else ""}",
+                10f, LIME, bold = true).withMargin(top = 5))
+            if (balance >= 0 && !isAdminAccount) NotificationScheduler.handleCreditBalance(this, balance)
+        } else if (response.optBoolean("trial_prediction")) {
+            summary.addView(label("Prédiction d’essai utilisée · aucun crédit débité", 10f, LIME, bold = true)
+                .withMargin(top = 5))
+        } else {
+            // Analyse servie sans nouveau débit : dire pourquoi, au lieu de
+            // laisser croire que la prédiction PES est devenue gratuite.
+            val freeNote = when (response.optString("free_reason")) {
+                "admin" -> "Compte administrateur · analyse sans débit"
+                "already_unlocked" -> "Prédiction déjà débloquée pour ce match · aucun nouveau crédit"
+                "trial_used" -> "Prédiction d’essai déjà utilisée pour ce match · aucun crédit débité"
+                else -> null
+            }
+            if (freeNote != null) summary.addView(label(freeNote, 10f, LIME, bold = true).withMargin(top = 5))
+        }
+        content.addView(summary, fullWidth().also { it.bottomMargin = dp(7) })
+
+        val primary = prediction.optJSONObject("primary")
+        if (primary != null) {
+            val probability = primary.optDouble("probabilite", Double.NaN)
+            val chance = if (probability.isNaN()) "—" else
+                "${String.format(java.util.Locale.US, "%.1f", probability * 100)} %"
+            val fair = primary.optDouble("cote_juste", Double.NaN)
+            val oddsText = buildString {
+                append("Cote ${primary.optString("cote", "—")}")
+                if (!fair.isNaN()) append(" · juste ${"%.2f".format(java.util.Locale.US, fair)}")
+                if (primary.optBoolean("value")) append(" · VALUE")
+            }
+            val mainPick = cardColumn().apply { background = worldCardBackground(LIME) }
+            mainPick.addView(label("PRONOSTIC PRINCIPAL · SOLANA PES", 10f, LIME, bold = true))
+            mainPick.addView(label(primary.optString("choix", "—"), 18f, WHITE, bold = true).withMargin(top = 5))
+            mainPick.addView(label("${primary.optString("marche", "")}".trim() + " · $chance", 12f, WHITE).withMargin(top = 3))
+            mainPick.addView(label(oddsText, 10f, MUTED).withMargin(top = 3))
+            content.addView(mainPick, fullWidth().also { it.bottomMargin = dp(8) })
+        }
+
+        val markets = prediction.optJSONArray("markets") ?: JSONArray()
+        var count = 0
+        for (index in 0 until markets.length()) {
+            val market = markets.optJSONObject(index) ?: continue
+            val selections = market.optJSONArray("selections") ?: continue
+            if (selections.length() == 0) continue
+            val card = cardColumn()
+            card.addView(label(market.optString("nom", market.optString("key", "Marché")), 12f, WHITE, bold = true))
+            for (s in 0 until selections.length()) {
+                val selection = selections.optJSONObject(s) ?: continue
+                val probability = selection.optDouble("probabilite", Double.NaN)
+                val chance = if (probability.isNaN() || probability <= 0) "—" else
+                    "${String.format(java.util.Locale.US, "%.1f", probability * 100)} %"
+                val line = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                line.addView(label(selection.optString("choix", "—"), 11f, MUTED),
+                    LinearLayout.LayoutParams(0, -2, 1f))
+                if (selection.optBoolean("value")) {
+                    line.addView(label("VALUE ", 9f, LIME, bold = true))
+                }
+                line.addView(label(chance, 11f, WHITE, bold = true))
+                val fair = selection.optDouble("cote_juste", Double.NaN)
+                val detail = buildString {
+                    append("cote ${selection.optString("cote", "—")}")
+                    if (!fair.isNaN()) append(" · juste ${"%.2f".format(java.util.Locale.US, fair)}")
+                }
+                card.addView(line, fullWidth().also { it.topMargin = dp(5) })
+                card.addView(label(detail, 9f, MUTED).withMargin(top = 1))
+            }
+            content.addView(card, fullWidth().also { it.bottomMargin = dp(6) })
+            count++
+        }
+        if (count == 0) {
+            content.addView(messageCard("Solana PES n’a publié aucun marché exploitable pour ce match."), fullWidth())
+        }
+        content.addView(label("Les probabilités sont des estimations, pas une garantie de résultat.",
+            10f, MUTED).withMargin(top = 3))
+    }
 
     /* ---------------------------------------------------------------------
      * Complément FotMob de la fiche réelle.

@@ -1297,6 +1297,206 @@ def api_pes_feed():
     return response
 
 
+def _pes_feed_match(match_id):
+    """Match PES par identifiant, avec l'état du flux pour le diagnostic."""
+    try:
+        matches, is_stale, updated_at, source = pes_feed.fetch_matches(with_metadata=True)
+    except requests.RequestException:
+        return None, True, None, None
+    match = next((m for m in matches
+                  if str(m.get("I")) == str(match_id)), None)
+    return match, is_stale, updated_at, source
+
+
+def _pes_market_rows(match, engine_entry=None):
+    """Sélections cotées d'un match PES, enrichies des probabilités moteur.
+
+    Sans moteur (fiche gratuite), seules les cotes du flux sont renvoyées :
+    les probabilités restent la partie payante de l'analyse.
+    """
+    rows = []
+    for row in pes_feed.market_selections(match):
+        item = {
+            "family": row["family"],
+            "market": row["market"],
+            "selection": row["selection"],
+            "side": row["side"],
+            "line": row.get("line"),
+            "line_text": pes_feed._line_text(
+                row.get("line"), signed=row.get("family") == "handicap"),
+            "odds": row["C"],
+        }
+        if engine_entry is not None:
+            quote = solana_pes_api.lookup(engine_entry, row.get("T"), row.get("line"))
+            item["probability"] = (round(float(quote["probability"]), 4)
+                                   if quote else None)
+            item["fair_odds"] = quote.get("fair_odds") if quote else None
+            item["value"] = bool(quote.get("value")) if quote else False
+            item["model"] = quote is not None
+        rows.append(item)
+    return rows
+
+
+@app.route('/api/pes/match/<int:match_id>')
+@limiter.limit("60 per minute")
+def api_pes_match(match_id):
+    """Fiche d'un match PES : carte du flux et toutes ses sélections cotées."""
+    match, is_stale, updated_at, source = _pes_feed_match(match_id)
+    if match is None:
+        return jsonify(Success=False, Value=None,
+                       error="Ce match n'est plus dans le flux PES."), 404
+    response = jsonify(Success=True, Value={
+        "match": match,
+        "markets": _pes_market_rows(match),
+        "stale": bool(is_stale),
+        "updated_at": updated_at.isoformat() if updated_at else None,
+        "source": source or pes_feed.SPORT_NAME,
+    })
+    response.headers["Cache-Control"] = "public, max-age=5"
+    return response
+
+
+@app.route('/api/pes/match/<int:match_id>/prediction', methods=['GET', 'POST'])
+@limiter.limit("20 per minute")
+def api_pes_match_prediction(match_id):
+    """Analyse Solana PES d'un match, débitée après confirmation (essai/crédit)."""
+    user = get_current_user()
+    if not user or not user.is_active:
+        return jsonify(success=False, error="Connectez-vous pour consulter cette prédiction."), 401
+    # L'identifiant est namespacé : les ids PES et FIFA partagent le même
+    # espace numérique, sans préfixe un essai PES débloquerait le match FIFA
+    # qui porte le même nombre.
+    access_key = f"pes-{match_id}"
+    access = prediction_access_for(user, access_key)
+    if access == "disabled":
+        return jsonify(success=False, error="Ce compte est désactivé. Contactez l’administrateur."), 403
+    if access == "no_credits":
+        return jsonify(success=False,
+                       error="Aucun crédit de prédiction disponible. Contactez l’administrateur pour recharger votre solde.",
+                       credits_remaining=prediction_credit_balance(user.id)), 403
+    # Analyse servie sans nouveau débit : le client doit dire pourquoi, au lieu
+    # de laisser croire que la prédiction est devenue gratuite.
+    free_reason = {"unlimited": "admin",
+                   "same_trial": "trial_used",
+                   "same_credit": "already_unlocked"}.get(access)
+
+    confirmation_key = f"pes_prediction_confirmation_{match_id}"
+    if access in ("trial", "credit") and request.method == "GET":
+        token = secrets.token_urlsafe(32)
+        session[confirmation_key] = {
+            "token": token, "user_id": user.id,
+            "access": access, "created_at": time.time(),
+        }
+        if access == "trial":
+            message = "Cette analyse de match PES utilise votre prédiction d’essai gratuite. Confirmer pour lancer Solana PES ?"
+        else:
+            message = ("L’analyse Solana PES de ce match utilisera 1 crédit de prédiction. "
+                       f"Solde actuel : {prediction_credit_balance(user.id)}. Aucun crédit ne sera débité avant confirmation.")
+        return jsonify(success=True, confirmation_required=True, confirmation_token=token,
+                       trial_prediction=access == "trial", credits_to_use=0 if access == "trial" else 1,
+                       credits_remaining=prediction_credit_balance(user.id), message=message)
+
+    if access in ("trial", "credit"):
+        body = request.get_json(silent=True) or {}
+        pending = session.get(confirmation_key) or {}
+        token = str(body.get("confirmation_token") or "")
+        token_valid = bool(
+            token and pending.get("token") == token
+            and str(pending.get("user_id")) == str(user.id)
+            and pending.get("access") == access
+            and time.time() - float(pending.get("created_at") or 0) <= 900
+        )
+        if not token_valid:
+            session.pop(confirmation_key, None)
+            return jsonify(success=False,
+                           error="Cette confirmation a expiré. Relancez l’analyse du match PES."), 409
+        session.pop(confirmation_key, None)
+
+    match, is_stale, _, _ = _pes_feed_match(match_id)
+    if match is None:
+        return jsonify(success=False, error="Ce match n'est plus dans le flux PES."), 404
+    if is_stale:
+        return jsonify(success=False, error="Le flux PES est ancien ; l’analyse est suspendue."), 503
+    try:
+        engine_live = solana_pes_api.live()
+    except solana_pes_api.SolanaPesError as exc:
+        app.logger.info("Solana PES indisponible pour match %s: %s", match_id, exc)
+        return jsonify(success=False, error=str(exc)), 503
+    engine_entry = (engine_live.get("index") or {}).get(str(match_id))
+    if not engine_entry or not engine_entry.get("markets"):
+        return jsonify(success=False,
+                       error="Le moteur Solana PES ne publie pas d’analyse pour ce match. Aucun crédit n’a été débité."), 422
+
+    rows = _pes_market_rows(match, engine_entry)
+    modeled = [row for row in rows if row.get("model")]
+    if not modeled:
+        return jsonify(success=False,
+                       error="Le moteur Solana PES ne couvre aucune cote de ce match. Aucun crédit n’a été débité."), 422
+
+    # Marchés groupés par famille puis par nom, dans l'ordre du flux.
+    markets = []
+    groups = {}
+    for row in rows:
+        key = (row["family"], row["market"])
+        group = groups.get(key)
+        if group is None:
+            group = {"key": row["family"], "nom": row["market"], "selections": []}
+            groups[key] = group
+            markets.append(group)
+        group["selections"].append({
+            "cle": f"{row['market']} · {row['selection']}",
+            "choix": row["selection"],
+            "ligne": row.get("line_text") or None,
+            "cote": row["odds"],
+            "probabilite": row.get("probability"),
+            "cote_juste": row.get("fair_odds"),
+            "value": row.get("value", False),
+            "model": row.get("model", False),
+        })
+
+    def _best(candidates):
+        return (max(candidates,
+                    key=lambda row: (row.get("probability") or 0.0,
+                                     -(row.get("odds") or 99.0)))
+                if candidates else None)
+
+    primary_row = (_best([row for row in modeled if row["family"] == "1x2"])
+                   or _best(modeled))
+    primary = None
+    if primary_row is not None:
+        primary = {
+            "choix": primary_row["selection"],
+            "marche": primary_row["market"],
+            "cote": primary_row["odds"],
+            "probabilite": primary_row.get("probability"),
+            "cote_juste": primary_row.get("fair_odds"),
+            "value": primary_row.get("value", False),
+        }
+
+    charged = True
+    if access == "trial":
+        charged = record_free_prediction(user, access_key)
+    elif access == "credit":
+        charged = consume_prediction_credit(user, access_key)
+    if not charged:
+        return jsonify(success=False,
+                       error="Le crédit ou l’essai n’a pas pu être confirmé. Aucun crédit n’a été débité."), 409
+    record_prediction_consultations(user.id, [access_key])
+    response = jsonify(success=True, match=match,
+                       prediction={
+                           "engine": "Solana PES",
+                           "engine_info": engine_live.get("engine") or {},
+                           "generated_at": engine_live.get("fetched_at"),
+                           "markets": markets,
+                           "primary": primary,
+                       },
+                       credit_charged=access == "credit", trial_prediction=access == "trial",
+                       access=access, free_reason=free_reason,
+                       credits_remaining=prediction_credit_balance(user.id))
+    response.headers["Cache-Control"] = "private, max-age=60"
+    return response
+
+
 @app.route("/api/real/leagues")
 def api_real_leagues():
     """Ligues qui ont au moins un match réel dans la fenêtre du coupon.

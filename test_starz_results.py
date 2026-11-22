@@ -16,11 +16,11 @@ NOW = 1795131600
 WINDOW = (1795045200, 1795131600)
 CHAMPS_URL = (
     "https://888starz.bet/service-api/result/web/api/v2/champs"
-    "?dateFrom=1795045200&dateTo=1795131600&lng=fr&ref=233&sportIds=1"
+    "?dateFrom=1795045200&dateTo=1795131600&lng=en&ref=233&sportIds=1"
 )
 GAMES_URL = (
     "https://888starz.bet/service-api/result/web/api/v3/games"
-    "?champId=148731&dateFrom=1795045200&dateTo=1795131600&lng=fr&ref=233"
+    "?champId=148731&dateFrom=1795045200&dateTo=1795131600&lng=en&ref=233"
 )
 
 
@@ -131,6 +131,62 @@ class TestObservation(unittest.TestCase):
         result = observation(row, reference(row), NOW)
         self.assertEqual((result.home_score, result.away_score), (1, 0))
 
+    def test_observed_english_extra_time_and_shootout_keep_90_minute_score(self):
+        # Libellés observés via v3/games?champId=148731&lng=en.
+        cases = [
+            game(id=772336575, champName="Egypt Cup", opp1="ZED", opp2="Smouha",
+                 dateStart=1795111200, score="1:0 (0:0,0:0,1:0)",
+                 subGame=[{"title": "Extra-Time", "score": "1:0 (0:0,1:0)"},
+                          {"title": "Corners. Extra-Time", "score": "0:2 (0:2,0:0)"}]),
+            game(id=772297187, champName="Egypt Cup", opp1="El Mokawloon", opp2="El Qanah",
+                 score="2:1 (1:0,0:1,0:0,1:0)",
+                 subGame=[{"title": "Extra-Time", "score": "0:0 (0:0,0:0)"},
+                          {"title": "Penalty Shootout", "score": "5:3 (5:3)"}]),
+        ]
+        for row, expected in zip(cases, ((0, 0), (1, 1))):
+            with self.subTest(match_id=row["id"]):
+                result = observation(row, reference(row), NOW)
+                self.assertIsNotNone(result)
+                self.assertEqual((result.home_score, result.away_score), expected)
+                self.assertEqual(result.period_count, 2)
+                self.assertEqual(result.league, "Egypt Cup")
+                self.assertEqual(row["subGame"][0]["title"], "Extra-Time")
+
+    def test_english_shootout_label_alone_explains_extra_period(self):
+        row = game(champName="Egypt Cup", score="2:0 (1:0,0:0,1:0)",
+                   subGame=[{"title": "Penalty Shootout", "score": "5:3"}])
+        result = observation(row, reference(row), NOW)
+        self.assertIsNotNone(result)
+        self.assertEqual((result.home_score, result.away_score), (1, 0))
+
+    def test_translated_duplicate_goal_labels_are_still_rejected(self):
+        for titles in (("Extra-Time", "Temps supplémentaire"),
+                       ("Penalty Shootout", "Tirs au But"),
+                       ("Extra-Time", "Extra time")):
+            row = game(subGame=[{"title": title, "score": "1:0"} for title in titles])
+            self.assertIsNone(observation(row, reference(row), NOW))
+
+    def test_english_extra_periods_keep_strict_score_validation(self):
+        for title in ("Extra-Time", "Penalty Shootout"):
+            for score in ("bad", "100:0", "1:0 (0:0,0:0)"):
+                with self.subTest(title=title, score=score):
+                    row = game(subGame=[{"title": title, "score": score}])
+                    self.assertIsNone(observation(row, reference(row), NOW))
+
+    def test_logged_mls_kickoffs_and_nonstandard_formats_remain_rejected(self):
+        cases = ((771899566, 1794974400, 2400, "Crew +", "Minnesota +", "5х5"),
+                 (771915352, 1794981600, 1800, "Chivas +", "Detroit +", "3x3"))
+        for match_id, kickoff, drift, home, away, info in cases:
+            row = game(id=match_id, champId=2590430, champName="MLS+", opp1=home,
+                       opp2=away, dateStart=kickoff, dopInfo=info, matchInfos={"3": "2x10"})
+            reasons = []
+            self.assertIsNone(observation(row, reference(row, kickoff_ts=kickoff + drift),
+                                          NOW, rejection_reasons=reasons))
+            self.assertEqual(reasons, ["kickoff_mismatch"])
+            reasons = []
+            self.assertIsNone(observation(row, reference(row), NOW, rejection_reasons=reasons))
+            self.assertEqual(reasons, ["administrative_info"])
+
     def test_names_normalized_but_orientation_mandatory(self):
         ref = reference(home="al masry", away="ASSIOUT PETROLEUM", league="coupe d egypte")
         self.assertIsNotNone(observation(game(), ref, NOW))
@@ -223,7 +279,9 @@ class TestObservation(unittest.TestCase):
         self.assertIsNotNone(observation(game(score="99:0 (50:0,49:0)"), reference(), NOW))
 
     def test_extra_periods_need_exact_goal_labels_and_monotone_principal(self):
-        for title in ("Corners. Temps supplémentaire", "Extra time", "Résultats du Combiné"):
+        for title in ("Corners. Temps supplémentaire", "Corners. Extra-Time",
+                      "Yellow Cards. Extra-Time", "Accumulator Outcomes",
+                      "Penalty Shootout. Corners", "Résultats du Combiné"):
             row = game(score="1:0 (0:0,0:0,1:0)", subGame=[{"title": title, "score": "1:0"}])
             self.assertIsNone(observation(row, reference(), NOW))
         for score in ("0:1 (1:0,0:1,0:0)", "2:0 (1:0,0:1,1:0)"):
@@ -265,7 +323,9 @@ class TestClient(unittest.TestCase):
         self.urlopen.side_effect = [Response(payload) for payload in payloads]
 
     def collect(self, refs=None, **kwargs):
-        return self.client.collect_refs([reference()] if refs is None else refs, now=NOW, **kwargs)
+        result = self.client.collect_refs([reference()] if refs is None else refs, now=NOW, **kwargs)
+        self.assertEqual(len(result.diagnostics), result.rejected)
+        return result
 
     def test_observed_url_order_and_anonymous_request(self):
         self.reply(champs(), games(game()))
@@ -280,6 +340,42 @@ class TestClient(unittest.TestCase):
             self.assertEqual(dict(call.args[0].header_items()), {"Accept": "application/json"})
             self.assertEqual(call.kwargs["timeout"], 6.0)
             self.assertIsNone(call.args[0].data)
+
+    def test_english_references_use_english_championships_and_games(self):
+        # Réponses sensibles à lng : reproduit le blocage réel anglais/français.
+        row = game(champName="Egypt Cup", opp2="Asyut Petroleum")
+
+        def answer(req, **kwargs):
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(req.full_url).query)
+            english = query["lng"] == ["en"]
+            if "champId" not in query:
+                name = "Egypt Cup" if english else "Coupe d'Égypte"
+                return Response(champs({"id": 148731, "name": name, "sportId": 1}))
+            return Response(games(row if english else game()))
+
+        self.urlopen.side_effect = answer
+        result = self.collect([reference(row)])
+        self.assertEqual((result.rows, result.rejected, result.attempted), ([row], 0, 2))
+        self.assertEqual([call.args[0].full_url for call in self.urlopen.call_args_list],
+                         [CHAMPS_URL, GAMES_URL])
+        self.assertEqual(result.diagnostics, [])
+
+    def test_english_language_does_not_translate_or_relax_identity(self):
+        row = game(champName="Egypt Cup", opp2="Asyut Petroleum")
+        champ = {"id": 148731, "name": "Egypt Cup", "sportId": 1}
+        cases = [({"id": 123}, "match_id_not_found"),
+                 ({"champName": "Coupe d'Égypte"}, "league_mismatch"),
+                 ({"opp2": "Assiout Petroleum"}, "teams_mismatch"),
+                 ({"opp1": row["opp2"], "opp2": row["opp1"]}, "teams_mismatch"),
+                 ({"dateStart": START + 901}, "kickoff_mismatch"),
+                 ({"score": "3:0"}, "periods_incomplete")]
+        for changes, reason in cases:
+            with self.subTest(reason=reason):
+                self.client = Client()
+                self.reply(champs(champ), games({**row, **changes}))
+                result = self.collect([reference(row)])
+                self.assertEqual(result.rows, [])
+                self.assertEqual(result.diagnostics[0]["reason"], reason)
 
     def test_empty_envelopes_and_no_champ_fallback(self):
         for payload in ({"count": 0}, {"count": 0, "items": []},
@@ -297,6 +393,105 @@ class TestClient(unittest.TestCase):
         result = self.collect()
         self.assertEqual((result.attempted, result.rejected, result.rows), (2, 1, []))
         self.assertIsNone(result.error)
+
+    def test_diagnostics_distinguish_missing_league_and_missing_id(self):
+        self.reply(champs({"id": 7, "name": "Other Cup", "sportId": 1}))
+        missing_league = self.collect().diagnostics[0]
+        self.assertEqual(missing_league["reason"], "championship_not_found")
+        self.assertEqual(missing_league["checked_championship_ids"], [])
+        self.assertEqual(missing_league["league"], reference()["league"])
+        self.assertEqual(missing_league["match_id"], game()["id"])
+        self.assertEqual(missing_league["kickoff_utc"], "2026-11-19T15:00:00Z")
+        self.client = Client()
+        self.reply(champs(), games(game(id=123)))
+        missing_id = self.collect().diagnostics[0]
+        self.assertEqual(missing_id["reason"], "match_id_not_found")
+        self.assertEqual(missing_id["checked_championship_ids"], [148731])
+
+    def test_diagnostics_explain_invalid_references_without_network(self):
+        cases = [(None, "reference_invalid"),
+                 (reference(match_id="bad"), "reference_id_invalid"),
+                 (reference(kickoff_ts=None), "reference_kickoff_invalid"),
+                 (reference(kickoff_ts=NOW + 1), "reference_not_started"),
+                 (reference(home=""), "reference_teams_missing"),
+                 (reference(league="FC 26"), "reference_league_invalid")]
+        result = self.collect([ref for ref, _ in cases])
+        self.assertEqual([item["reason"] for item in result.diagnostics],
+                         [reason for _, reason in cases])
+        self.urlopen.assert_not_called()
+
+    def test_diagnostics_identify_why_a_matching_id_is_rejected(self):
+        cases = [({"champId": 22}, "endpoint_championship_mismatch"),
+                 ({"isCyber": True}, "sport_not_real"),
+                 ({"dateStart": None}, "kickoff_invalid"),
+                 ({"dateStart": START + 901}, "kickoff_mismatch"),
+                 ({"opp1": "Other"}, "teams_mismatch"),
+                 ({"champName": "Other Cup"}, "league_mismatch"),
+                 ({"dopInfo": "Annulé"}, "administrative_info"),
+                 ({"opp1Ids": [1, 2]}, "combined_match"),
+                 ({"gameTypeName": "1st half"}, "partial_match"),
+                 ({"subGame": None}, "subgames_invalid"),
+                 ({"score": "bad"}, "score_invalid"),
+                 ({"score": "3:0"}, "periods_incomplete"),
+                 ({"score": "3:0 (1:0,1:0)"}, "periods_inconsistent")]
+        for changes, reason in cases:
+            with self.subTest(reason=reason):
+                self.client = Client()
+                self.reply(champs(), games(game(**changes)))
+                result = self.collect()
+                self.assertEqual(result.rows, [])
+                self.assertEqual(result.diagnostics[0]["reason"], reason)
+                self.assertEqual(result.diagnostics[0]["checked_championship_ids"], [148731])
+
+    def test_interrupted_reads_do_not_claim_result_absence(self):
+        self.urlopen.side_effect = urllib.error.URLError("offline")
+        report = self.collect()
+        self.assertEqual(report.diagnostics[0]["reason"], "source_error")
+        self.assertIn("absence non confirmée", report.diagnostics[0]["message"])
+        report = self.collect(budget=0)
+        self.assertEqual(report.diagnostics[0]["reason"], "budget_exceeded")
+        report = self.collect(budget=-1)
+        self.assertEqual(report.diagnostics[0]["reason"], "invalid_collection_config")
+
+    def test_incomplete_search_is_distinct_from_missing_id_for_other_reference(self):
+        second = game(id=11, champId=22, champName="Other Cup")
+        self.urlopen.side_effect = [
+            Response(champs({"id": 148731, "name": "Coupe d'Égypte", "sportId": 1},
+                            {"id": 22, "name": "Other Cup", "sportId": 1})),
+            Response(games()), urllib.error.URLError("offline")]
+        report = self.collect([reference(), reference(second)])
+        self.assertEqual([item["reason"] for item in report.diagnostics],
+                         ["match_id_not_found", "source_error"])
+        self.assertEqual(report.diagnostics[1]["checked_championship_ids"], [])
+
+    def test_duplicate_and_conflicting_rows_have_explicit_diagnostics(self):
+        self.reply(champs(), games(game(), game()))
+        self.assertEqual(self.collect().diagnostics[0]["reason"], "duplicate_id")
+        self.client = Client()
+        self.reply(champs({"id": 7, "name": "Coupe d'Égypte", "sportId": 1},
+                          {"id": 148731, "name": "Coupe d'Égypte", "sportId": 1}),
+                   games(game(champId=7)), games(game()))
+        self.assertEqual(self.collect().diagnostics[0]["reason"], "conflicting_rows")
+
+    def test_diagnostics_whitelist_fields_and_bound_text(self):
+        marker = "DO_NOT_LOG_THIS_TEST_SECRET"
+        ref = reference(match_id=marker, league="L" * 300,
+                        headers={"X-Cron-Secret": marker}, secret=marker)
+        report = self.collect([ref])
+        diagnostic = report.diagnostics[0]
+        self.assertIsNone(diagnostic["match_id"])
+        self.assertEqual(len(diagnostic["league"]), 160)
+        self.assertNotIn(marker, json.dumps(diagnostic))
+        self.assertEqual(set(diagnostic), {"ref_index", "match_id", "league", "kickoff_utc",
+                                          "reason", "message", "checked_championship_ids"})
+
+    def test_cache_revalidates_diagnostics_without_extra_http_request(self):
+        self.reply(champs(), games(game(score="3:0")))
+        first = self.collect()
+        second = self.collect()
+        self.assertEqual(second.attempted, 0)
+        self.assertEqual(first.diagnostics, second.diagnostics)
+        self.assertEqual(second.diagnostics[0]["reason"], "periods_incomplete")
 
     def test_bad_envelopes_stop_without_retry_or_cache(self):
         for payload in ([], {}, {"count": True, "items": []}, {"count": -1},

@@ -1,7 +1,13 @@
 """Ingestion VERITAS en SQLite mémoire ; zéro import fifa1/cron/.env."""
 import datetime as dt
+import io
+import json
 import unittest
+import urllib.parse
+from types import SimpleNamespace
 from unittest.mock import patch
+
+from coupon_results_worker import Config, Worker
 
 from flask import Flask, request
 
@@ -105,6 +111,60 @@ class RoutesTests(unittest.TestCase):
         self.assertEqual(Notification.query.count(), 1)
         self.assertEqual(len(self.push.call_args.args[0]), 1)
         self.assertEqual(VeritasJobLock.query.count(), 0)
+
+    def test_english_worker_round_trip_uses_saved_identity_and_raw_rows(self):
+        self.pick.league = "Egypt Cup"
+        self.pick.away = "Asyut Petroleum"
+        db.session.commit()
+        raw = self.raw(champName=self.pick.league, opp2=self.pick.away)
+        posted = []
+
+        def backend_request(path, payload=None):
+            if payload is None:
+                response = self.client.get(path, headers=self.headers)
+            else:
+                posted.append(payload)
+                response = self.client.post(path, json=payload, headers=self.headers)
+            self.assertEqual(response.status_code, 200)
+            return response.get_json()
+
+        def source_request(req, **kwargs):
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(req.full_url).query)
+            english = query["lng"] == ["en"]
+            if "champId" in query:
+                rows = [raw if english else self.raw()]
+            else:
+                rows = [{"id": 148731, "name": "Egypt Cup" if english else "Coupe d'Égypte",
+                         "sportId": 1}]
+            return io.BytesIO(json.dumps({"count": len(rows), "items": rows}).encode())
+
+        worker = Worker(Config("https://example.invalid", "x" * 40),
+                        backend=SimpleNamespace(request=backend_request))
+        with patch("veritas.starz_results.urllib.request.urlopen", side_effect=source_request):
+            result = worker.tick()
+        self.assertEqual(result["settled"], 1)
+        self.assertEqual(posted, [{"rows": [raw]}])
+        db.session.refresh(self.pick)
+        self.assertEqual(self.pick.status, "won")
+        self.assertEqual((self.pick.home_score, self.pick.away_score), (3, 0))
+        self.assertEqual(self.virtual.status, "pending")
+        self.assertEqual(VeritasSettlement.query.count(), 1)
+        self.assertEqual(Notification.query.count(), 1)
+
+    def test_english_extra_time_and_shootout_are_revalidated_at_ingestion(self):
+        self.pick.league = "Egypt Cup"
+        self.pick.away = "Asyut Petroleum"
+        db.session.commit()
+        raw = self.raw(champName=self.pick.league, opp2=self.pick.away,
+                       score="2:1 (1:0,0:1,0:0,1:0)", subGame=[
+                           {"title": "Extra-Time", "score": "0:0 (0:0,0:0)"},
+                           {"title": "Penalty Shootout", "score": "5:3 (5:3)"}])
+        response = self.post([raw])
+        self.assertEqual(response.get_json()["settled"], 1)
+        db.session.refresh(self.pick)
+        self.assertEqual(self.pick.status, "lost")
+        self.assertEqual((self.pick.home_score, self.pick.away_score), (1, 1))
+        self.assertEqual(self.virtual.status, "pending")
 
     def test_repeat_does_not_duplicate_settlement_or_notification(self):
         self.post([self.raw()])

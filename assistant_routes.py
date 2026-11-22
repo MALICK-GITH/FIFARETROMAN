@@ -1,4 +1,4 @@
-"""Assistant conversationnel principal, compatible avec l'API OpenAI de Bynara."""
+"""Assistant conversationnel principal, compatible avec des API OpenAI (Bynara + secours DevX)."""
 
 import os
 import json
@@ -26,7 +26,7 @@ main{width:min(900px,100%);margin:0 auto;flex:1;display:flex;flex-direction:colu
 .composer{position:sticky;bottom:0;margin-top:18px;padding:12px;border:1px solid #33415a;border-radius:16px;background:#121d2d;box-shadow:0 -12px 30px #0d142299}.composer textarea{width:100%;resize:vertical;min-height:72px;max-height:180px;border:0;outline:0;background:transparent;color:#f3f6fb;font:inherit}.composer textarea::placeholder{color:#8593a8}.composer-foot{display:flex;justify-content:space-between;align-items:center;gap:12px;color:#8593a8;font-size:12px}.send{border:0;border-radius:10px;padding:11px 18px;background:#b8e94c;color:#17200d;font-weight:850;cursor:pointer}.send:disabled{opacity:.6;cursor:wait}.clear{border:0;background:transparent;color:#a9b5c7;cursor:pointer;padding:10px}
 @media(max-width:600px){header{height:56px;padding:0 16px}main{padding:22px 14px 14px}.bubble{max-width:96%;padding:12px 14px}.composer{padding:10px}.send{padding:10px 14px}}
 </style></head><body>
-<header><a href="/">← ORACXPRED</a><span>Assistant principal · Bynara</span></header>
+<header><a href="/">← ORACXPRED</a><span>Assistant principal · IA</span></header>
 <main><section class="intro"><div class="eyebrow">Votre assistant</div><h1>Que souhaitez-vous analyser ?</h1><p>Posez une question sur le site ou partagez les informations d’un match pour obtenir une analyse claire. Une analyse IA reste indicative et ne garantit aucun résultat.</p></section>
 <section id="chat" class="chat" aria-live="polite"><div class="bubble assistant">Bonjour {{ username }}. Je peux vous aider à comprendre les matchs, les cotes et les fonctionnalités d’ORACXPRED. Quel match voulez-vous examiner ?</div></section>
 <form id="composer" class="composer"><textarea id="message" maxlength="3000" placeholder="Écrivez votre message…" required></textarea><div class="composer-foot"><button class="clear" type="button" id="clear">Effacer la conversation</button><button class="send" id="send" type="submit">Envoyer&nbsp; ↗</button></div></form>
@@ -68,6 +68,37 @@ def _assistant_messages(raw_messages):
     if not messages or messages[-1]['role'] != 'user':
         return None
     return messages
+
+
+def _assistant_providers():
+    """Fournisseurs OpenAI-compatibles configurés, dans l'ordre de priorité.
+
+    Bynara reste le fournisseur principal. Les deux API DevX ne servent que de
+    secours lorsque le précédent échoue. Une clé absente désactive le
+    fournisseur correspondant.
+    """
+    candidates = (
+        ('Bynara', 'BYNARA_API_BASE', 'https://router.bynara.id/v1',
+         'BYNARA_API_KEY', 'BYNARA_MODEL', 'laguna-s-2.1', (5, 45)),
+        ('DevX MiniModel', 'DEVX_MINIMODEL_API_BASE', 'https://devx-minimodel-apis.vercel.app/v1',
+         'DEVX_MINIMODEL_API_KEY', 'DEVX_MINIMODEL_MODEL', 'openai-fast', (5, 60)),
+        # Le palier gratuit Render peut sortir d'un sommeil à froid.
+        ('DevX Render', 'DEVX_RENDER_API_BASE', 'https://aimodelapi.onrender.com/v1',
+         'DEVX_RENDER_API_KEY', 'DEVX_RENDER_MODEL', 'dev-x', (5, 90)),
+    )
+    providers = []
+    for name, base_var, base_default, key_var, model_var, model_default, timeout in candidates:
+        api_key = os.getenv(key_var, '').strip()
+        if not api_key:
+            continue
+        providers.append({
+            'name': name,
+            'base_url': os.getenv(base_var, base_default).strip().rstrip('/'),
+            'api_key': api_key,
+            'model': os.getenv(model_var, model_default).strip(),
+            'timeout': timeout,
+        })
+    return providers
 
 
 @assistant_bp.get('/assistant')
@@ -210,9 +241,9 @@ def assistant_chat():
     if not user or not user.is_active:
         return jsonify(error='Connectez-vous pour utiliser l’assistant.'), 401
 
-    api_key = os.getenv('BYNARA_API_KEY', '').strip()
-    if not api_key:
-        return jsonify(error='Assistant non configuré : ajoutez BYNARA_API_KEY dans les variables d’environnement du serveur.'), 503
+    providers = _assistant_providers()
+    if not providers:
+        return jsonify(error='Assistant non configuré : ajoutez BYNARA_API_KEY ou une clé DEVX_*_API_KEY dans les variables d’environnement du serveur.'), 503
 
     payload = request.get_json(silent=True) or {}
     if not isinstance(payload, dict):
@@ -240,49 +271,61 @@ Actions de modification disponibles uniquement si le rôle est administrateur ({
 - Activer/désactiver un compte: {{"type":"toggle_account_active","username":"nom exact du joueur"}}
 - Réinitialiser l’essai: {{"type":"reset_free_trial","username":"nom exact du joueur"}}
 Pour toute modification, explique l’action et son effet dans reply; l’interface demandera une confirmation explicite avant exécution. N’invente jamais un username: il doit exister dans account_directory. Sinon, demande le nom exact et action=null. Ne propose jamais changement de rôle, suppression de compte, accès mot de passe ou accès aux secrets."""
-    base_url = os.getenv('BYNARA_API_BASE', 'https://router.bynara.id/v1').strip().rstrip('/')
-    model = os.getenv('BYNARA_MODEL', 'laguna-s-2.1').strip()
-    try:
-        response = requests.post(
-            f'{base_url}/chat/completions',
-            headers={'Authorization': f'Bearer {api_key}', 'Content-Type': 'application/json'},
-            json={'model': model, 'messages': [{'role': 'system', 'content': system_prompt}, *messages],
-                  'temperature': 0.3, 'max_tokens': 800},
-            timeout=(5, 45),
-        )
-        response.raise_for_status()
-        data = response.json()
-        content = data['choices'][0]['message']['content']
-        if not isinstance(content, str) or not content.strip():
-            raise ValueError('Réponse vide du fournisseur')
+    request_body = {
+        'messages': [{'role': 'system', 'content': system_prompt}, *messages],
+        'temperature': 0.3,
+        'max_tokens': 800,
+    }
+    content = None
+    last_error = None
+    for provider in providers:
         try:
-            json_content = re.sub(r'^```(?:json)?\s*|\s*```$', '', content.strip(), flags=re.IGNORECASE)
-            if not json_content.startswith('{'):
-                start, end = json_content.find('{'), json_content.rfind('}')
-                if start >= 0 and end > start:
-                    json_content = json_content[start:end + 1]
-            answer = json.loads(json_content)
-            reply = answer.get('reply', '') if isinstance(answer, dict) else ''
-            action, action_error = _validated_action(answer.get('action'), user) if isinstance(answer, dict) else (None, None)
-        except (json.JSONDecodeError, AttributeError, TypeError):
-            reply, action, action_error = content.strip(), None, None
-        if not isinstance(reply, str) or not reply.strip():
-            reply = 'Je n’ai pas pu formuler une réponse. Pouvez-vous reformuler ?'
-        if action_error:
-            reply += '\n\n' + action_error
-        if action and action.get('type') != 'navigate':
-            action.pop('label', None)
-            action_id = os.urandom(18).hex()
-            session['assistant_pending_action'] = {'id': action_id, 'payload': action,
-                                                   'expires': datetime.now(timezone.utc).timestamp() + 300}
-            action = {'type': 'confirm', 'id': action_id, 'label': _action_label(action)}
-        return jsonify(reply=reply.strip(), action=action)
-    except requests.Timeout:
-        return jsonify(error='Le service assistant met trop de temps à répondre. Réessayez dans un instant.'), 504
-    except (requests.RequestException, ValueError, KeyError, IndexError, TypeError) as exc:
-        # Ne jamais exposer la clé ni les détails complets de la réponse fournisseur au navigateur.
-        print(f'[assistant] Bynara request failed: {type(exc).__name__}: {exc}')
-        return jsonify(error='Impossible de joindre l’assistant pour le moment. Vérifiez la configuration Bynara ou réessayez plus tard.'), 502
+            response = requests.post(
+                f"{provider['base_url']}/chat/completions",
+                headers={'Authorization': f"Bearer {provider['api_key']}", 'Content-Type': 'application/json'},
+                json={'model': provider['model'], **request_body},
+                timeout=provider['timeout'],
+            )
+            response.raise_for_status()
+            data = response.json()
+            candidate = data['choices'][0]['message']['content']
+            if not isinstance(candidate, str) or not candidate.strip():
+                raise ValueError('Réponse vide du fournisseur')
+            content = candidate
+            break
+        except (requests.RequestException, ValueError, KeyError, IndexError, TypeError) as exc:
+            # Ne jamais exposer la clé ni les détails complets de la réponse fournisseur au navigateur.
+            content = None
+            last_error = exc
+            print(f"[assistant] {provider['name']} request failed: {type(exc).__name__}: {exc}")
+
+    if content is None:
+        if isinstance(last_error, requests.Timeout):
+            return jsonify(error='Le service assistant met trop de temps à répondre. Réessayez dans un instant.'), 504
+        return jsonify(error='Impossible de joindre l’assistant pour le moment. Réessayez plus tard.'), 502
+
+    try:
+        json_content = re.sub(r'^```(?:json)?\s*|\s*```$', '', content.strip(), flags=re.IGNORECASE)
+        if not json_content.startswith('{'):
+            start, end = json_content.find('{'), json_content.rfind('}')
+            if start >= 0 and end > start:
+                json_content = json_content[start:end + 1]
+        answer = json.loads(json_content)
+        reply = answer.get('reply', '') if isinstance(answer, dict) else ''
+        action, action_error = _validated_action(answer.get('action'), user) if isinstance(answer, dict) else (None, None)
+    except (json.JSONDecodeError, AttributeError, TypeError):
+        reply, action, action_error = content.strip(), None, None
+    if not isinstance(reply, str) or not reply.strip():
+        reply = 'Je n’ai pas pu formuler une réponse. Pouvez-vous reformuler ?'
+    if action_error:
+        reply += '\n\n' + action_error
+    if action and action.get('type') != 'navigate':
+        action.pop('label', None)
+        action_id = os.urandom(18).hex()
+        session['assistant_pending_action'] = {'id': action_id, 'payload': action,
+                                               'expires': datetime.now(timezone.utc).timestamp() + 300}
+        action = {'type': 'confirm', 'id': action_id, 'label': _action_label(action)}
+    return jsonify(reply=reply.strip(), action=action)
 
 
 def _action_label(action):

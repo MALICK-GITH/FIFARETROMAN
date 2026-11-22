@@ -44,7 +44,71 @@ _PHASE = re.compile(
 _SCORE = re.compile(
     r"([0-9]+):([0-9]+)(?:\s*\(([0-9]+:[0-9]+(?:\s*,\s*[0-9]+:[0-9]+)*)\))?"
 )
-_EXTRA_TITLES = {"temps supplementaire", "tirs au but"}
+# Noms exacts normalisés observés en français et en anglais. Les alias
+# désignent la même phase pour ne pas autoriser deux copies d'une prolongation.
+_EXTRA_TITLES = {
+    "temps supplementaire": "extra_time",
+    "extra time": "extra_time",
+    "tirs au but": "shootout",
+    "penalty shootout": "shootout",
+}
+
+REJECTION_MESSAGES = {
+    "reference_invalid": "Référence de match mal formée.",
+    "reference_id_invalid": "Identifiant de référence absent ou non numérique.",
+    "reference_kickoff_invalid": "Heure de référence absente ou invalide.",
+    "reference_not_started": "Le coup d'envoi de référence est encore dans le futur.",
+    "reference_teams_missing": "Nom d'équipe manquant dans la référence.",
+    "reference_league_invalid": "Championnat de référence absent ou hors football réel.",
+    "observation_invalid": "Ligne de résultat ou date d'observation invalide.",
+    "id_mismatch": "L'identifiant du résultat diffère de la référence.",
+    "sport_not_real": "Le résultat n'est pas identifié comme du football réel.",
+    "championship_id_invalid": "Identifiant de championnat absent ou invalide.",
+    "kickoff_invalid": "Heure du résultat absente, invalide ou encore dans le futur.",
+    "kickoff_mismatch": "Écart de coup d'envoi supérieur à 15 minutes.",
+    "teams_mismatch": "Les équipes ou leur ordre diffèrent de la référence.",
+    "league_mismatch": "Le championnat du résultat diffère de la référence réelle.",
+    "administrative_info": "Le résultat contient une mention administrative non vide.",
+    "combined_match": "Identifiants d'équipes multiples ou mal formés : match agrégé possible.",
+    "partial_match": "La ligne décrit une période ou un sous-match, ou son type est invalide.",
+    "subgames_invalid": "Sous-matchs, scores annexes ou indicateurs incohérents.",
+    "score_invalid": "Score absent, mal formé ou hors limites.",
+    "periods_incomplete": "Les deux périodes nécessaires au score à 90 minutes manquent.",
+    "periods_inconsistent": "Les périodes ne permettent pas de confirmer le score à 90 minutes.",
+    "raw_payload_invalid": "La preuve brute n'est pas un objet JSON valide.",
+    "duplicate_id": "Plusieurs lignes portent le même identifiant dans une réponse.",
+    "conflicting_rows": "Des versions différentes du même résultat ont été reçues.",
+    "endpoint_championship_mismatch": "La ligne ne porte pas le championnat demandé à l'API.",
+    "championship_not_found": "Aucun championnat réel de même nom normalisé dans les fenêtres consultées.",
+    "match_id_not_found": "Identifiant du match absent des championnats correspondants consultés.",
+    "budget_exceeded": "Collecte incomplète : budget de temps atteint, absence non confirmée.",
+    "source_error": "Collecte incomplète : erreur de la source, absence non confirmée.",
+    "invalid_collection_config": "Date d'observation ou budget de collecte invalide.",
+}
+
+
+def _reject(reasons, reason):
+    """Instrumente un refus existant, sans changer son verdict."""
+    if reasons is not None:
+        reasons.append(reason)
+    return None
+
+
+def _diagnostic(ref, index, reason, championship_ids=()):
+    # Liste blanche : jamais de réponse brute, d'en-tête ni de configuration.
+    ref = ref if isinstance(ref, dict) else {}
+    kickoff = _timestamp(ref.get("kickoff_ts"))
+    league = ref.get("league")
+    league = " ".join(league.split())[:160] if isinstance(league, str) else ""
+    return {
+        "ref_index": index,
+        "match_id": _identifier(ref.get("match_id")),
+        "league": league,
+        "kickoff_utc": kickoff.isoformat() + "Z" if kickoff else None,
+        "reason": reason,
+        "message": REJECTION_MESSAGES[reason],
+        "checked_championship_ids": sorted(championship_ids)[:10],
+    }
 
 
 @dataclass
@@ -60,6 +124,7 @@ class Report:
     rejected: int = 0
     budget_exceeded: bool = False
     error: str | None = None
+    diagnostics: list = field(default_factory=list)
 
 
 class _DeadlineReached(Exception):
@@ -115,15 +180,21 @@ def _real_sport(row):
             and ("isCyber" not in row or row["isCyber"] is False))
 
 
-def _reference(ref, now):
+def _reference(ref, now, rejection_reasons=None):
     if not isinstance(ref, dict):
-        return None
+        return _reject(rejection_reasons, "reference_invalid")
     match_id = _identifier(ref.get("match_id"))
     kickoff = _timestamp(ref.get("kickoff_ts"))
-    if (match_id is None or kickoff is None or kickoff > now
-            or not _name(ref.get("home")) or not _name(ref.get("away"))
-            or not _real_league(ref.get("league"))):
-        return None
+    if match_id is None:
+        return _reject(rejection_reasons, "reference_id_invalid")
+    if kickoff is None:
+        return _reject(rejection_reasons, "reference_kickoff_invalid")
+    if kickoff > now:
+        return _reject(rejection_reasons, "reference_not_started")
+    if not _name(ref.get("home")) or not _name(ref.get("away")):
+        return _reject(rejection_reasons, "reference_teams_missing")
+    if not _real_league(ref.get("league")):
+        return _reject(rejection_reasons, "reference_league_invalid")
     return match_id, kickoff, _name(ref["league"])
 
 
@@ -165,18 +236,19 @@ def _extra_labels(row):
         score = game.get("score")
         if not title or not isinstance(score, str) or not score.strip():
             return None
-        if title in _EXTRA_TITLES:
+        phase = _EXTRA_TITLES.get(title)
+        if phase is not None:
             parsed = _score(score)
-            if parsed is None or title in labels:
+            if parsed is None or phase in labels:
                 return None
             principal, periods = parsed
             if periods and tuple(sum(pair[i] for pair in periods) for i in (0, 1)) != principal:
                 return None
-            labels.add(title)
+            labels.add(phase)
     return labels
 
 
-def observation(row, ref, observed_at=None):
+def observation(row, ref, observed_at=None, *, rejection_reasons=None):
     """Return a proven 90-minute observation, or None on any identity doubt.
 
     Missing isCyber is allowed (the observed real-football schema omits it);
@@ -185,52 +257,61 @@ def observation(row, ref, observed_at=None):
     """
     now = _now(observed_at)
     if now is None or not isinstance(row, dict):
-        return None
-    identity = _reference(ref, now)
+        return _reject(rejection_reasons, "observation_invalid")
+    identity = _reference(ref, now, rejection_reasons)
     if identity is None:
         return None
     match_id, ref_kickoff, league = identity
     kickoff = _timestamp(row.get("dateStart"))
     champ_id = _identifier(row.get("champId"))
-    if (_identifier(row.get("id")) != match_id or not _real_sport(row)
-            or champ_id is None or kickoff is None or kickoff > now
-            or abs((kickoff - ref_kickoff).total_seconds()) > KICKOFF_TOLERANCE_SECONDS
-            or _name(row.get("opp1")) != _name(ref["home"])
-            or _name(row.get("opp2")) != _name(ref["away"])
-            or not _real_league(row.get("champName"))
-            or _name(row["champName"]) != league):
-        return None
+    if _identifier(row.get("id")) != match_id:
+        return _reject(rejection_reasons, "id_mismatch")
+    if not _real_sport(row):
+        return _reject(rejection_reasons, "sport_not_real")
+    if champ_id is None:
+        return _reject(rejection_reasons, "championship_id_invalid")
+    if kickoff is None or kickoff > now:
+        return _reject(rejection_reasons, "kickoff_invalid")
+    if abs((kickoff - ref_kickoff).total_seconds()) > KICKOFF_TOLERANCE_SECONDS:
+        return _reject(rejection_reasons, "kickoff_mismatch")
+    if (_name(row.get("opp1")) != _name(ref["home"])
+            or _name(row.get("opp2")) != _name(ref["away"])):
+        return _reject(rejection_reasons, "teams_mismatch")
+    if not _real_league(row.get("champName")) or _name(row["champName"]) != league:
+        return _reject(rejection_reasons, "league_mismatch")
     if row.get("dopInfo") not in (None, ""):
-        return None
+        return _reject(rejection_reasons, "administrative_info")
     for key in ("opp1Ids", "opp2Ids"):
         ids = row.get(key, [])
         if (not isinstance(ids, list) or len(ids) > 1
                 or any(_identifier(item) is None for item in ids)):
-            return None
+            return _reject(rejection_reasons, "combined_match")
     for key in ("gameTypeName", "gameVidName"):
         text = row.get(key, "")
         if not isinstance(text, str) or _PHASE.search(_name(text)):
-            return None
+            return _reject(rejection_reasons, "partial_match")
     labels = _extra_labels(row)
     parsed = _score(row.get("score"))
-    if labels is None or parsed is None:
-        return None
+    if labels is None:
+        return _reject(rejection_reasons, "subgames_invalid")
+    if parsed is None:
+        return _reject(rejection_reasons, "score_invalid")
     principal, periods = parsed
     if len(periods) < 2:
-        return None
+        return _reject(rejection_reasons, "periods_incomplete")
     goals = tuple(periods[0][i] + periods[1][i] for i in (0, 1))
     if any(goal > MAX_GOALS for goal in goals):
-        return None
+        return _reject(rejection_reasons, "periods_inconsistent")
     if len(periods) == 2:
         if goals != principal:
-            return None
+            return _reject(rejection_reasons, "periods_inconsistent")
     elif not labels or any(principal[i] < goals[i] for i in (0, 1)):
-        return None
+        return _reject(rejection_reasons, "periods_inconsistent")
     try:
         canonical = json.dumps(row, sort_keys=True, ensure_ascii=False,
                                separators=(",", ":"), allow_nan=False)
     except (TypeError, ValueError, OverflowError):
-        return None
+        return _reject(rejection_reasons, "raw_payload_invalid")
     return FeedObservation(
         match_id=str(match_id), home=row["opp1"].strip(), away=row["opp2"].strip(),
         league=row["champName"].strip(), kickoff=kickoff,
@@ -275,8 +356,10 @@ class Client:
     @staticmethod
     def _url(endpoint, window, champ_id=None):
         params = [] if champ_id is None else [("champId", champ_id)]
+        # Les références CALIBRE enregistrent le championnat anglais (LE).
+        # Utiliser la même langue aux deux étapes, sans traduire la preuve brute.
         params.extend([("dateFrom", window[0]), ("dateTo", window[1]),
-                       ("lng", "fr"), ("ref", 233)])
+                       ("lng", "en"), ("ref", 233)])
         if champ_id is None:
             params.append(("sportIds", 1))
         return f"{BASE_URL}/{endpoint}?{urllib.parse.urlencode(params)}"
@@ -335,12 +418,17 @@ class Client:
                 or not isinstance(budget, (int, float)) or not math.isfinite(budget)
                 or budget < 0):
             report.error = "invalid now or budget"
+            report.diagnostics = [_diagnostic(ref, index, "invalid_collection_config")
+                                  for index, ref in enumerate(refs)]
             return report
         deadline = time.monotonic() + budget
         windows = OrderedDict()
         pending = {}
+        reasons = {index: [] for index in range(len(refs))}
+        checked_champs = {index: set() for index in range(len(refs))}
+        matched_champs = set()
         for index, ref in enumerate(refs):
-            identity = _reference(ref, observed_at)
+            identity = _reference(ref, observed_at, reasons[index])
             if identity is not None:
                 match_id, kickoff, league = identity
                 seconds = (kickoff - dt.datetime(1970, 1, 1)).total_seconds()
@@ -367,6 +455,8 @@ class Client:
                     pending[index].remove((window, None))
                     pending[index].update((window, champ_id)
                         for champ_id, names in selected.items() if league in names)
+                    if any(league in names for names in selected.values()):
+                        matched_champs.add(index)
                 for champ_id, names in selected.items():
                     games = self._read(self._url("v3/games", window, champ_id), deadline, report)
                     by_id = {}
@@ -378,20 +468,28 @@ class Client:
                         self._check_deadline(deadline)
                         if league not in names:
                             continue
+                        checked_champs[index].add(champ_id)
                         matches = by_id.get(match_id, [])
                         if len(matches) > 1:
                             ambiguous.add(index)
+                            reasons[index].append("duplicate_id")
                         elif matches:
                             row = matches[0]
-                            proof = observation(row, ref, observed_at)
+                            row_reasons = []
+                            proof = observation(row, ref, observed_at,
+                                                rejection_reasons=row_reasons)
                             if _identifier(row.get("champId")) != champ_id or proof is None:
                                 ambiguous.add(index)
+                                reasons[index].append("endpoint_championship_mismatch"
+                                    if _identifier(row.get("champId")) != champ_id
+                                    else row_reasons[0])
                             elif index not in found:
                                 found[index] = (match_id, row, proof.raw_hash)
                             elif found[index][2] != proof.raw_hash:
                                 # Même ID dans deux championnats ou deux versions
                                 # différentes : jamais retenir la première ligne.
                                 ambiguous.add(index)
+                                reasons[index].append("conflicting_rows")
                         pending[index].remove((window, champ_id))
         except _DeadlineReached:
             report.budget_exceeded = True
@@ -402,12 +500,29 @@ class Client:
         # Une panne conserve les preuves entièrement examinées, pas celles dont
         # un championnat homonyme ou une fenêtre voisine reste à interroger.
         accepted = OrderedDict()
+        accepted_indices = set()
         for index in sorted(found):
             if not pending[index] and index not in ambiguous:
                 match_id, row, fingerprint = found[index]
-                accepted.setdefault(match_id, []).append((row, fingerprint))
+                accepted.setdefault(match_id, []).append((row, fingerprint, index))
         for matches in accepted.values():
-            if len({fingerprint for _, fingerprint in matches}) == 1:
+            if len({fingerprint for _, fingerprint, _ in matches}) == 1:
                 report.rows.append(matches[0][0])
                 report.rejected -= len(matches)
+                accepted_indices.update(index for _, _, index in matches)
+            else:
+                for _, _, index in matches:
+                    reasons[index].append("conflicting_rows")
+        for index, ref in enumerate(refs):
+            if index in accepted_indices:
+                continue
+            if reasons[index]:
+                reason = reasons[index][0]
+            elif pending.get(index):
+                reason = "budget_exceeded" if report.budget_exceeded else "source_error"
+            elif index not in matched_champs:
+                reason = "championship_not_found"
+            else:
+                reason = "match_id_not_found"
+            report.diagnostics.append(_diagnostic(ref, index, reason, checked_champs[index]))
         return report

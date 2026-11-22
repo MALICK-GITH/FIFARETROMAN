@@ -136,7 +136,10 @@ Document répertoriant toutes les API externes utilisées dans le projet.
 
 ---
 
-## 🤖 API IA Assistant (Bynara)
+## 🤖 API IA Assistant (OpenAI-compatible)
+
+L'assistant essaie les fournisseurs dans cet ordre : Bynara, DevX MiniModel, DevX Render.
+Un fournisseur dont la clé est vide est ignoré ; le suivant prend le relais en cas d'échec.
 
 ### 11. **Bynara Router API**
 - **URL**: `https://router.bynara.id/v1`
@@ -144,8 +147,22 @@ Document répertoriant toutes les API externes utilisées dans le projet.
 - **Méthode**: POST
 - **Authentification**: Clé API requise (`BYNARA_API_KEY`)
 - **Utilisation**: Assistant IA pour génération de contenu/prédictions
-- **Fichiers**: `.env.example`
-- **Variable d'environnement**: `BYNARA_API_KEY`
+- **Variables**: `BYNARA_API_KEY`, `BYNARA_API_BASE`, `BYNARA_MODEL`
+- **Fichiers**: `assistant_routes.py`, `.env.example`
+
+### 11b. **DevX MiniModel API** (secours)
+- **URL**: `https://devx-minimodel-apis.vercel.app/v1`
+- **Modèle**: `openai-fast`
+- **Authentification**: `DEVX_MINIMODEL_API_KEY`
+- **Variables**: `DEVX_MINIMODEL_API_KEY`, `DEVX_MINIMODEL_API_BASE`, `DEVX_MINIMODEL_MODEL`
+- **Fichiers**: `assistant_routes.py`, `.env.example`
+
+### 11c. **DevX Render API** (secours)
+- **URL**: `https://aimodelapi.onrender.com/v1`
+- **Modèle**: `dev-x`
+- **Authentification**: `DEVX_RENDER_API_KEY`
+- **Variables**: `DEVX_RENDER_API_KEY`, `DEVX_RENDER_API_BASE`, `DEVX_RENDER_MODEL`
+- **Fichiers**: `assistant_routes.py`, `.env.example`
 
 ---
 
