@@ -3813,17 +3813,31 @@ class MainActivity : ComponentActivity() {
                         request("Analyse Solana PES du match…", showImmediately = true, task = {
                             api.post("/api/pes/match/$matchId/prediction",
                                 JSONObject().put("confirmation_token", response.optString("confirmation_token")))
-                        }) { confirmed -> renderPesPrediction(confirmed) }
+                        }) { confirmed -> renderPesPrediction(confirmed, matchId) }
                     }
                     .show()
                 return@request
             }
-            renderPesPrediction(result)
+            renderPesPrediction(result, matchId)
         }
     }
 
-    private fun renderPesPrediction(result: ApiResult) {
+    private fun renderPesPrediction(result: ApiResult, matchId: String) {
         val response = result.jsonOrNull()
+        val html = response?.optString("prediction_html").orEmpty()
+        if (result.ok && response?.optBoolean("success") == true && html.isNotBlank()) {
+            // Même écran que la page pronostic FIFA : le serveur produit le
+            // HTML partagé, l'app le parse comme pour /match/<id>.
+            val doc = org.jsoup.Jsoup.parse(html)
+            doc.select("script,style,svg").remove()
+            val zone = doc.selectFirst("#prediction-zone, .detail-prediction") ?: doc.body()
+            analysisZone = zone
+            analysisFallback = ""
+            analysisMatchId = matchId
+            analysisMatch = pesDetailMatch?.takeIf { it.optString("I") == matchId }
+            renderPronosticScreen()
+            return
+        }
         val prediction = response?.optJSONObject("prediction")
         content.addView(realSectionTitle("Analyse Solana PES"))
         if (!result.ok || response?.optBoolean("success") != true || prediction == null) {
@@ -4800,7 +4814,10 @@ class MainActivity : ComponentActivity() {
         val imageAway = match?.optString("O2").orEmpty().ifBlank { fallbackAway.ifBlank { "Équipe extérieur" } }
         val imageLeague = match?.let(::leagueOf) ?: fallbackLeague.ifBlank { "Football" }
 
-        val imageMarket = consensusLine.substringBefore(" · Accord").trim().ifBlank { "Pronostic" }
+        // Moteur unique (CALIBRE, Solana PES) : le détail finit par
+        // « · Estimation <moteur> » au lieu de « · Accord x/y ».
+        val imageMarket = consensusLine.substringBefore(" · Accord")
+            .substringBefore(" · Estimation").trim().ifBlank { "Pronostic" }
         val imageAgreement = Regex("Accord\\s+([0-9]+/[0-9]+)", RegexOption.IGNORE_CASE)
             .find(consensusLine)?.groupValues?.getOrNull(1).orEmpty()
         val imageProbability = Regex("([0-9]+(?:[.,][0-9]+)?)\\s*%")
@@ -5599,6 +5616,8 @@ class MainActivity : ComponentActivity() {
                     .put("market", imageMarket)
                     .put("selection", selection)
                     .put("side", side)
+                    .put("is_pes", (analysisMatch?.takeIf { it.optString("I") == matchId }
+                        ?: findCurrentMatch(matchId))?.optBoolean("PES") == true)
                 val line = imageLine?.replace(',', '.')?.toDoubleOrNull()
                 if (line != null) body.put("line", line)
                 val odds = imageQuote?.odds?.replace(',', '.')?.toDoubleOrNull()

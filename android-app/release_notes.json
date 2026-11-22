@@ -1,4 +1,10 @@
 {
+  "1.5.75": [
+    "L’analyse d’un match PES affiche désormais exactement le même écran de prédiction que FIFA et CALIBRE : verdict, lecture en clair, radar des forces, marchés, analyse détaillée et sauvegarde d’image",
+    "Le ticket code bookmaker fonctionne sur les matchs PES : les 9 marchés compatibles (1X2, double chance, totaux, totaux par équipe, les deux marquent, handicap, pair/impair, score exact) génèrent leurs codes 888starz, 1xBet, Coldbet et Paripesa, avec la cote du flux relue côté serveur quand l’app ne l’a pas résolue",
+    "Le pronostic principal affiche la probabilité du modèle Solana PES, la cote du flux, la cote juste et le badge VALUE, comme les autres moteurs",
+    "Aucune autre modification : les règles d’accès, l’essai gratuit, les crédits et les seuils de risque restent identiques"
+  ],
   "1.5.74": [
     "Les matchs PES virtuels s’analysent enfin un par un, comme les matchs réels et FIFA : « Analyser ce match » lance Solana PES sur la rencontre",
     "La fiche d’un match PES montre toutes ses cotes du flux, regroupées par marché, avant toute confirmation",

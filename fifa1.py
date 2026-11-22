@@ -49,7 +49,7 @@ from coupon_engine_router import (
 from relay_odds import resolve_market_quote
 from coupon_bookmaker import (
     CouponBuildError, generate_coupon_from_picks as generate_bookmaker_coupon,
-    normalize_bookmaker,
+    normalize_bookmaker, selection_to_leg,
 )
 
 # Configurer l'encodage UTF-8 pour Windows
@@ -1337,6 +1337,42 @@ def _pes_market_rows(match, engine_entry=None):
     return rows
 
 
+def _pes_book_odds(match_id, market, selection, side, line):
+    """Cote du flux pour une sélection PES, quand le client n'en a pas résolue.
+
+    Le ticket de l'application connaît le libellé affiché, pas toujours la
+    cote (handicap, pair/impair, score exact, totaux par équipe). On
+    reconvertit la demande en couple (Type, Param) — la même conversion que
+    le code — puis on cherche la ligne du flux qui produit ce couple.
+    """
+    try:
+        matches = pes_feed.fetch_matches()
+    except requests.RequestException:
+        return None
+    match = next((m for m in matches if str(m.get("I")) == str(match_id)), None)
+    if match is None:
+        return None
+    base = {
+        "match_id": match_id, "home": match.get("O1"), "away": match.get("O2"),
+        "market": market, "selection": selection, "side": side or "",
+        "line": line, "is_pes": True,
+    }
+    target, _ = selection_to_leg(base)
+    if target is None:
+        return None
+    for row in pes_feed.market_selections(match):
+        candidate = dict(base)
+        candidate.update({
+            "market": row["market"], "market_key": row["family"],
+            "selection": row["selection"], "side": row["side"],
+            "line": row.get("line"),
+        })
+        leg, _ = selection_to_leg(candidate)
+        if leg == target:
+            return row.get("C")
+    return None
+
+
 @app.route('/api/pes/match/<int:match_id>')
 @limiter.limit("60 per minute")
 def api_pes_match(match_id):
@@ -1412,7 +1448,7 @@ def api_pes_match_prediction(match_id):
                            error="Cette confirmation a expiré. Relancez l’analyse du match PES."), 409
         session.pop(confirmation_key, None)
 
-    match, is_stale, _, _ = _pes_feed_match(match_id)
+    match, is_stale, feed_updated_at, feed_source = _pes_feed_match(match_id)
     if match is None:
         return jsonify(success=False, error="Ce match n'est plus dans le flux PES."), 404
     if is_stale:
@@ -1473,6 +1509,100 @@ def api_pes_match_prediction(match_id):
             "value": primary_row.get("value", False),
         }
 
+    # ---- Rendu identique à la page pronostic FIFA/CALIBRE ----
+    # Les sélections Solana PES sont aplaties dans le même contrat que les
+    # recommandations CALIBRE : render_match_section produit alors exactement
+    # le même HTML, donc le même écran dans l'application, ticket code
+    # bookmaker inclus.
+    pes_layout_family = {
+        "1x2": "1X2",
+        "double_chance": "Double chance",
+        "total": "Total de buts",
+        "team1_total": "Total équipe domicile",
+        "team2_total": "Total équipe extérieur",
+        "btts": "Les deux équipes marquent",
+        "handicap": "Handicap",
+        "parity": "Pair / impair",
+        "correct_score": "Score exact",
+    }
+
+    def _pes_layout_selection(row):
+        side = str(row.get("side") or "").strip()
+        if row["family"] == "1x2":
+            return {"1": "home", "X": "draw", "2": "away"}.get(side, side)
+        if row["family"] == "parity":
+            return {"pair": "even", "impair": "odd"}.get(side, side)
+        return side
+
+    def _pes_pick(row):
+        family = pes_layout_family.get(row["family"], row["market"])
+        # Le score exact n'a pas de ligne : sa sélection « 3-4 » est encodée
+        # en paramètre 3.004 par le endpoint code bookmaker.
+        return {
+            "family": family, "market": family,
+            "selection": _pes_layout_selection(row),
+            "raw_selection": _pes_layout_selection(row),
+            "line": None if row["family"] == "correct_score" else row.get("line"),
+            "probability": row.get("probability"),
+            "fair_odds": row.get("fair_odds"),
+            "book_odds": row.get("odds"),
+            "provider_count": 1, "provider_total": 1,
+            "single_source_ok": True,
+            "providers": ["Solana PES"],
+            "evidence": {"source": "Solana PES",
+                         "data_updated_at": engine_live.get("fetched_at")},
+        }
+
+    layout_picks = [_pes_pick(row) for row in modeled]
+    code_families = set(pes_layout_family.values())
+    recommendations = [pick for pick in layout_picks if pick["family"] in code_families]
+    # Le score exact est volumineux : seules les issues les plus probables
+    # sont montrées, comme le font les fournisseurs FIFA.
+    market_probabilities = [
+        pick for pick in layout_picks
+        if pick["family"] != "Score exact"
+    ] + sorted(
+        (pick for pick in layout_picks if pick["family"] == "Score exact"),
+        key=lambda pick: pick.get("probability") or 0.0, reverse=True,
+    )[:12]
+    primary_pick = (_pes_pick(primary_row) if primary_row is not None else None)
+
+    home_name = str(match.get("O1") or "Domicile")
+    away_name = str(match.get("O2") or "Extérieur")
+    feed_odds_1x2 = pes_feed.odds_1x2(match) or {}
+    analysis = {
+        "single_engine": "Solana PES · football virtuel",
+        "providers": [{
+            "name": "Solana PES", "ok": True,
+            "explanation": "Probabilités du modèle Solana PES pour ce match virtuel.",
+            "picks": recommendations[:6],
+        }],
+        "recommendations": recommendations,
+        "market_probabilities": market_probabilities,
+        "primary_pick": primary_pick,
+        "expected_goals": [],
+        "providers_ok": 1, "providers_total": 1, "minimum_odds": 1.0,
+        "provenance": {
+            "source": "Moteur Solana PES",
+            "calculated_at": engine_live.get("fetched_at"),
+            "feed": {"source": feed_source or pes_feed.SPORT_NAME,
+                     "updated_at": (feed_updated_at.isoformat() if feed_updated_at else None),
+                     "stale": bool(is_stale)},
+            "input": {
+                "league": str(match.get("L") or match.get("LE") or "PES"),
+                "home": home_name, "away": away_name,
+                "odds_1x2": {
+                    "home_1": feed_odds_1x2.get(1),
+                    "draw_N": feed_odds_1x2.get(2),
+                    "away_2": feed_odds_1x2.get(3),
+                },
+            },
+        },
+    }
+    prediction_html = ('<div id="prediction-zone">'
+                       + render_match_section(analysis, home_name, away_name)
+                       + "</div>")
+
     charged = True
     if access == "trial":
         charged = record_free_prediction(user, access_key)
@@ -1483,6 +1613,7 @@ def api_pes_match_prediction(match_id):
                        error="Le crédit ou l’essai n’a pas pu être confirmé. Aucun crédit n’a été débité."), 409
     record_prediction_consultations(user.id, [access_key])
     response = jsonify(success=True, match=match,
+                       prediction_html=prediction_html,
                        prediction={
                            "engine": "Solana PES",
                            "engine_info": engine_live.get("engine") or {},
@@ -4683,6 +4814,20 @@ def api_match_bookmaker_code(match_id):
     if not market or not selection:
         return jsonify(success=False,
                        error="Ce match n’a pas de pronostic à convertir en code."), 422
+    line = payload.get("line")
+    # Score exact : le flux encode « 3-4 » en paramètre 3.004 ; quand la ligne
+    # n'est pas transmise, on la reconstruit depuis le libellé du score.
+    if line in (None, ""):
+        score_match = re.match(r"^\s*(\d{1,2})\s*[-–:]\s*(\d{1,2})\s*$", selection)
+        if score_match:
+            line = int(score_match.group(1)) + int(score_match.group(2)) / 1000.0
+    is_pes = bool(payload.get("is_pes"))
+    book_odds = payload.get("book_odds")
+    if book_odds in (None, "") and is_pes:
+        # L'app ne résout pas toujours la cote d'un marché PES : on la
+        # relit dans le flux pour que la jambe parte avec son prix réel.
+        book_odds = _pes_book_odds(match_id, market, selection,
+                                   payload.get("side"), line)
     pick = {
         "match_id": match_id,
         "home": payload.get("home") or "Domicile",
@@ -4690,8 +4835,11 @@ def api_match_bookmaker_code(match_id):
         "market": market,
         "selection": selection,
         "side": payload.get("side") or "",
-        "line": payload.get("line"),
-        "book_odds": payload.get("book_odds"),
+        "line": line,
+        "book_odds": book_odds,
+        # Les marchés pair/impair et score exact ne sont cotés que par le
+        # flux PES : sans ce marqueur, leur conversion est refusée.
+        "is_pes": is_pes,
     }
     try:
         result = generate_bookmaker_coupon([pick], bookmaker=bookmaker)
