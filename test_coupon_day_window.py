@@ -94,5 +94,72 @@ class ImplicitWindowTests(unittest.TestCase):
         self.assertEqual(fifa1.REAL_COUPON_HORIZON_SECONDS, 24 * 3600)
 
 
+class KickoffRuleTests(unittest.TestCase):
+    def test_fifa_default_ten_minutes(self):
+        rule = fifa1.coupon_kickoff_rule("old")
+        self.assertEqual(rule["world"], "fifa")
+        self.assertEqual(rule["applied_min_lead_minutes"], 10)
+        self.assertEqual(rule["horizon_minutes"], 6 * 60)
+
+    def test_real_keeps_fifteen_minutes(self):
+        rule = fifa1.coupon_kickoff_rule("calibre", 5)
+        self.assertEqual(rule["world"], "real")
+        self.assertEqual(rule["applied_min_lead_minutes"], 15)
+        self.assertEqual(rule["horizon_minutes"], 24 * 60)
+
+    def test_pes_default_ten_minutes(self):
+        rule = fifa1.coupon_kickoff_rule("pes")
+        self.assertEqual(rule["world"], "pes")
+        self.assertEqual(rule["applied_min_lead_minutes"], 10)
+        self.assertEqual(rule["horizon_minutes"], 24 * 60)
+
+    def test_client_cannot_go_below_the_floor(self):
+        self.assertEqual(fifa1.coupon_kickoff_rule("old", 2)["applied_min_lead_minutes"], 5)
+        self.assertEqual(fifa1.coupon_kickoff_rule("old", 0)["applied_min_lead_minutes"], 5)
+
+    def test_client_cannot_exceed_thirty_minutes(self):
+        self.assertEqual(fifa1.coupon_kickoff_rule("old", 45)["applied_min_lead_minutes"], 30)
+
+    def test_bad_value_falls_back_to_default(self):
+        self.assertEqual(fifa1.coupon_kickoff_rule("old", "abc")["applied_min_lead_minutes"], 10)
+
+
+class KickoffAllowedTests(unittest.TestCase):
+    def test_a_match_nine_minutes_away_is_rejected_for_ten(self):
+        self.assertFalse(fifa1.coupon_kickoff_allowed(
+            BASE + 9 * 60, BASE, 10 * 60, 6 * 3600))
+
+    def test_a_match_eleven_minutes_away_is_accepted_for_ten(self):
+        self.assertTrue(fifa1.coupon_kickoff_allowed(
+            BASE + 11 * 60, BASE, 10 * 60, 6 * 3600))
+
+    def test_the_boundary_is_inclusive(self):
+        self.assertTrue(fifa1.coupon_kickoff_allowed(
+            BASE + 10 * 60, BASE, 10 * 60, 6 * 3600))
+
+    def test_missing_or_started_kickoff_is_rejected(self):
+        self.assertFalse(fifa1.coupon_kickoff_allowed(0, BASE, 600, 3600))
+        self.assertFalse(fifa1.coupon_kickoff_allowed(BASE - 1, BASE, 600, 3600))
+
+    def test_beyond_the_horizon_is_rejected(self):
+        self.assertFalse(fifa1.coupon_kickoff_allowed(
+            BASE + 7 * 3600, BASE, 10 * 60, 6 * 3600))
+
+
+class ConfirmationTooLateTests(unittest.TestCase):
+    def test_a_pick_that_became_too_close_is_flagged(self):
+        picks = [{"match_id": "a", "kickoff_ts": BASE + 4 * 60},
+                 {"match_id": "b", "kickoff_ts": BASE + 30 * 60}]
+        late = fifa1.coupon_picks_too_late(picks, BASE, 10)
+        self.assertEqual([pick["match_id"] for pick in late], ["a"])
+
+    def test_picks_without_kickoff_are_ignored(self):
+        self.assertEqual(fifa1.coupon_picks_too_late([{"match_id": "a"}], BASE, 10), [])
+
+    def test_a_pick_at_the_boundary_is_still_allowed(self):
+        picks = [{"match_id": "a", "kickoff_ts": BASE + 10 * 60}]
+        self.assertEqual(fifa1.coupon_picks_too_late(picks, BASE, 10), [])
+
+
 if __name__ == "__main__":
     unittest.main()

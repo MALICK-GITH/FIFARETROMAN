@@ -3419,6 +3419,86 @@ MODEL_QUOTE_NOTICE = (
 REAL_COUPON_MIN_LEAD_SECONDS = 15 * 60
 REAL_COUPON_HORIZON_SECONDS = 24 * 3600
 
+# Délai minimum avant le coup d'envoi, par monde. Le coupon doit laisser le
+# temps de confirmer puis de poser le code chez le bookmaker : un match FIFA
+# qui commence dans deux minutes serait déjà lancé au moment du débit. Le
+# joueur peut demander plus de marge, jamais moins que le plancher du monde.
+COUPON_MIN_LEAD_CHOICES = (5, 10, 15, 30)
+COUPON_MIN_LEAD_FLOOR_MINUTES = {"real": 15, "fifa": 5, "pes": 5}
+COUPON_DEFAULT_MIN_LEAD_MINUTES = {"real": 15, "fifa": 10, "pes": 10}
+COUPON_HORIZON_SECONDS = {"real": 24 * 3600, "fifa": 6 * 3600, "pes": 24 * 3600}
+
+
+def coupon_world_for_engine(engine):
+    """Monde du coupon déduit du moteur demandé."""
+    if engine == "calibre":
+        return "real"
+    if engine == "pes":
+        return "pes"
+    return "fifa"
+
+
+def coupon_kickoff_rule(engine, requested_minutes=None):
+    """Règle de coup d'envoi réellement appliquée au coupon.
+
+    ``requested_minutes`` vient du formulaire. Il ne peut ni descendre sous le
+    plancher du monde (le temps de confirmer et de poser le code) ni dépasser
+    le dernier choix proposé. La réponse renvoie toujours les deux valeurs pour
+    que l'interface n'affiche jamais un délai qui n'a pas filtré le coupon.
+    """
+    world = coupon_world_for_engine(engine)
+    floor = COUPON_MIN_LEAD_FLOOR_MINUTES[world]
+    default = COUPON_DEFAULT_MIN_LEAD_MINUTES[world]
+    try:
+        requested = int(requested_minutes) if requested_minutes not in (None, "") else default
+    except (TypeError, ValueError):
+        requested = default
+    applied = max(floor, min(COUPON_MIN_LEAD_CHOICES[-1], requested))
+    return {
+        "world": world,
+        "requested_min_lead_minutes": requested,
+        "applied_min_lead_minutes": applied,
+        "floor_minutes": floor,
+        "horizon_minutes": COUPON_HORIZON_SECONDS[world] // 60,
+        "choices": list(COUPON_MIN_LEAD_CHOICES),
+    }
+
+
+def coupon_kickoff_allowed(kickoff, now, min_lead_seconds, horizon_seconds):
+    """Un coup d'envoi est sélectionnable s'il est assez loin et dans l'horizon."""
+    if not kickoff or kickoff < now:
+        return False
+    if kickoff < now + min_lead_seconds:
+        return False
+    if horizon_seconds and kickoff > now + horizon_seconds:
+        return False
+    return True
+
+
+def coupon_picks_too_late(picks, now, min_lead_minutes):
+    """Jambes dont le coup d'envoi est devenu trop proche avant confirmation.
+
+    Le jeton de confirmation vit quinze minutes : un match FIFA retenu à onze
+    minutes du coup d'envoi peut avoir commencé au moment du débit. Ces jambes
+    doivent être refusées sans consommer de crédit.
+    """
+    try:
+        lead = max(0, int(min_lead_minutes))
+    except (TypeError, ValueError):
+        lead = 0
+    limit = now + lead * 60
+    late = []
+    for pick in picks or ():
+        if not isinstance(pick, dict):
+            continue
+        try:
+            kickoff = float(pick.get("kickoff_ts") or 0)
+        except (TypeError, ValueError):
+            kickoff = 0
+        if kickoff and kickoff < limit:
+            late.append(pick)
+    return late
+
 
 def spread_over_day(matches, limit):
     """Échantillon réparti sur toute la journée, un match par heure d'abord.
@@ -3847,6 +3927,10 @@ def api_generate_coupon():
             return jsonify(success=False, error="Fenêtre horaire invalide."), 400
     if kickoff_from is not None and kickoff_to is not None and kickoff_to <= kickoff_from:
         return jsonify(success=False, error="Fenêtre horaire invalide."), 400
+    # Délai minimum avant le coup d'envoi : la valeur du formulaire est bornée
+    # par le plancher du monde, et la réponse renvoie toujours la valeur qui a
+    # réellement filtré le vivier.
+    kickoff_rule = coupon_kickoff_rule(prediction_engine, payload.get("min_lead_minutes"))
 
     if payload.get("confirm") is True:
         token = str(payload.get("confirmation_token") or "")
@@ -3863,6 +3947,25 @@ def api_generate_coupon():
         if not confirmed_picks:
             return jsonify(success=False,
                            error="Aucune prédiction valide dans ce coupon."), 409
+        # Un coupon FIFA peut avoir été préparé onze minutes avant le coup
+        # d'envoi puis confirmé après le début du match. On revérifie le délai
+        # avant tout débit : une jambe devenue injouable ne doit rien coûter.
+        pending_rule = pending.get("kickoff_rule") or {}
+        applied_lead = pending_rule.get("applied_min_lead_minutes")
+        if applied_lead is not None:
+            late_picks = coupon_picks_too_late(
+                confirmed_picks,
+                datetime.datetime.now(datetime.timezone.utc).timestamp(),
+                applied_lead)
+            if late_picks:
+                db.session.delete(pending_record)
+                db.session.commit()
+                return jsonify(
+                    success=False,
+                    error=("Ce coupon contient un match dont le coup d’envoi est trop "
+                           f"proche (délai de sécurité : {int(applied_lead)} minutes). "
+                           "Aucun crédit n’a été débité ; relancez l’analyse."),
+                    kickoff_rule=pending_rule), 409
         # Réclamer le jeton dans la même transaction que le débit évite qu'un
         # double clic ou deux requêtes simultanées débitent deux fois ce coupon.
         claimed = (PendingCoupon.query.filter_by(id=pending_record.id, user_id=user.id)
@@ -3950,6 +4053,7 @@ def api_generate_coupon():
                        risk_threshold_applied=pending.get("risk_threshold"),
                        risk_threshold_adapted=(pending.get("risk_threshold_requested")
                                                not in (None, pending.get("risk_threshold"))),
+                       kickoff_rule=pending.get("kickoff_rule"),
                        model_odds_only=any(bool(pick.get("model_odds_only"))
                                            for pick in confirmed_picks),
                        quote_notice=(MODEL_QUOTE_NOTICE
@@ -4045,8 +4149,11 @@ def api_generate_coupon():
     # couvre la journée, en écartant les matchs qui commencent dans moins de
     # quinze minutes et ceux qui sont au-delà de vingt-quatre heures.
     real_day_coupon = prediction_engine == "calibre"
-    implicit_floor = now + REAL_COUPON_MIN_LEAD_SECONDS if real_day_coupon else None
-    implicit_ceiling = now + REAL_COUPON_HORIZON_SECONDS if real_day_coupon else None
+    # Le plancher et le plafond s'appliquent aux trois mondes : le réel garde
+    # ses quinze minutes par défaut, le FIFA et le PES suivent la règle renvoyée
+    # au client. Un match trop proche serait déjà lancé au moment du débit.
+    implicit_floor = now + kickoff_rule["applied_min_lead_minutes"] * 60
+    implicit_ceiling = now + kickoff_rule["horizon_minutes"] * 60
     if prediction_engine not in {"calibre", "pes"}:
         # PES a ses propres championnats : les familles de ligues réelles ou
         # FIFA ne s'y appliquent pas.
@@ -4063,6 +4170,8 @@ def api_generate_coupon():
                        error="Aucun crédit de prédiction disponible. Contactez l’administrateur pour recharger votre solde.",
                        contact=contact), 403
     upcoming = []
+    excluded_too_soon = 0
+    excluded_too_far = 0
     for match in matches:
         if not isinstance(match, dict) or not match.get("I") or not match.get("O1") or not match.get("O2"):
             continue
@@ -4072,41 +4181,57 @@ def api_generate_coupon():
             kickoff = float(match.get("S") or 0)
         except (TypeError, ValueError):
             kickoff = 0
-        if kickoff and kickoff >= now and not feed_rules.finish_evidence(match):
-            if implicit_floor is not None and kickoff < implicit_floor:
-                continue
-            if implicit_ceiling is not None and kickoff > implicit_ceiling:
-                continue
-            # Les versions installées qui envoient encore une plage horaire
-            # gardent leur choix, sans jamais passer sous le plancher implicite.
-            if kickoff_from is not None and kickoff < kickoff_from:
-                continue
-            if kickoff_to is not None and kickoff > kickoff_to:
-                continue
-            upcoming.append(match)
+        if not kickoff or kickoff < now or feed_rules.finish_evidence(match):
+            continue
+        # Les versions installées qui envoient encore une plage horaire
+        # gardent leur choix, sans jamais passer sous le plancher implicite.
+        if kickoff_from is not None and kickoff < kickoff_from:
+            continue
+        if kickoff_to is not None and kickoff > kickoff_to:
+            continue
+        if kickoff < implicit_floor:
+            excluded_too_soon += 1
+            continue
+        if kickoff > implicit_ceiling:
+            excluded_too_far += 1
+            continue
+        upcoming.append(match)
     upcoming.sort(key=lambda match: float(match.get("S") or 0))
+    feed_metadata["kickoff_exclusions"] = {"too_soon": excluded_too_soon,
+                                           "too_far": excluded_too_far}
     # Pair/Impair et Score exact ne sont jamais publiés par le flux 888starz
     # (aucun groupe 74/75 ni 76/77 sur les relevés complets). Exception assumée :
     # quand l'un de ces marchés est choisi explicitement, la jambe est acceptée
     # sur la cote modèle et le coupon l'indique, au lieu de bloquer la demande.
     target_key = " ".join(str(target_market).strip().lower().split())
     if not upcoming:
-        if real_day_coupon and real_leagues:
-            message = ("Aucun match à venir dans les ligues choisies sur les prochaines "
-                       "24 heures ; les coups d’envoi à moins de 15 minutes sont écartés.")
+        applied_lead = kickoff_rule["applied_min_lead_minutes"]
+        horizon_hours = kickoff_rule["horizon_minutes"] // 60
+        if excluded_too_soon and not excluded_too_far:
+            message = (f"{excluded_too_soon} match(s) écarté(s) : le coup d’envoi est dans "
+                       f"moins de {applied_lead} minutes. Réessayez un peu plus tard.")
+        elif excluded_too_far and not excluded_too_soon:
+            message = (f"{excluded_too_far} match(s) écarté(s) : le coup d’envoi dépasse "
+                       f"l’horizon de {horizon_hours} heures.")
+        elif real_day_coupon and real_leagues:
+            message = (f"Aucun match à venir dans les ligues choisies sur les prochaines "
+                       f"{horizon_hours} heures ; les coups d’envoi à moins de "
+                       f"{applied_lead} minutes sont écartés.")
         elif real_day_coupon:
-            message = ("Aucun match ne commence dans les prochaines 24 heures ; "
-                       "les coups d’envoi à moins de 15 minutes sont écartés.")
+            message = (f"Aucun match ne commence dans les prochaines {horizon_hours} heures ; "
+                       f"les coups d’envoi à moins de {applied_lead} minutes sont écartés.")
         elif prediction_engine == "pes":
             message = ("Aucun match PES à venir pour le moment. "
                        "Le flux virtuel republie ses rencontres en continu ; réessayez dans quelques minutes.")
         elif kickoff_from is not None or kickoff_to is not None:
             message = "Aucun match ne commence dans la plage horaire demandée."
         else:
-            message = "Aucun match à venir ne correspond à cette famille de ligue."
+            message = (f"Aucun match FIFA à venir dans l’horizon de {horizon_hours} heures "
+                       "pour cette famille de ligue.")
         return jsonify(success=True, picks=[], providers=[], feed=feed_metadata, total_odds=None,
                        requested_engine=prediction_engine,
                        kickoff_window=kickoff_window_payload(kickoff_from, kickoff_to),
+                       kickoff_rule=kickoff_rule,
                        message=message)
 
     picks = []
@@ -4699,6 +4824,7 @@ def api_generate_coupon():
             "market_label": auto_type if market == "Auto" else market,
             "risk_threshold": applied_risk_threshold,
             "risk_threshold_requested": requested_risk_threshold,
+            "kickoff_rule": kickoff_rule,
         }
         db.session.add(PendingCoupon(token=confirmation_token, user_id=user.id,
                                      payload=json.dumps(pending_payload, ensure_ascii=False)))
@@ -4712,6 +4838,7 @@ def api_generate_coupon():
                        credits_remaining=prediction_credit_balance(user.id),
                        model_odds_only=model_quote_exception,
                        quote_notice=(MODEL_QUOTE_NOTICE if model_quote_exception else None),
+                       kickoff_rule=kickoff_rule,
                        **risk_threshold_fields)
     saved_coupon = None
     if picks:
@@ -4746,6 +4873,7 @@ def api_generate_coupon():
                    confirmation_required=False,
                    model_odds_only=model_quote_exception,
                    quote_notice=(MODEL_QUOTE_NOTICE if model_quote_exception else None),
+                   kickoff_rule=kickoff_rule,
                    **risk_threshold_fields,
                    message=("" if picks else
                             ("Le flux PES ne publie aucune cote exploitable pour ce marché pour le moment."

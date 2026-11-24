@@ -6820,6 +6820,12 @@ class MainActivity : ComponentActivity() {
         count.contentDescription = "Nombre de matchs, de 1 à 10"
         count.setSelection(lastCouponSettings.optInt("count", 3).coerceIn(1, 10) - 1)
         form.addView(count, fullWidth())
+        form.addView(fieldLabel("Délai minimum avant coup d'envoi"))
+        val leadChoices = listOf(5, 10, 15, 30)
+        val lead = spinner(leadChoices.map { "≥ $it min" }, "Délai minimum avant coup d'envoi")
+        lead.setSelection(leadChoices.indexOf(lastCouponSettings.optInt("min_lead_minutes", 10)).coerceAtLeast(0))
+        form.addView(lead, fullWidth())
+        form.addView(label("Un match dont le coup d'envoi est plus proche est écarté : il faut le temps de confirmer et de créer le code bookmaker. Le football réel applique au moins 15 min, le virtuel au moins 5 min.", 10f, MUTED).withMargin(top = 4))
         content.addView(form, fullWidth().also { it.bottomMargin = dp(12) })
         val generate = actionButton(if (loggedIn) "✦   Générer le coupon" else "Se connecter pour générer le coupon") {
             if (!hasSession()) {
@@ -6844,6 +6850,7 @@ class MainActivity : ComponentActivity() {
                 .put("risk_threshold", risks[risk.selectedItemPosition].second)
                 .put("prediction_engine", engineKey)
                 .put("world", couponWorld)
+                .put("min_lead_minutes", leadChoices[lead.selectedItemPosition])
                 .put("virtual_engine", couponVirtualEngine)
             lastCouponSettings = JSONObject(payload.toString())
             generateCoupon(payload)
@@ -6953,6 +6960,19 @@ class MainActivity : ComponentActivity() {
                     (if (json.optBoolean("risk_threshold_adapted") && requested != appliedRisk)
                         " (adapté au marché, seuil demandé $requested%)" else ""),
                 10f, MUTED).withMargin(top = 6))
+        }
+        json.optJSONObject("kickoff_rule")?.let { rule ->
+            val appliedLead = rule.optInt("applied_min_lead_minutes", 0)
+            if (appliedLead > 0) {
+                val requestedLead = rule.optInt("requested_min_lead_minutes", appliedLead)
+                val horizon = rule.optInt("horizon_minutes", 0) / 60
+                content.addView(label(
+                    "Coup d'envoi minimum · ≥ $appliedLead min" +
+                        (if (requestedLead != appliedLead)
+                            " (demandé $requestedLead min, plancher appliqué)" else "") +
+                        " · horizon $horizon h",
+                    10f, MUTED).withMargin(top = 4))
+            }
         }
         val exceptionNotice = json.optString("quote_notice").takeIf {
             json.optBoolean("model_odds_only") && it.isNotBlank() && it != "null"

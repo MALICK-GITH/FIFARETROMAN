@@ -1,4 +1,10 @@
 {
+  "1.5.76": [
+    "Le coupon FIFA et PES applique un délai minimum avant le coup d’envoi : 10 minutes par défaut, réglable de 5 à 30 minutes directement dans le formulaire",
+    "Les matchs trop proches sont écartés avant l’analyse et le coupon annonce combien de rencontres ont été retirées, avec l’horizon retenu (6 h pour FIFA, 24 h pour PES et le football réel)",
+    "À la confirmation, le délai est revérifié : si un match a commencé entre-temps, le coupon est refusé sans consommer l’essai gratuit ni les crédits",
+    "Le football réel conserve son plancher de 15 minutes ; aucun moteur, seuil de risque ou autre règle d’accès ne change"
+  ],
   "1.5.75": [
     "L’analyse d’un match PES affiche désormais exactement le même écran de prédiction que FIFA et CALIBRE : verdict, lecture en clair, radar des forces, marchés, analyse détaillée et sauvegarde d’image",
     "Le ticket code bookmaker fonctionne sur les matchs PES : les 9 marchés compatibles (1X2, double chance, totaux, totaux par équipe, les deux marquent, handicap, pair/impair, score exact) génèrent leurs codes 888starz, 1xBet, Coldbet et Paripesa, avec la cote du flux relue côté serveur quand l’app ne l’a pas résolue",
