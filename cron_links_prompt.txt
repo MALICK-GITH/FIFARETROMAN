@@ -23,12 +23,12 @@ ENDPOINTS DISPONIBLES:
 7. /cron/stats - Statistiques de monitoring
 
 EXEMPLE DE SORTIE ATTENDUE:
-https://fifaoracxpredorizon.onrender.com/cron/update-results?secret=MOON1234
-https://fifaoracxpredorizon.onrender.com/cron/settle-pending?secret=MOON1234
-https://fifaoracxpredorizon.onrender.com/cron/cleanup?secret=MOON1234
+https://fifahorizonx.onrender.com/cron/update-results?secret=MOON1234
+https://fifahorizonx.onrender.com/cron/settle-pending?secret=MOON1234
+https://fifahorizonx.onrender.com/cron/cleanup?secret=MOON1234
 
 DIRECTIVES:
 - Utilise uniquement les endpoints nécessaires pour le fonctionnement actuel
 - Priorise: update-results, settle-pending, cleanup
 - Assure-toi que le secret key correspond à TRACKING_CRON_SECRET
-- Le domaine doit être celui de production (fifaoracxpredorizon.onrender.com)
+- Le domaine doit être celui de production (fifahorizonx.onrender.com)

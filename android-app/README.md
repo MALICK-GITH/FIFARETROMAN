@@ -1,6 +1,6 @@
 # ORACXPRED Android
 
-Application Android native connectée au serveur de production `https://fifaoracxpredorizon.onrender.com`. L’écran, les formulaires, la liste de matchs, le générateur de coupons, l’historique et la galerie sont des vues Android natives. L’app utilise les routes JSON du serveur Flask pour les données et l’authentification.
+Application Android native connectée au serveur de production `https://fifahorizonx.onrender.com`. L’écran, les formulaires, la liste de matchs, le générateur de coupons, l’historique et la galerie sont des vues Android natives. L’app utilise les routes JSON du serveur Flask pour les données et l’authentification.
 
 ## Fonctions
 

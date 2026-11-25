@@ -1,4 +1,9 @@
 {
+  "1.5.77": [
+    "Le serveur de production devient fifahorizonx.onrender.com : matchs, analyses, coupons, suivi et notifications passent par cette adresse",
+    "L’ancien lien est retiré de l’application ; seuls les comptes à jour reçoivent les données et les alertes",
+    "Aucune autre modification : les moteurs, les crédits, l’essai gratuit et les seuils de risque restent identiques"
+  ],
   "1.5.76": [
     "Le coupon FIFA et PES applique un délai minimum avant le coup d’envoi : 10 minutes par défaut, réglable de 5 à 30 minutes directement dans le formulaire",
     "Les matchs trop proches sont écartés avant l’analyse et le coupon annonce combien de rencontres ont été retirées, avec l’horizon retenu (6 h pour FIFA, 24 h pour PES et le football réel)",
@@ -125,7 +130,7 @@
     "Dans la galerie, un coupon de plusieurs jambes annonce ce qu’il fait : « Voir le 1er match » ouvre la première jambe, pas l’ensemble du coupon"
   ],
   "1.5.51": [
-    "L'application joint le nouveau serveur fifaoracxpredorizon.onrender.com : matchs, analyses, coupons et notifications refonctionnent",
+    "L'application joint le nouveau serveur fifahorizonx.onrender.com : matchs, analyses, coupons et notifications refonctionnent",
     "Mise à jour obligatoire : l'ancien serveur fifaretroman-53gf.onrender.com est hors service, donc seuls les comptes à jour reçoivent les données et les alertes"
   ],
   "1.5.50": [
