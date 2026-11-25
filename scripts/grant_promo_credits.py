@@ -52,6 +52,12 @@ def parse_args() -> argparse.Namespace:
                         help="Message de la notification et du push.")
     parser.add_argument("--skip-push", action="store_true",
                         help="Crée l'annonce interne sans envoyer de push.")
+    parser.add_argument("--push-only", action="store_true",
+                        help="N'écrit aucun crédit : envoie seulement le push d'une "
+                             "annonce déjà accordée.")
+    parser.add_argument("--notification-id", type=int, default=None,
+                        help="Annonce à pousser avec --push-only (défaut : dernière "
+                             "annonce globale de type crédits).")
     return parser.parse_args()
 
 
@@ -73,6 +79,81 @@ def connect_with_retry(database_url: str, attempts: int = 3):
     raise SystemExit(f"Connexion à la base impossible : {last_error}")
 
 
+def send_bonus_push(args: argparse.Namespace, database_url: str) -> int:
+    """Envoie le push d'un bonus déjà crédité, sans toucher aux soldes."""
+    with connect_with_retry(database_url) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "select count(*) from push_delivery_logs where dedupe_key = %s",
+                (args.reason,))
+            existing = cur.fetchone()[0]
+            if existing and not args.force:
+                print(json.dumps({"status": "already_pushed", "deliveries": existing,
+                                  "reason": args.reason}, ensure_ascii=False))
+                return 1
+
+            if args.notification_id:
+                cur.execute("select id from notifications where id = %s",
+                            (args.notification_id,))
+            else:
+                cur.execute(
+                    "select id from notifications where is_global "
+                    "and notification_type = 'credits' order by id desc limit 1")
+            row = cur.fetchone()
+            if not row:
+                print("Aucune annonce de crédits à pousser.")
+                return 1
+            notification_id = row[0]
+
+            cur.execute(
+                "select distinct d.token from push_devices d "
+                "where length(d.token) > 80 "
+                "  and d.user_id not in (select user_id from push_preferences "
+                "                         where credits = false)")
+            tokens = [row[0] for row in cur.fetchall()]
+            conn.commit()
+
+            if not tokens:
+                print(json.dumps({"status": "no_devices", "notification_id": notification_id},
+                                 ensure_ascii=False))
+                return 1
+
+            from push_notifications import send_push
+
+            result = send_push(
+                tokens, args.title, args.message,
+                kind="global", route="subscription", channel="credits",
+                dedupe_key=args.reason, notification_id=notification_id)
+
+            summary = {
+                "status": "pushed",
+                "reason": args.reason,
+                "notification_id": notification_id,
+                "devices": len(tokens),
+                "push": result,
+            }
+
+            try:
+                cur.execute(
+                    "insert into push_delivery_logs "
+                    "(created_at, kind, user_id, title, route, channel, dedupe_key, "
+                    " attempted, sent, failed, removed_tokens, errors, reason) "
+                    "values (now(), 'global', null, %s, 'subscription', 'credits', %s, "
+                    "        %s, %s, %s, %s, %s, %s)",
+                    (args.title[:200], args.reason[:160],
+                     result.get("attempted", 0), result.get("sent", 0),
+                     result.get("failed", 0), result.get("removed", 0),
+                     (", ".join(result.get("errors") or []) or None),
+                     (result.get("reason") or None)))
+                conn.commit()
+            except Exception as exc:  # noqa: BLE001
+                conn.rollback()
+                print(f"Journal push non écrit : {type(exc).__name__}", file=sys.stderr)
+
+            print(json.dumps(summary, ensure_ascii=False, indent=2))
+    return 0
+
+
 def main() -> int:
     args = parse_args()
     if args.amount <= 0 or args.amount > 1000:
@@ -82,6 +163,9 @@ def main() -> int:
     if not database_url:
         print("DATABASE_URL manquant dans .env.")
         return 2
+
+    if args.push_only:
+        return send_bonus_push(args, database_url)
 
     with connect_with_retry(database_url) as conn:
         with conn.cursor() as cur:
