@@ -2482,12 +2482,12 @@ def api_real_match_prediction(match_id):
                        "level": (prediction.get("fiabilite") or {}).get("niveau"),
                        "samples": ((prediction.get("match") or {}).get("ligue") or {}).get("matchs"),
                        "explanation": (prediction.get("fiabilite") or {}).get("explication"),
+                       "expected_goals_source": (prediction.get("fiabilite") or {}).get("source_buts_attendus"),
+                       "data_updated_at": (prediction.get("model") or {}).get("data_updated_at"),
+                       "data_warning": (prediction.get("model") or {}).get("data_warning"),
                        "picks": recommendations}],
         "recommendations": recommendations, "market_probabilities": recommendations,
-        "primary_pick": next((row for row in recommendations
-                               if row.get("calibre_key") == ((prediction.get("auto") or {}).get("selection") or {}).get("cle")
-                               and row.get("calibre_market") == ((prediction.get("auto") or {}).get("selection") or {}).get("marche")
-                               and row.get("line") == ((prediction.get("auto") or {}).get("selection") or {}).get("ligne")), None),
+        "primary_pick": next((row for row in recommendations if row.get("calibre_auto")), None),
         "expected_goals": expected_goals,
         "provenance": {"source": "Flux de matchs réels", "calculated_at": prediction.get("generated_at"),
                        "feed": {"source": "Football réel", "updated_at": prediction.get("generated_at")},
@@ -5474,6 +5474,27 @@ def hybrid_health():
         return jsonify(health)
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+
+
+@app.route('/admin/calibre-health')
+def calibre_health():
+    """Healthcheck de l'API CALIBRE (football réel uniquement)."""
+    if not session.get('user_id'):
+        return redirect(url_for('login'))
+
+    user = User.query.get(session['user_id'])
+    if not user or not user.is_admin:
+        return jsonify({"error": "Admin only"}), 403
+
+    try:
+        payload = calibre_api.health(force=True)
+        payload["ok"] = True
+        payload["min_reliability"] = calibre_api.MIN_RELIABILITY or None
+        return jsonify(payload)
+    except calibre_api.CalibreError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 503
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
 
 
 # Route d'inscription gérée par user_bp

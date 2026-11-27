@@ -28,18 +28,28 @@ API_BASE = os.getenv(
 ).strip().rstrip("/")
 API_KEY = os.getenv("CALIBRE_API_KEY", "").strip()
 TIMEOUT = (5, 30)
-MAX_DATA_AGE_DAYS = max(1, int(os.getenv("CALIBRE_MAX_DATA_AGE_DAYS", "45")))
+# Les notes CALIBRE sont figées par conception (dernière mise à jour le
+# 23/10/2026). Un seuil de 45 jours coupait tout le moteur réel au bout de six
+# semaines ; 120 jours laissent le temps au fournisseur de rafraîchir ses données.
+MAX_DATA_AGE_DAYS = max(1, int(os.getenv("CALIBRE_MAX_DATA_AGE_DAYS", "120")))
+# Niveau minimal accepté : "", "faible", "moyenne" ou "elevee". Vide = aucune
+# restriction, comportement historique conservé.
+MIN_RELIABILITY = os.getenv("CALIBRE_MIN_RELIABILITY", "").strip().lower()
 ROSTER_CACHE_SECONDS = 6 * 60 * 60
+ROSTER_FAILURE_SECONDS = 10 * 60
 HEALTH_CACHE_SECONDS = 5 * 60
 PREDICTION_CACHE_SECONDS = 5 * 60
 MIN_TEAM_MATCH_SCORE = 0.90
 MIN_TEAM_MATCH_MARGIN = 0.08
+_RELIABILITY_ORDER = {"faible": 0, "moyenne": 1, "elevee": 2}
 
 _LOCK = threading.RLock()
 _ROSTER_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+_ROSTER_FAILURE_CACHE: dict[str, float] = {}
 _LEAGUE_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _HEALTH_CACHE: dict[str, Any] = {"at": 0.0, "value": None}
 _PREDICTION_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_TEAM_LOOKUP_CACHE: dict[tuple[str, str], tuple[float, dict[str, Any] | None]] = {}
 
 _CYRILLIC = {
     "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e",
@@ -72,6 +82,7 @@ _NON_REAL_LEAGUE_MARKERS = (
     "e-sports", "cyber league", "virtual", "short football", "3x3", "4x4",
     "5x5", "budnesliga", "volta", "penalty shootout", "highscore",
     "student league", "team vs player", "statistics round", "duel of the players",
+    "alternative",
 )
 
 
@@ -112,13 +123,28 @@ def _request(method: str, path: str, *, params=None, payload=None) -> dict[str, 
     headers = {"Accept": "application/json"}
     if API_KEY:
         headers["X-API-Key"] = API_KEY
-    try:
-        response = requests.request(
-            method, f"{API_BASE}/{path.lstrip('/')}" , params=params,
-            json=payload, headers=headers, timeout=TIMEOUT,
-        )
-    except requests.RequestException as exc:
-        raise CalibreError("CALIBRE est momentanément indisponible.") from exc
+    last_error: Exception | None = None
+    for attempt in range(2):
+        try:
+            response = requests.request(
+                method, f"{API_BASE}/{path.lstrip('/')}" , params=params,
+                json=payload, headers=headers, timeout=TIMEOUT,
+            )
+        except requests.RequestException as exc:
+            last_error = exc
+            if attempt == 0:
+                time.sleep(0.4)
+                continue
+            raise CalibreError("CALIBRE est momentanément indisponible.") from exc
+        # Une erreur serveur passagère mérite un second essai ; une erreur de
+        # paramètres (4xx) est définitive et ne doit pas être rejouée.
+        if response.status_code >= 500 and attempt == 0:
+            last_error = CalibreError(f"CALIBRE a renvoyé HTTP {response.status_code}.")
+            time.sleep(0.6)
+            continue
+        break
+    else:  # pragma: no cover - boucle toujours interrompue ci-dessus
+        raise CalibreError("CALIBRE est momentanément indisponible.") from last_error
     try:
         data = response.json()
     except ValueError as exc:
@@ -151,10 +177,21 @@ def health(*, force: bool = False) -> dict[str, Any]:
         "data_age_days": round(age, 1) if age is not None else None,
         "data_stale": age is None or age > MAX_DATA_AGE_DAYS,
         "max_data_age_days": MAX_DATA_AGE_DAYS,
+        "data_warning": None,
         "api_time": data.get("heure"),
     }
     if result["data_stale"]:
-        raise CalibreError("Les données CALIBRE sont trop anciennes pour publier une prédiction fiable.")
+        # Les notes CALIBRE sont figées par conception : on continue à publier
+        # en signalant la date réelle, au lieu de couper tout le moteur réel.
+        result["data_warning"] = (
+            "Données CALIBRE du "
+            + (str(updated)[:10] if updated else "jour inconnu")
+            + " ; la confiance est plafonnée."
+        )
+        # Garde-fou absolu : au-delà de trois fois le seuil, les données ne
+        # décrivent plus la saison en cours et la prédiction est refusée.
+        if age is not None and age > MAX_DATA_AGE_DAYS * 3:
+            raise CalibreError("Les données CALIBRE sont trop anciennes pour publier une prédiction fiable.")
     with _LOCK:
         _HEALTH_CACHE.update(at=now, value=result)
     return result
@@ -166,6 +203,20 @@ def _league_roster(league_id: str) -> list[dict[str, Any]]:
         cached = _ROSTER_CACHE.get(league_id)
         if cached and now - cached[0] < ROSTER_CACHE_SECONDS:
             return [dict(row) for row in cached[1]]
+        failed_at = _ROSTER_FAILURE_CACHE.get(league_id)
+        if failed_at and now - failed_at < ROSTER_FAILURE_SECONDS:
+            raise CalibreError("Effectif CALIBRE indisponible pour cette ligue.")
+    try:
+        return _load_league_roster(league_id, now)
+    except CalibreError:
+        # Mémoriser l'échec évite de retélécharger un effectif incomplet pour
+        # chaque match d'un même lot ; le repli par équipe prend le relais.
+        with _LOCK:
+            _ROSTER_FAILURE_CACHE[league_id] = now
+        raise
+
+
+def _load_league_roster(league_id: str, now: float) -> list[dict[str, Any]]:
     data = _request("GET", "equipes", params={"ligue_id": league_id, "limite": 200})
     rows = data.get("equipes")
     if not isinstance(rows, list) or not rows:
@@ -178,6 +229,43 @@ def _league_roster(league_id: str) -> list[dict[str, Any]]:
     with _LOCK:
         _ROSTER_CACHE[league_id] = (now, roster)
     return [dict(row) for row in roster]
+
+
+def _lookup_team(source_name: Any, source_alt_name: Any,
+                 league_id: str) -> dict[str, Any] | None:
+    """Resolve one team directly when a league roster is too large to download.
+
+    `/equipes` returns at most 200 rows, so a championship with more teams
+    cannot be matched against a full roster. Querying by name inside the
+    confirmed league keeps the strict uniqueness check without loading the
+    whole competition.
+    """
+    query = str(source_name or source_alt_name or "").strip()
+    if not query:
+        return None
+    key = (_norm(query), str(league_id))
+    now = time.monotonic()
+    with _LOCK:
+        cached = _TEAM_LOOKUP_CACHE.get(key)
+        if cached and now - cached[0] < ROSTER_CACHE_SECONDS:
+            return dict(cached[1]) if cached[1] else None
+    try:
+        data = _request("GET", "equipes",
+                        params={"q": query, "ligue_id": league_id, "limite": 200})
+    except CalibreError:
+        return None
+    rows = [row for row in (data.get("equipes") or [])
+            if isinstance(row, dict) and row.get("nom")
+            and str(row.get("ligue_id")) == str(league_id)]
+    resolved = None
+    if rows:
+        try:
+            resolved = _resolve_team(source_name, source_alt_name, rows)
+        except CalibreError:
+            resolved = None
+    with _LOCK:
+        _TEAM_LOOKUP_CACHE[key] = (now, dict(resolved) if resolved else None)
+    return dict(resolved) if resolved else None
 
 
 def _confirm_real_league(league_id: str, source_label: str) -> dict[str, Any]:
@@ -336,25 +424,37 @@ def prepare_match(match: dict[str, Any]) -> dict[str, Any]:
     if not league_id.isdigit():
         raise CalibreError("Identifiant de ligue absent : CALIBRE ne peut pas être aligné sûrement sur ce match.")
     league_info = _confirm_real_league(league_id, league)
-    # Utiliser l'effectif s'il a déjà été chargé pour une analyse précédente,
-    # mais ne pas bloquer chaque match sur un appel réseau supplémentaire :
-    # /predire renvoie lui-même l'identité et le profil de chaque équipe.
+    # Charger l'effectif une fois par ligue (cache 6 h). Si la ligue dépasse la
+    # limite de 200 équipes publiée par CALIBRE, on retombe sur une recherche
+    # ciblée par équipe afin de conserver le contrôle d'unicité.
     now = time.monotonic()
     with _LOCK:
         cached_roster = _ROSTER_CACHE.get(league_id)
         roster = ([dict(row) for row in cached_roster[1]]
                   if cached_roster and now - cached_roster[0] < ROSTER_CACHE_SECONDS else [])
+    if not roster:
+        try:
+            roster = _league_roster(league_id)
+        except CalibreError:
+            roster = []
     if any(_norm(name) in {"home", "away", "a domicile", "a l exterieur", "unknown"}
            for name in (match.get("O1"), match.get("O2"))):
         raise CalibreError("Le flux n’a pas fourni les noms réels des deux équipes.")
-    try:
-        home = _resolve_team(match.get("O1"), match.get("O1E"), roster) if roster else None
-    except CalibreError:
-        home = None
-    try:
-        away = _resolve_team(match.get("O2"), match.get("O2E"), roster) if roster else None
-    except CalibreError:
-        away = None
+    home = None
+    away = None
+    if roster:
+        try:
+            home = _resolve_team(match.get("O1"), match.get("O1E"), roster)
+        except CalibreError:
+            home = None
+        try:
+            away = _resolve_team(match.get("O2"), match.get("O2E"), roster)
+        except CalibreError:
+            away = None
+    if home is None:
+        home = _lookup_team(match.get("O1"), match.get("O1E"), league_id)
+    if away is None:
+        away = _lookup_team(match.get("O2"), match.get("O2E"), league_id)
     if home and away and str(home.get("id")) == str(away.get("id")):
         raise CalibreError("Les deux équipes correspondent à la même équipe CALIBRE.")
     # Le catalogue a confirmé l'identifiant et le nom du championnat. En cas
@@ -469,9 +569,13 @@ def predict_batch(matches: list[dict[str, Any]], *, common: dict[str, Any] | Non
             label = str(match.get("LE") or match.get("L") or "").strip()
             if league_id in league_ids and label:
                 labels_by_id.setdefault(league_id, label)
-        with ThreadPoolExecutor(max_workers=min(8, len(labels_by_id))) as pool:
-            futures = [pool.submit(_confirm_real_league, league_id, label)
-                       for league_id, label in labels_by_id.items()]
+        with ThreadPoolExecutor(max_workers=min(8, max(1, len(labels_by_id) * 2))) as pool:
+            futures = []
+            for league_id, label in labels_by_id.items():
+                futures.append(pool.submit(_confirm_real_league, league_id, label))
+                # Précharger l'effectif en parallèle : prepare_match le réutilise
+                # ensuite depuis le cache au lieu d'attendre ligue par ligue.
+                futures.append(pool.submit(_league_roster, league_id))
             for future in as_completed(futures):
                 try:
                     future.result()
@@ -528,10 +632,45 @@ def recommendations(prediction: dict[str, Any]) -> list[dict[str, Any]]:
     level_label = str(reliability.get("niveau") or "faible").strip().lower()
     level = "".join(ch for ch in unicodedata.normalize("NFKD", level_label)
                     if not unicodedata.combining(ch))
+    # Seuil facultatif : si CALIBRE_MIN_RELIABILITY est défini, une prédiction
+    # trop peu étayée n'est pas proposée au coupon.
+    minimum_level = _RELIABILITY_ORDER.get(MIN_RELIABILITY)
+    if minimum_level is not None and _RELIABILITY_ORDER.get(level, 0) < minimum_level:
+        return []
     try:
         confidence = float(score) / 100 if score is not None else None
     except (TypeError, ValueError):
         confidence = None
+    model_meta = prediction.get("model") if isinstance(prediction.get("model"), dict) else {}
+    data_warning = model_meta.get("data_warning")
+    if data_warning and confidence is not None:
+        confidence = min(confidence, 0.5)
+    auto = prediction.get("auto") if isinstance(prediction.get("auto"), dict) else {}
+    auto_selection = auto.get("selection") if isinstance(auto.get("selection"), dict) else {}
+    auto_key = str(auto_selection.get("cle") or "").strip().upper()
+    auto_market = str(auto_selection.get("marche") or "").strip()
+    auto_line = auto_selection.get("ligne")
+    if auto_line is None and auto_key:
+        auto_line_match = re.search(r"\(([-+]?\d+(?:\.\d+)?)\)", auto_key)
+        if auto_line_match:
+            try:
+                auto_line = float(auto_line_match.group(1))
+            except ValueError:
+                auto_line = None
+    if auto_line is not None:
+        try:
+            auto_line = float(auto_line)
+        except (TypeError, ValueError):
+            pass
+
+    def _same_line(left: Any, right: Any) -> bool:
+        if left is None and right is None:
+            return True
+        try:
+            return abs(float(left) - float(right)) < 1e-9
+        except (TypeError, ValueError):
+            return False
+
     for market_id, block in (prediction.get("marches") or {}).items():
         family = market_families.get(market_id)
         rows = block.get("selections") if isinstance(block, dict) else None
@@ -556,6 +695,11 @@ def recommendations(prediction: dict[str, Any]) -> list[dict[str, Any]]:
                         line = float(line_match.group(1))
                     except ValueError:
                         line = None
+            if line is not None:
+                try:
+                    line = float(line)
+                except (TypeError, ValueError):
+                    pass
             raw_selection = ""
             if key == "W1": raw_selection = "home"
             elif key == "X": raw_selection = "draw"
@@ -581,13 +725,30 @@ def recommendations(prediction: dict[str, Any]) -> list[dict[str, Any]]:
                 book = float(row.get("cote_bookmaker")) if row.get("cote_bookmaker") is not None else None
             except (TypeError, ValueError):
                 fair, book = None, None
+            # Une ligne entière (TO(3), H1(-1)) peut être remboursée : sans cette
+            # probabilité, la valeur affichée serait trop optimiste.
+            try:
+                refund = float(row.get("probabilite_remboursement") or 0.0)
+            except (TypeError, ValueError):
+                refund = 0.0
+            refund = min(max(refund, 0.0), max(0.0, 1.0 - probability))
+            try:
+                value = float(row.get("valeur")) if row.get("valeur") is not None else None
+            except (TypeError, ValueError):
+                value = None
+            if value is None and book is not None:
+                value = probability * (book - 1) - (1 - probability - refund)
+            is_auto = (key == auto_key and market_id == auto_market
+                       and _same_line(line, auto_line))
             output.append({
                 "family": family, "market": family, "selection": raw_selection,
                 "raw_selection": raw_selection, "line": line,
                 "probability": probability, "fair_odds": fair, "book_odds": book,
+                "refund_probability": refund,
                 "calibre_key": key, "calibre_market": market_id,
                 "calibre_choice": str(row.get("choix") or key),
-                "calibre_value": row.get("valeur"), "calibre_playable": bool(row.get("jouable")),
+                "calibre_value": value, "calibre_playable": bool(row.get("jouable")),
+                "calibre_auto": is_auto,
                 "provider_count": 1, "provider_total": 1,
                 # CALIBRE est le moteur explicitement sélectionné et chaque
                 # réponse a passé les contrôles de ligue. Les niveaux bas
@@ -596,8 +757,14 @@ def recommendations(prediction: dict[str, Any]) -> list[dict[str, Any]]:
                 "confidence": confidence, "providers": ["CALIBRE"],
                 "evidence": {"source": "CALIBRE", "reliability": level,
                              "reliability_score": score,
+                             "reliability_explanation": reliability.get("explication"),
+                             "expected_goals_source": reliability.get("source_buts_attendus"),
+                             "suggestions": prediction.get("suggestions"),
                              "team_profiles": prediction.get("profils_equipes") or {},
-                             "data_updated_at": (prediction.get("model") or {}).get("data_updated_at")},
+                             "refund_probability": refund,
+                             "data_updated_at": model_meta.get("data_updated_at"),
+                             "data_age_days": model_meta.get("data_age_days"),
+                             "data_warning": data_warning},
             })
     return output
 
