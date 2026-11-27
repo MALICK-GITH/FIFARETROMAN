@@ -5337,7 +5337,7 @@ def _log_prediction_test(user, route):
 def test_oracxpred():
     """Endpoint de test pour le moteur ORACXPRED"""
     if not session.get('user_id'):
-        return redirect(url_for('login'))
+        return redirect(url_for('user_login'))
     
     user = User.query.get(session['user_id'])
     if not user or not user.is_admin:
@@ -5363,7 +5363,7 @@ def test_oracxpred():
 def oracxpred_health():
     """Healthcheck des 5 APIs de prédiction ORACXPRED"""
     if not session.get('user_id'):
-        return redirect(url_for('login'))
+        return redirect(url_for('user_login'))
     
     user = User.query.get(session['user_id'])
     if not user or not user.is_admin:
@@ -5381,7 +5381,7 @@ def oracxpred_health():
 def test_smart_selector():
     """Endpoint de test pour le Smart Market Selector"""
     if not session.get('user_id'):
-        return redirect(url_for('login'))
+        return redirect(url_for('user_login'))
 
     user = User.query.get(session['user_id'])
     if not user or not user.is_admin:
@@ -5408,7 +5408,7 @@ def test_smart_selector():
 def test_hybrid_master():
     """Endpoint de test pour le moteur hybride (MASTER only - rapide)"""
     if not session.get('user_id'):
-        return redirect(url_for('login'))
+        return redirect(url_for('user_login'))
 
     user = User.query.get(session['user_id'])
     if not user or not user.is_admin:
@@ -5435,7 +5435,7 @@ def test_hybrid_master():
 def test_hybrid_full():
     """Endpoint de test pour le moteur hybride (MASTER + LOCAL - complet mais lent)"""
     if not session.get('user_id'):
-        return redirect(url_for('login'))
+        return redirect(url_for('user_login'))
 
     user = User.query.get(session['user_id'])
     if not user or not user.is_admin:
@@ -5462,7 +5462,7 @@ def test_hybrid_full():
 def hybrid_health():
     """Healthcheck du moteur hybride"""
     if not session.get('user_id'):
-        return redirect(url_for('login'))
+        return redirect(url_for('user_login'))
 
     user = User.query.get(session['user_id'])
     if not user or not user.is_admin:
@@ -5480,7 +5480,7 @@ def hybrid_health():
 def calibre_health():
     """Healthcheck de l'API CALIBRE (football réel uniquement)."""
     if not session.get('user_id'):
-        return redirect(url_for('login'))
+        return redirect(url_for('user_login'))
 
     user = User.query.get(session['user_id'])
     if not user or not user.is_admin:
