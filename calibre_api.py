@@ -582,6 +582,33 @@ def predict_batch(matches: list[dict[str, Any]], *, common: dict[str, Any] | Non
                 except CalibreError:
                     # La préparation individuelle conserve le motif précis.
                     pass
+        # Ligues trop grandes pour un effectif complet : résoudre les équipes
+        # en parallèle, une seule fois par nom, pour ne pas enchaîner deux
+        # appels réseau par match dans la génération d'un coupon.
+        fallback_names: set[tuple[str, str, str]] = set()
+        for match in matches:
+            if not isinstance(match, dict):
+                continue
+            league_id = str(match.get("LI") or "")
+            if league_id not in league_ids:
+                continue
+            cached = _ROSTER_CACHE.get(league_id)
+            if cached and time.monotonic() - cached[0] < ROSTER_CACHE_SECONDS:
+                continue
+            for name_key, alt_key in (("O1", "O1E"), ("O2", "O2E")):
+                name = str(match.get(name_key) or "").strip()
+                alt = str(match.get(alt_key) or "").strip()
+                if name or alt:
+                    fallback_names.add((name, alt, league_id))
+        if fallback_names:
+            with ThreadPoolExecutor(max_workers=min(8, len(fallback_names))) as pool:
+                futures = [pool.submit(_lookup_team, name, alt, league_id)
+                           for name, alt, league_id in fallback_names]
+                for future in as_completed(futures):
+                    try:
+                        future.result()
+                    except CalibreError:
+                        pass
     prepared = []
     errors: dict[int, str] = {}
     for index, match in enumerate(matches):

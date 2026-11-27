@@ -176,5 +176,38 @@ class RecommendationTests(unittest.TestCase):
         self.assertLessEqual(rows[0]["confidence"], 0.5)
 
 
+class BatchPrefetchTests(unittest.TestCase):
+    def setUp(self):
+        calibre_api._ROSTER_CACHE.clear()
+        calibre_api._ROSTER_FAILURE_CACHE.clear()
+        calibre_api._LEAGUE_CACHE.clear()
+        calibre_api._TEAM_LOOKUP_CACHE.clear()
+        calibre_api._HEALTH_CACHE.update(at=0.0, value=None)
+
+    def test_large_league_teams_are_prefetched_in_parallel(self):
+        matches = [
+            {"O1": "Alpha", "O2": "Beta", "LE": "Ligue 1", "LI": "123"},
+            {"O1": "Alpha", "O2": "Gamma", "LE": "Ligue 1", "LI": "123"},
+        ]
+        calls = []
+
+        def lookup(name, alt, league_id):
+            calls.append(name)
+            return {"nom": name, "id": name, "ligue_id": league_id}
+
+        with patch.object(calibre_api, "_confirm_real_league",
+                          return_value={"id": "123", "nom": "Ligue 1"}), \
+                patch.object(calibre_api, "_league_roster",
+                             side_effect=calibre_api.CalibreError("trop d'équipes")), \
+                patch.object(calibre_api, "_lookup_team", side_effect=lookup), \
+                patch.object(calibre_api, "_request",
+                             return_value={"ok": True, "resultats": []}):
+            results = calibre_api.predict_batch(matches)
+        self.assertEqual(len(results), 2)
+        self.assertIn("Alpha", calls)
+        self.assertIn("Beta", calls)
+        self.assertIn("Gamma", calls)
+
+
 if __name__ == "__main__":
     unittest.main()
