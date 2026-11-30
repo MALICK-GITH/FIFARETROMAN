@@ -746,6 +746,8 @@ class MainActivity : ComponentActivity() {
     private var accountSummaryAt = 0L
     private var profileCacheBody: String? = null
     private var profileCacheAt = 0L
+    private var creditBadge: TextView? = null
+    private var creditBadgeRefreshAt = 0L
     private var matchPageId: String? = null
     private var matchPageHtml: String? = null
     private var matchPageAt = 0L
@@ -1039,6 +1041,22 @@ class MainActivity : ComponentActivity() {
         }, LinearLayout.LayoutParams(dp(30), dp(30)).apply { rightMargin = dp(9) })
         brand.addView(identity, LinearLayout.LayoutParams(0, -2, 1f))
         header.addView(brand, LinearLayout.LayoutParams(0, -2, 1f))
+        // Pastille de solde : visible sur tous les écrans, alimentée par la
+        // valeur locale puis rafraîchie par /api/account/summary.
+        creditBadge = label("", 11f, LIME, bold = true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(9), dp(5), dp(9), dp(5))
+            minHeight = dp(34)
+            maxWidth = dp(72)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            background = pillBackground(SOFT_PURPLE)
+            visibility = View.GONE
+            isFocusable = true
+            contentDescription = "Solde de prédictions"
+            setOnClickListener { if (hasSession()) showCredits() else showLogin() }
+        }
+        header.addView(creditBadge, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(8) })
         statusText = label("Connexion requise", 11f, ACCENT_DARK, bold = true).apply {
             gravity = Gravity.CENTER
             setPadding(dp(10), dp(6), dp(10), dp(6))
@@ -3535,6 +3553,18 @@ class MainActivity : ComponentActivity() {
 
     }
 
+    /**
+     * Avertit avant de consommer le dernier crédit : sans recharge, aucune
+     * nouvelle analyse payante ne pourra être lancée ensuite.
+     */
+    private fun lastCreditNotice(trial: Boolean, remaining: Int, credits: Int = 1): String {
+        if (trial || remaining < 0 || credits <= 0 || remaining > credits) return ""
+        return if (credits == 1)
+            "\n\n⚠️ C’est votre dernier crédit : après cette analyse, une recharge sera nécessaire pour en lancer une autre."
+        else
+            "\n\n⚠️ Cette action consomme vos $credits derniers crédits : une recharge sera nécessaire ensuite."
+    }
+
     private fun loadCalibrePrediction(matchId: String) {
         request("Vérification du match avec CALIBRE…", showImmediately = true, task = {
             api.get("/api/real/match/$matchId/prediction")
@@ -3544,7 +3574,10 @@ class MainActivity : ComponentActivity() {
                 val trial = response.optBoolean("trial_prediction")
                 AlertDialog.Builder(this)
                     .setTitle(if (trial) "🎁 Confirmer la prédiction d’essai" else "Confirmer l’analyse CALIBRE")
-                    .setMessage(response.optString("message"))
+                    .setMessage(response.optString("message") + lastCreditNotice(
+                        trial,
+                        response.optInt("credits_remaining", -1),
+                        response.optInt("credits_to_use", 1)))
                     .setNegativeButton("Annuler", null)
                     .setPositiveButton(if (trial) "Confirmer l’essai" else "Confirmer et utiliser 1 crédit") { _, _ ->
                         request("Analyse du match réel avec CALIBRE…", showImmediately = true, task = {
@@ -3582,7 +3615,10 @@ class MainActivity : ComponentActivity() {
                 val balance = response.optInt("credits_remaining", -1)
                 summary.addView(label("1 crédit de prédiction utilisé${if (balance >= 0) " · solde restant : $balance" else ""}",
                     10f, LIME, bold = true).withMargin(top = 5))
-                if (balance >= 0 && !isAdminAccount) NotificationScheduler.handleCreditBalance(this, balance)
+                if (balance >= 0 && !isAdminAccount) {
+                    NotificationScheduler.handleCreditBalance(this, balance)
+                    refreshCreditBadge(balance)
+                }
             } else if (response.optBoolean("trial_prediction")) {
                 summary.addView(label("Prédiction d’essai utilisée · aucun crédit débité", 10f, LIME, bold = true)
                     .withMargin(top = 5))
@@ -3807,7 +3843,10 @@ class MainActivity : ComponentActivity() {
                 val trial = response.optBoolean("trial_prediction")
                 AlertDialog.Builder(this)
                     .setTitle(if (trial) "🎁 Confirmer la prédiction d’essai" else "Confirmer l’analyse Solana PES")
-                    .setMessage(response.optString("message"))
+                    .setMessage(response.optString("message") + lastCreditNotice(
+                        trial,
+                        response.optInt("credits_remaining", -1),
+                        response.optInt("credits_to_use", 1)))
                     .setNegativeButton("Annuler", null)
                     .setPositiveButton(if (trial) "Confirmer l’essai" else "Confirmer et utiliser 1 crédit") { _, _ ->
                         request("Analyse Solana PES du match…", showImmediately = true, task = {
@@ -3855,7 +3894,10 @@ class MainActivity : ComponentActivity() {
             val balance = response.optInt("credits_remaining", -1)
             summary.addView(label("1 crédit de prédiction utilisé${if (balance >= 0) " · solde restant : $balance" else ""}",
                 10f, LIME, bold = true).withMargin(top = 5))
-            if (balance >= 0 && !isAdminAccount) NotificationScheduler.handleCreditBalance(this, balance)
+            if (balance >= 0 && !isAdminAccount) {
+                NotificationScheduler.handleCreditBalance(this, balance)
+                refreshCreditBadge(balance)
+            }
         } else if (response.optBoolean("trial_prediction")) {
             summary.addView(label("Prédiction d’essai utilisée · aucun crédit débité", 10f, LIME, bold = true)
                 .withMargin(top = 5))
@@ -6898,9 +6940,14 @@ class MainActivity : ComponentActivity() {
             if (json.optBoolean("confirmation_required")) {
                 val token = json.optString("confirmation_token")
                 val count = json.optInt("credits_to_use", 1)
+                val trial = json.optBoolean("trial_prediction")
+                val remaining = json.optInt("credits_remaining", -1)
+                val base = if (trial) "Cette action utilisera votre prédiction d’essai. Continuer ?"
+                    else "Cette action utilisera $count crédit(s)" +
+                        (if (remaining >= 0) " sur un solde de $remaining" else "") + ". Continuer ?"
                 AlertDialog.Builder(this)
-                    .setTitle(if (json.optBoolean("trial_prediction")) "Confirmer l’essai" else "Confirmer l’utilisation des crédits")
-                    .setMessage(if (json.optBoolean("trial_prediction")) "Cette action utilisera votre prédiction d’essai. Continuer ?" else "Cette action utilisera $count crédit(s). Continuer ?")
+                    .setTitle(if (trial) "Confirmer l’essai" else "Confirmer l’utilisation des crédits")
+                    .setMessage(base + lastCreditNotice(trial, remaining, count))
                     .setNegativeButton("Annuler") { _, _ -> cancelCoupon(token) }
                     .setPositiveButton("Confirmer") { _, _ -> confirmCoupon(token) }
                     .setOnCancelListener { cancelCoupon(token) }
@@ -6943,6 +6990,11 @@ class MainActivity : ComponentActivity() {
         if (json.has("credits_remaining")) {
             val balance = json.optInt("credits_remaining")
             val plural = if (balance > 1) "s" else ""
+            // Avant confirmation, le solde n'a pas bougé ; après, la pastille
+            // doit suivre immédiatement le débit affiché à l'écran.
+            if (!json.optBoolean("confirmation_required") && !isAdminAccount) {
+                refreshCreditBadge(balance)
+            }
             content.addView(messageCard(when {
                 isAdminAccount -> "Compte administrateur · aucun crédit débité."
                 // Avant la confirmation, ce nombre est le solde courant : le débit
@@ -7416,7 +7468,10 @@ class MainActivity : ComponentActivity() {
                 detail.setTextColor(MUTED)
                 detail.text = "$brandName · $count sélection" + (if (count > 1) "s" else "") +
                     "\nPartenaire ${json.optInt("partner")} · ${json.optString("host_used")}" +
-                    "\nCollez ce code dans l’application avant la fin des matchs."
+                    "\nCollez ce code dans l’application avant la fin des matchs." +
+                    (json.optString("price_warning")
+                        .takeIf { it.isNotBlank() && it != "null" }
+                        ?.let { "\n⚠️ $it" } ?: "")
                 copy.visibility = View.VISIBLE
                 copyCode()
             }
@@ -8568,6 +8623,7 @@ class MainActivity : ComponentActivity() {
             val creditsRow = menuRow(R.drawable.ic_card, "Crédits et forfaits", "Choisir une offre et contacter l’administrateur") { showOffers(origin = "profile") }
             accountRows.add(creditsRow)
             tutorialAnchors["profile.credits"] = creditsRow
+            accountRows.add(menuRow(R.drawable.ic_layers, "Mon solde et historique", "Solde, alertes et détail des débits") { showCredits() })
             accountRows.add(menuRow(R.drawable.ic_bell, "Messages", "Résultats, coupons, compte et annonces") { showNotifications() })
             accountRows.add(menuRow(R.drawable.ic_history, "Historique des prédictions", "Vos coupons et leurs résultats") { showHistory() })
             accountRows.add(menuRow(R.drawable.ic_settings, "Paramètres et sécurité", "Alertes, mot de passe et session") { showSettings() })
@@ -11292,6 +11348,183 @@ class MainActivity : ComponentActivity() {
         executor.execute { runCatching { DeviceRegistrar.register(this, api) } }
     }
 
+    /** Met à jour la pastille de solde sans attendre le réseau. */
+    private fun refreshCreditBadge(balance: Int? = null) {
+        val badge = creditBadge ?: return
+        if (!hasSession()) {
+            badge.visibility = View.GONE
+            return
+        }
+        if (isAdminAccount) {
+            badge.visibility = View.VISIBLE
+            badge.text = "∞"
+            badge.setTextColor(LIME)
+            return
+        }
+        val value = balance ?: NotificationStore(this).creditBalance()
+        if (value == null) {
+            badge.visibility = View.GONE
+            return
+        }
+        badge.visibility = View.VISIBLE
+        badge.text = formatCount(value)
+        badge.setTextColor(if (value <= LOW_CREDIT_THRESHOLD) WARN else LIME)
+    }
+
+    /** Historique des crédits : solde, alertes, débits et export CSV. */
+    private fun showCredits(page: Int = 1, direction: String = "") {
+        noteScreen("credits") { showCredits(page, direction) }
+        updateNavActive("profile")
+        if (!hasSession()) {
+            showLogin("Connectez-vous pour voir votre solde et votre historique de crédits.")
+            return
+        }
+        clearContent()
+        sectionTitle("Mes crédits", "Solde, alertes et historique")
+        val suffix = if (direction.isBlank()) "" else "&direction=$direction"
+        request("Chargement de vos crédits…", {
+            api.get("/api/account/credits?page=$page&limit=20$suffix")
+        }) { result ->
+            val json = result.jsonOrNull()
+            if (!result.ok || json?.optBoolean("success") != true) {
+                val reason = json?.optString("error")?.takeIf { it.isNotBlank() && it != "null" }
+                    ?: result.errorMessage("Impossible de charger vos crédits.")
+                content.addView(messageCard(reason), fullWidth())
+                return@request
+            }
+            refreshCreditBadge(json.optInt("available", 0))
+            renderCredits(json, page, direction)
+        }
+    }
+
+    private fun renderCredits(json: JSONObject, page: Int, direction: String) {
+        val available = json.optInt("available", 0)
+        val threshold = json.optInt("low_threshold", LOW_CREDIT_THRESHOLD)
+        val low = json.optBoolean("low_credit", available <= threshold)
+        val exhausted = json.optBoolean("exhausted", available <= 0)
+
+        val summary = cardColumn()
+        summary.addView(label("Solde disponible", 11f, MUTED, bold = true))
+        summary.addView(label(
+            "$available prédiction${if (available > 1) "s" else ""}",
+            30f, if (low) WARN else LIME, bold = true
+        ).withMargin(top = 4))
+        val totals = json.optJSONObject("totals") ?: JSONObject()
+        summary.addView(label(
+            "Reçues : ${totals.optInt("earned", 0)} · Consommées : ${totals.optInt("spent", 0)}",
+            11f, MUTED
+        ).withMargin(top = 6))
+        summary.addView(label(
+            if (isAdminAccount) "Compte administrateur · analyses illimitées"
+            else if (trialPredictionAvailable) "Essai gratuit disponible"
+            else "Essai gratuit utilisé",
+            11f, if (isAdminAccount || trialPredictionAvailable) LIME else MUTED
+        ).withMargin(top = 4))
+        if (low) {
+            summary.addView(label(
+                if (exhausted) "⚠️ Solde épuisé : rechargez pour lancer une nouvelle analyse."
+                else "⚠️ Il vous reste $available prédiction${if (available > 1) "s" else ""} : rechargez avant d’être bloqué.",
+                12f, WARN, bold = true
+            ).withMargin(top = 8))
+        }
+        content.addView(summary, fullWidth().also { it.bottomMargin = dp(12) })
+
+        val filters = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        fun filterButton(text: String, value: String): View {
+            val action = { if (direction != value) showCredits(1, value) }
+            return if (direction == value) actionButton(text, action) else secondaryButton(text, action)
+        }
+        filters.addView(filterButton("Tout", ""), LinearLayout.LayoutParams(0, dp(44), 1f))
+        filters.addView(filterButton("Débits", "debit"), LinearLayout.LayoutParams(0, dp(44), 1f).apply { leftMargin = dp(6) })
+        filters.addView(filterButton("Crédits", "credit"), LinearLayout.LayoutParams(0, dp(44), 1f).apply { leftMargin = dp(6) })
+        content.addView(filters, fullWidth().also { it.bottomMargin = dp(12) })
+
+        val transactions = json.optJSONArray("transactions") ?: JSONArray()
+        if (transactions.length() == 0) {
+            content.addView(messageCard(
+                if (direction.isBlank()) "Aucune opération enregistrée pour le moment."
+                else "Aucune opération dans cette catégorie."
+            ), fullWidth().also { it.bottomMargin = dp(12) })
+        } else {
+            val list = cardColumn()
+            for (index in 0 until transactions.length()) {
+                val row = transactions.optJSONObject(index) ?: continue
+                if (list.childCount > 0) {
+                    list.addView(View(this).apply { setBackgroundColor(LINE) },
+                        LinearLayout.LayoutParams(-1, dp(1)).apply { topMargin = dp(9); bottomMargin = dp(9) })
+                }
+                list.addView(creditRow(row))
+            }
+            content.addView(list, fullWidth().also { it.bottomMargin = dp(12) })
+        }
+
+        val pagination = json.optJSONObject("pagination") ?: JSONObject()
+        val current = pagination.optInt("page", page)
+        val pages = maxOf(1, pagination.optInt("pages", 1))
+        if (pages > 1) {
+            val nav = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+            }
+            nav.addView(secondaryButton("Précédent") {
+                if (current > 1) showCredits(current - 1, direction)
+            }.apply { isEnabled = current > 1 }, LinearLayout.LayoutParams(0, dp(48), 1f))
+            nav.addView(label("Page $current / $pages", 12f, MUTED).apply { gravity = Gravity.CENTER },
+                LinearLayout.LayoutParams(dp(100), dp(48)))
+            nav.addView(secondaryButton("Suivant") {
+                if (current < pages) showCredits(current + 1, direction)
+            }.apply { isEnabled = current < pages }, LinearLayout.LayoutParams(0, dp(48), 1f))
+            content.addView(nav, fullWidth().also { it.bottomMargin = dp(10) })
+        }
+
+        content.addView(secondaryButton("Exporter mon historique (CSV)") {
+            request("Préparation du CSV…", { api.get("/api/account/credits/export.csv") }) { export ->
+                if (!export.ok || export.body.isBlank()) {
+                    Toast.makeText(this, export.errorMessage("Export indisponible."), Toast.LENGTH_LONG).show()
+                } else {
+                    createExport("oracxpred-credits.csv", "text/csv", export.body)
+                }
+            }
+        }, fullWidth().also { it.bottomMargin = dp(9) })
+        content.addView(actionButton("Recharger mes crédits") { showOffers(origin = "profile") }, fullWidth())
+    }
+
+    private fun creditRow(row: JSONObject): View {
+        val amount = row.optInt("amount", 0)
+        val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        top.addView(label(row.optString("reason_label", "Opération"), 14f, WHITE, bold = true),
+            LinearLayout.LayoutParams(0, -2, 1f))
+        top.addView(label(
+            if (amount > 0) "+$amount" else amount.toString(),
+            15f, if (amount < 0) WARN else LIME, bold = true
+        ))
+        container.addView(top)
+        val meta = ArrayList<String>()
+        meta.add(creditDateLabel(row.optString("created_at")))
+        val matchId = row.optString("match_id")
+        if (matchId.isNotBlank() && matchId != "null") meta.add("match $matchId")
+        meta.add("solde ${row.optInt("balance_after", 0)}")
+        container.addView(label(meta.joinToString(" · "), 10f, MUTED).withMargin(top = 4))
+        return container
+    }
+
+    private fun creditDateLabel(raw: String): String {
+        if (raw.isBlank() || raw == "null" || raw.length < 10) return "—"
+        val date = raw.take(10)
+        val time = if (raw.length >= 16) raw.substring(11, 16) else ""
+        return runCatching {
+            "${date.substring(8, 10)}/${date.substring(5, 7)}/${date.take(4)}" +
+                if (time.isNotBlank()) " $time" else ""
+        }.getOrDefault(date)
+    }
+
     private fun refreshAccountRole(after: (() -> Unit)? = null) {
         if (!hasSession()) { isAdminAccount = false; trialPredictionAvailable = false; applyAuthNavigation(); after?.invoke(); return }
         accountExecutor.execute {
@@ -11315,6 +11548,7 @@ class MainActivity : ComponentActivity() {
             }
             val username = profile?.optString("username")?.takeIf { it.isNotBlank() }
             val trialAvailable = summary?.optJSONObject("credits")?.optBoolean("trial_available")
+            val creditsAvailable = summary?.optJSONObject("credits")?.optInt("available", -1)
             val userId = profile?.optInt("id", 0)?.takeIf { it > 0 }
             val expired = apiResult?.status == 401
             mainHandler.post {
@@ -11331,6 +11565,7 @@ class MainActivity : ComponentActivity() {
                 if (username != null) rememberTutorialAccount(username)
                 if (admin) statusText.text = "Admin"
                 else if (username != null) statusText.text = username
+                refreshCreditBadge(creditsAvailable?.takeIf { it >= 0 })
                 applyAuthNavigation()
                 after?.invoke()
             }

@@ -1,12 +1,16 @@
 """API JSON stable pour l'application mobile ORACXPRED."""
 from datetime import datetime, timedelta
+import csv
 import datetime as dt
+import io
 import json
 import threading
 
 from flask import Blueprint, current_app, jsonify, request, session, url_for
 from functools import wraps
-from sqlalchemy import or_
+from sqlalchemy import func, or_
+
+import credit_ledger
 
 from models import (
     db, User, Prediction, SystemLog, Notification, NotificationRead,
@@ -145,19 +149,101 @@ def account_summary():
     })
 
 
+def _newer_credit_total(user_id, rows):
+    """Somme des opérations plus récentes que la première ligne fournie."""
+    if not rows:
+        return 0
+    newest_id = max(row.id for row in rows)
+    value = db.session.query(
+        func.coalesce(func.sum(PredictionCreditTransaction.amount), 0)
+    ).filter(
+        PredictionCreditTransaction.user_id == user_id,
+        PredictionCreditTransaction.id > newest_id,
+    ).scalar()
+    return int(value or 0)
+
+
+def _credit_totals(user_id):
+    """Cumuls lisibles : total reçu, total consommé, nombre d'opérations."""
+    earned = db.session.query(
+        func.coalesce(func.sum(PredictionCreditTransaction.amount), 0)
+    ).filter(
+        PredictionCreditTransaction.user_id == user_id,
+        PredictionCreditTransaction.amount > 0,
+    ).scalar()
+    spent = db.session.query(
+        func.coalesce(func.sum(PredictionCreditTransaction.amount), 0)
+    ).filter(
+        PredictionCreditTransaction.user_id == user_id,
+        PredictionCreditTransaction.amount < 0,
+    ).scalar()
+    count = PredictionCreditTransaction.query.filter_by(user_id=user_id).count()
+    return {"earned": int(earned or 0), "spent": abs(int(spent or 0)), "count": count}
+
+
+def _credit_query(user_id):
+    """Historique filtré par sens, du plus récent au plus ancien."""
+    query = PredictionCreditTransaction.query.filter_by(user_id=user_id)
+    direction = (request.args.get('direction') or '').strip().lower()
+    if direction == 'debit':
+        query = query.filter(PredictionCreditTransaction.amount < 0)
+    elif direction == 'credit':
+        query = query.filter(PredictionCreditTransaction.amount > 0)
+    return query.order_by(PredictionCreditTransaction.id.desc()), direction
+
+
 @api_bp.route('/api/account/credits')
 @_api_login_required
 def account_credits():
     user = _current_user()
-    query = PredictionCreditTransaction.query.filter_by(user_id=user.id).order_by(
-        PredictionCreditTransaction.created_at.desc())
+    query, _ = _credit_query(user.id)
     rows, pagination, _, error, status = _pagination(query, default_limit=30)
     if error:
         return error, status
-    return jsonify(success=True, available=_balance(user.id), transactions=[{
-        'id': row.id, 'amount': row.amount, 'reason': row.reason, 'match_id': row.match_id,
-        'created_at': _iso(row.created_at),
-    } for row in rows], pagination=pagination)
+    available = _balance(user.id)
+    newer_total = _newer_credit_total(user.id, rows)
+    balances = credit_ledger.balances_after(
+        [row.amount for row in rows], available, newer_total)
+    state = credit_ledger.low_credit_state(available)
+    return jsonify(success=True, available=available,
+                   low_threshold=state['threshold'], low_credit=state['low'],
+                   exhausted=state['exhausted'], totals=_credit_totals(user.id),
+                   transactions=[
+                       credit_ledger.serialize_transaction(row, balance)
+                       for row, balance in zip(rows, balances)
+                   ], pagination=pagination)
+
+
+@api_bp.route('/api/account/credits/export.csv')
+@_api_login_required
+def account_credits_export():
+    """Export lisible du journal, plafonné pour ne pas saturer un téléphone."""
+    user = _current_user()
+    query, _ = _credit_query(user.id)
+    rows = query.limit(5000).all()
+    available = _balance(user.id)
+    newer_total = _newer_credit_total(user.id, rows)
+    balances = credit_ledger.balances_after(
+        [row.amount for row in rows], available, newer_total)
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, delimiter=';', lineterminator='\r\n')
+    writer.writerow(['Date (UTC)', 'Type', 'Libellé', 'Montant', 'Solde après', 'Match'])
+    for row, balance in zip(rows, balances):
+        amount = int(row.amount or 0)
+        writer.writerow([
+            row.created_at.strftime('%d/%m/%Y %H:%M') if row.created_at else '',
+            'Débit' if amount < 0 else ('Crédit' if amount > 0 else 'Neutre'),
+            credit_ledger.reason_label(row.reason),
+            amount,
+            max(0, int(balance)),
+            row.match_id or '',
+        ])
+    body = '\ufeff' + buffer.getvalue()
+    response = current_app.response_class(body, mimetype='text/csv')
+    response.headers['Content-Disposition'] = (
+        'attachment; filename="oracxpred-credits.csv"')
+    response.headers['Cache-Control'] = 'no-store'
+    return response
 
 
 @api_bp.route('/api/activity/pulse', methods=['POST'])

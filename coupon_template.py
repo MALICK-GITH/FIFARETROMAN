@@ -243,6 +243,7 @@ COUPON_TEMPLATE = r'''<!doctype html>
         const code=makeNode('strong','',payload.code);code.style.cssText='display:block;margin:6px 0;font-size:24px;letter-spacing:.16em;color:#5364c9';
         output.append(code);
         output.append(makeNode('div','','Serveur : '+payload.host_used+' · partenaire '+payload.partner));
+        if(payload.price_warning)output.append(makeNode('div','pick-meta','⚠️ '+payload.price_warning));
         output.append(makeNode('div','','Collez ce code dans l’application '+brandLabel(payload.bookmaker)+' avant la fin des matchs.'));
         copy.hidden=false;
       }catch(error){output.replaceChildren(makeNode('div','generated-error',error.message||'Création du code impossible.'))}

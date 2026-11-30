@@ -541,7 +541,27 @@ class RealLadderPricingTests(unittest.TestCase):
         # ne doit l'être pour un coupon FIFA.
         self.assertIsNone(result["code"])
 
-    def test_real_failure_names_the_match_and_the_suspension(self):
+    def test_real_leg_without_live_price_keeps_the_selected_price(self):
+        import sport_reel
+
+        session = FakeSession(handler=coupon_handler)
+        manager = self._manager(session, is_real=True)
+        with patch.object(manager, "fetch_live_odds", return_value={}), \
+                patch.object(sport_reel, "find_live_match", return_value=None), \
+                patch.object(sport_reel, "fetch_real_ladder", return_value={}):
+            result = manager.generate_coupon(
+                [{"game_id": 771488996, "type": 11, "param": 1.5, "coef": 1.52,
+                  "home": "El Salvador", "away": "Saint Martin"}])
+
+        self.assertTrue(result["success"])
+        self.assertEqual(result["price_source"], "stored")
+        self.assertIn("1 cote", result["price_warning"])
+        payload = next(call[2] for call in session.calls
+                       if call[1].endswith("/SaveCoupon"))
+        self.assertEqual(payload["Events"][0]["Coef"], 1.52)
+        self.assertEqual(payload["Events"][0]["Kind"], 3)
+
+    def test_real_leg_without_any_price_is_refused(self):
         import sport_reel
 
         manager = cb.CouponManager("888starz", session=FakeSession(), is_real=True)
@@ -550,11 +570,45 @@ class RealLadderPricingTests(unittest.TestCase):
                 patch.object(sport_reel, "find_live_match", return_value=None), \
                 patch.object(sport_reel, "fetch_real_ladder", return_value={}):
             result = manager.generate_coupon(
-                [{"game_id": 771488996, "type": 11, "param": 1.5, "coef": 1.52,
+                [{"game_id": 771488996, "type": 11, "param": 1.5, "coef": None,
                   "home": "El Salvador", "away": "Saint Martin"}])
         self.assertFalse(result["success"])
         self.assertIn("El Salvador – Saint Martin [771488996]", result["error"])
-        self.assertIn("suspend", result["error"])
+        self.assertIn("remplacez-le", result["error"])
+
+
+    def test_stale_feed_still_remembers_live_or_prematch_kind(self):
+        import sport_reel
+
+        manager = cb.CouponManager("888starz", session=FakeSession(), is_real=True)
+        matches = [{"I": 111, "kind": 1}, {"I": 222, "kind": 3}]
+        with patch.object(sport_reel, "fetch_real_matches",
+                          return_value=(matches, True, None, "1xPlatform")):
+            odds = manager.fetch_live_odds()
+        self.assertEqual(odds, {})
+        self.assertEqual(manager.real_match_kinds, {111: 1, 222: 3})
+
+
+class CanBuildCodeTests(unittest.TestCase):
+    def test_convertible_market_with_a_price_is_accepted(self):
+        self.assertTrue(cb.can_build_code({
+            "market": "Total de buts", "market_key": "total",
+            "side": "OVER", "line": 2.5, "book_odds": 1.72}))
+
+    def test_missing_price_is_refused(self):
+        self.assertFalse(cb.can_build_code({
+            "market": "Total de buts", "market_key": "total",
+            "side": "OVER", "line": 2.5, "book_odds": None}))
+
+    def test_unconvertible_market_is_refused(self):
+        self.assertFalse(cb.can_build_code({
+            "market": "Score exact", "market_key": "cs",
+            "side": "HOME", "line": 2.004, "book_odds": 7.0}))
+
+    def test_ambiguous_team_total_is_refused(self):
+        self.assertFalse(cb.can_build_code({
+            "market": "Total individuel", "market_key": "tt_ambiguous",
+            "side": "OVER", "line": 1.5, "book_odds": 1.8}))
 
 
 class ColdbetParipesaTests(unittest.TestCase):

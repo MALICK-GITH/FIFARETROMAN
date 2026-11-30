@@ -55,6 +55,7 @@ private const val KEY_FOLLOWED = "followed_matches"
 private const val KEY_KICKOFF_NOTIFIED = "kickoff_notified"
 private const val KEY_COUPONS = "tracked_coupons"
 private const val KEY_CREDITS = "last_credit_balance"
+private const val KEY_CREDIT_ALERT_LEVEL = "credit_alert_level"
 private const val KEY_LOW_CREDIT_ALERTED = "low_credit_alerted"
 private const val KEY_ANALYSIS_IDS = "seen_analysis_ids"
 private const val KEY_ANALYSIS_INITIALIZED = "analysis_initialized"
@@ -167,8 +168,10 @@ internal class NotificationStore(context: Context) {
     fun creditBalance(): Int? = if (prefs.contains(KEY_CREDITS)) prefs.getInt(KEY_CREDITS, -1) else null
     fun setCreditBalance(balance: Int) = prefs.edit().putInt(KEY_CREDITS, balance).apply()
 
-    fun lowCreditAlerted(): Boolean = prefs.getBoolean(KEY_LOW_CREDIT_ALERTED, false)
-    fun setLowCreditAlerted(value: Boolean) = prefs.edit().putBoolean(KEY_LOW_CREDIT_ALERTED, value).apply()
+    /** Dernier palier d'alerte affiché : 2, 1, 0 ; -1 quand le solde est sain. */
+    fun creditAlertLevel(): Int = prefs.getInt(KEY_CREDIT_ALERT_LEVEL, -1)
+    fun setCreditAlertLevel(level: Int) =
+        prefs.edit().putInt(KEY_CREDIT_ALERT_LEVEL, level).apply()
 
     fun analysisInitialized(): Boolean = prefs.getBoolean(KEY_ANALYSIS_INITIALIZED, false)
     fun markAnalysisInitialized() = prefs.edit().putBoolean(KEY_ANALYSIS_INITIALIZED, true).apply()
@@ -258,6 +261,7 @@ internal class NotificationStore(context: Context) {
             .remove(KEY_KICKOFF_NOTIFIED)
             .remove(KEY_COUPONS)
             .remove(KEY_CREDITS)
+            .remove(KEY_CREDIT_ALERT_LEVEL)
             .remove(KEY_LOW_CREDIT_ALERTED)
             .remove(KEY_ANALYSIS_IDS)
             .remove(KEY_ANALYSIS_INITIALIZED)
@@ -531,24 +535,26 @@ internal object NotificationHelper {
 
     fun showLowCredits(context: Context, balance: Int): Boolean {
         if (!alertsEnabled(context, "credits")) return false
+        // Pas de déduplication par clé ici : le palier (2, 1, 0) est déjà suivi
+        // par NotificationStore, ce qui réarme l'alerte après une recharge.
         val dedupeKey = "credits:$balance"
-        if (alreadyHandled(context, dedupeKey)) return false
         val message = if (balance <= 0) {
             "Votre solde de prédictions est épuisé. Rechargez des crédits pour continuer à générer des coupons."
+        } else if (balance == 1) {
+            "Il vous reste 1 prédiction, la dernière. Rechargez vos crédits pour ne pas être bloqué."
         } else {
-            "Il vous reste $balance prédiction${if (balance > 1) "s" else ""}. Pensez à recharger vos crédits pour continuer."
+            "Il vous reste $balance prédictions. Pensez à recharger vos crédits pour continuer."
         }
         val shown = post(
             context = context,
             channel = CHANNEL_CREDITS,
             tag = "credits",
             notificationId = stableId(dedupeKey),
-            title = "Solde de crédits faible",
+            title = if (balance <= 0) "Solde épuisé" else "Solde de crédits faible",
             message = message,
             route = ROUTE_SUBSCRIPTION,
             highPriority = true
         )
-        rememberHandled(context, dedupeKey, shown)
         return shown
     }
 
@@ -817,16 +823,21 @@ internal object NotificationScheduler {
     fun handleCreditBalance(context: Context, balance: Int) {
         val store = NotificationStore(context)
         store.setCreditBalance(balance)
-        if (balance <= LOW_CREDIT_THRESHOLD) {
-            // Le drapeau persistant évite une alerte à chaque vérification tant
-            // que le solde reste bas. Il est réarmé après une recharge.
-            if (!store.lowCreditAlerted()) {
-                NotificationHelper.showLowCredits(context, balance)
-                store.setLowCreditAlerted(true)
-            }
-        } else {
-            store.setLowCreditAlerted(false)
+        // Trois paliers, du moins grave au plus grave. Un palier déjà annoncé
+        // n'est pas répété ; une recharge (solde > seuil) réarme la série.
+        val level = when {
+            balance <= 0 -> 0
+            balance == 1 -> 1
+            balance <= LOW_CREDIT_THRESHOLD -> 2
+            else -> -1
         }
+        if (level < 0) {
+            store.setCreditAlertLevel(-1)
+            return
+        }
+        if (store.creditAlertLevel() in 0..level) return
+        NotificationHelper.showLowCredits(context, balance)
+        store.setCreditAlertLevel(level)
     }
 }
 

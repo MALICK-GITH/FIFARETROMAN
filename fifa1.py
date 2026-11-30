@@ -48,7 +48,8 @@ from coupon_engine_router import (
 )
 from relay_odds import resolve_market_quote
 from coupon_bookmaker import (
-    CouponBuildError, generate_coupon_from_picks as generate_bookmaker_coupon,
+    CouponBuildError, can_build_code,
+    generate_coupon_from_picks as generate_bookmaker_coupon,
     normalize_bookmaker, selection_to_leg,
 )
 
@@ -2678,7 +2679,8 @@ try:
     for endpoint, rate in (("user.user_login", "5 per minute"),
                            ("user.user_register", "5 per hour"),
                            ("user_login", "5 per minute"),
-                           ("admin.login", "5 per minute")):
+                           ("admin.login", "5 per minute"),
+                           ("mobile_api.account_credits_export", "20 per hour")):
         view = app.view_functions.get(endpoint)
         if view:
             app.view_functions[endpoint] = limiter.limit(rate)(view)
@@ -4678,6 +4680,25 @@ def api_generate_coupon():
                 match, selected.get("family"), selection, selected.get("line"))
             if market_quote.get("status") == "matched":
                 bookmaker_odds = market_quote.get("odds")
+            # Un coupon doit toujours pouvoir devenir un code : une jambe dont
+            # le marché n'est pas convertible ou dont le prix manque est
+            # écartée maintenant, pas au moment où l'utilisateur demande le
+            # code. Sinon le coupon est créé mais reste inutilisable.
+            if match.get("REAL"):
+                code_pick = {
+                    "market": canonical_market_label(selected.get("family") or market),
+                    "market_key": market_key_for(selected.get("family"), selection),
+                    "side": side_for(selection),
+                    "line": selected.get("line"),
+                    "book_odds": bookmaker_odds,
+                }
+                if not can_build_code(code_pick):
+                    if market_diagnostics:
+                        market_diagnostics[-1]["status"] = "unavailable"
+                        market_diagnostics[-1]["reason"] = (
+                            "marché non convertible en code bookmaker : "
+                            "la jambe ne pourrait pas être posée chez le bookmaker")
+                    continue
             # Le rendement espéré ne dépend que du prix réellement proposé :
             #   edge  = probabilité du modèle − probabilité implicite de la cote
             #   value = cote × probabilité du modèle − 1
@@ -5523,7 +5544,8 @@ def user_logout():
 PREDICTION_CREDITS_TEMPLATE = """<!doctype html><html lang="fr"><head><link rel="icon" href="/static/assets/oracxpred-icon-2026.png" type="image/png"><link rel="apple-touch-icon" href="/static/assets/apple-touch-icon-2026.png"><link rel="manifest" href="/static/manifest.webmanifest"><meta name="theme-color" content="#5b64d8"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Crédits de prédiction · ORACXPRED</title>
 <style>*{box-sizing:border-box}body{margin:0;min-height:100vh;padding:clamp(16px,4vw,38px);background:#f3f5fa;color:#20283a;font:16px system-ui,-apple-system,Segoe UI,sans-serif;display:grid;place-items:center}.card{width:min(760px,100%);background:#fff;border:1px solid #e5e8f1;border-radius:22px;padding:clamp(22px,5vw,46px);box-shadow:0 14px 44px #1f294112}a{color:#5b61bf}.eyebrow{color:#6654b3;font-weight:800;letter-spacing:.12em;text-transform:uppercase}h1{font-size:clamp(30px,6vw,46px);margin:12px 0}.muted{color:#748096;line-height:1.65}.balance{padding:15px 18px;margin:22px 0;background:#f4f3ff;border:1px solid #e8e4fb;border-radius:14px}.prices{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px;margin:24px 0}.price{padding:20px;border:1px solid #e5e8f1;border-radius:16px;background:#fafbfe}.price b{display:block;color:#6654b3;font-size:clamp(20px,4vw,25px);margin:8px 0}.button{display:inline-flex;justify-content:center;padding:14px 20px;background:linear-gradient(135deg,#667eea,#764ba2);color:#fff;border-radius:12px;text-decoration:none;font-weight:800;margin-top:8px}.button:hover{filter:brightness(1.06)}.foot{margin-top:24px;font-size:13px;color:#929bad}</style></head><body><main class="card"><div class="eyebrow">ORACXPRED · prédictions</div><h1>Des prédictions à la carte</h1>
 <p class="muted">Votre compte reçoit une prédiction d’essai. Ensuite, l’administrateur ajoute des prédictions à votre solde après votre demande WhatsApp.</p>
-{% if current_user %}<div class="balance">Solde actuel : <strong>{{ credits }} prédiction{{ 's' if credits != 1 else '' }}</strong> · Essai gratuit : {{ 'déjà utilisé' if trial_used else 'disponible' }}</div>{% else %}<div class="balance">Connectez-vous ou créez un compte pour recevoir votre prédiction d’essai.</div>{% endif %}
+{% if current_user %}<div class="balance">Solde actuel : <strong>{{ credits }} prédiction{{ 's' if credits != 1 else '' }}</strong> · Essai gratuit : {{ 'déjà utilisé' if trial_used else 'disponible' }}</div>
+<p class="foot" style="margin-top:0"><a href="/api/account/credits/export.csv">Exporter mon historique de crédits (CSV)</a></p>{% else %}<div class="balance">Connectez-vous ou créez un compte pour recevoir votre prédiction d’essai.</div>{% endif %}
 <div class="prices"><section class="price"><span>OFFRE</span><b>10 PREDICTIONS</b><span>750 FCFA</span></section><section class="price"><span>OFFRE</span><b>20 PREDICTIONS</b><span>1500 FCFA</span></section><section class="price"><span>OFFRE PERSONNALISÉE</span><b>À discuter</b><span>Échange direct avec l’administrateur</span></section></div>
 {% if contact.url %}<a class="button" href="{{ contact.url }}" target="_blank" rel="noopener">Choisir une offre WhatsApp</a>{% elif contact.number %}<p>WhatsApp : +{{ contact.number }}</p>{% endif %}
 {% if contact.custom_url %}<p><a href="{{ contact.custom_url }}" target="_blank" rel="noopener">Discuter d’une offre personnalisée avec l’administrateur</a></p>{% endif %}

@@ -1,4 +1,12 @@
 {
+  "1.5.78": [
+    "Le solde de crédits reste visible dans l’en-tête : la pastille affiche vos prédictions disponibles et passe en ambre dès qu’il en reste 2",
+    "Avant de consommer le dernier crédit, la confirmation d’une analyse ou d’un coupon vous prévient clairement qu’une recharge sera nécessaire ensuite",
+    "Nouvel écran « Mon solde et historique » dans le profil : débits et recharges détaillés, filtres et export CSV",
+    "Un coupon de football réel ne retient plus un marché impossible à poser chez le bookmaker : chaque match sélectionné peut désormais produire un code 888starz, 1xBet, Coldbet ou Paripesa",
+    "Si une cote n’est plus publiée au moment de créer le code, celle relevée à la sélection est utilisée et signalée, au lieu de bloquer la création",
+    "Aucun moteur, seuil de risque ou règle d’essai gratuit n’est modifié par cette mise à jour"
+  ],
   "1.5.77": [
     "Le serveur de production devient fifahorizonx.onrender.com : matchs, analyses, coupons, suivi et notifications passent par cette adresse",
     "L’ancien lien est retiré de l’application ; seuls les comptes à jour reçoivent les données et les alertes",

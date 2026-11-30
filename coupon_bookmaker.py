@@ -335,6 +335,21 @@ def selection_to_leg(pick: Any) -> Tuple[Optional[Dict[str, float]], Optional[st
     return None, f"marché non compatible avec un code bookmaker ({label})"
 
 
+def can_build_code(pick: Any) -> bool:
+    """La sélection peut-elle devenir une jambe de code bookmaker ?
+
+    Même porte que la génération réelle : un marché non convertible ou une
+    jambe sans prix ne doit jamais entrer dans un coupon, sinon le code est
+    impossible à créer une fois le coupon confirmé.
+    """
+    leg, _ = selection_to_leg(pick)
+    if leg is None:
+        return False
+    coef = _as_float(_pick_value(pick, "book_odds")) or _as_float(
+        _pick_value(pick, "coef"))
+    return coef is not None and coef > 1
+
+
 def selections_from_picks(picks: Iterable[Any]) -> Tuple[List[Dict[str, Any]], List[str]]:
     """Construit les sélections 1xPlatform à partir des lignes suivies en base."""
     selections: List[Dict[str, Any]] = []
@@ -461,14 +476,17 @@ class CouponManager:
                 # Le flux virtuel sports=85 ne contient pas ces identifiants.
                 import sport_reel
                 matches, stale, _, _ = sport_reel.fetch_real_matches(with_metadata=True)
-                if stale:
-                    self.last_feed_error = "flux réel ancien"
-                    return {}
+                # Le sens pré-match / direct reste vrai même quand le flux est
+                # marqué ancien : sans lui, un match déjà lancé partirait avec
+                # Kind=3 et SaveCoupon refuserait la jambe.
                 self.real_match_kinds = {
                     int(row["I"]): int(row.get("kind") or 3)
                     for row in matches if isinstance(row, dict)
                     and str(row.get("I") or "").isdigit()
                 }
+                if stale:
+                    self.last_feed_error = "flux réel ancien"
+                    return {}
                 self.last_feed_error = None
                 return _odds_map_from_payload({"Value": matches})
             except Exception as exc:
@@ -528,10 +546,13 @@ class CouponManager:
                 live_price, type_id, game_id = self._ladder_quote(
                     game_id, type_id, param, selection)
             label = self._leg_label(selection, game_id)
-            if require_live_price and (live_price is None or live_price <= 1):
-                missing.append(f"{label} (T{type_id}/P{param:+g})")
-                continue
-            coef = live_price if live_price and live_price > 1 else selection.get("coef")
+            live_ok = live_price is not None and live_price > 1
+            # Une jambe dont la ligne a bougé ou disparu du flux garde le prix
+            # relevé au moment de la sélection. Le bookmaker reste juge : s'il
+            # a changé, SaveCoupon répond « Price changed » et la seconde
+            # tentative relit les cotes. Refuser d'emblée rendait le coupon
+            # définitivement inutilisable, ce qui est pire.
+            coef = live_price if live_ok else _as_float(selection.get("coef"))
             if coef is None or float(coef) <= 1:
                 missing.append(f"{label} (T{type_id}/P{param:+g})")
                 continue
@@ -540,6 +561,7 @@ class CouponManager:
                 "type": type_id,
                 "param": param,
                 "coef": float(coef),
+                "price_source": "live" if live_ok else "stored",
             })
         return prepared, missing
 
@@ -592,9 +614,11 @@ class CouponManager:
                     continue
                 price = rows.get((twin, param))
                 if price is not None and price > 1:
-                    if candidate_id != game_id:
+                    if live is True:
                         # Le code porte l'identifiant du direct : le Kind suit.
                         self.real_match_kinds[candidate_id] = 1
+                    elif live is False:
+                        self.real_match_kinds[candidate_id] = 3
                     return price, twin, candidate_id
         return None, type_id, game_id
 
@@ -718,11 +742,10 @@ class CouponManager:
             if missing:
                 if self.is_real:
                     return _failure(
-                        "Aucune cote publiée à cet instant pour : "
+                        "Aucun prix disponible, ni en direct ni au moment de la sélection, pour : "
                         + ", ".join(missing)
-                        + ". Le bookmaker suspend ses cotes avant le coup d'envoi : "
-                          "relancez la création une fois le match lancé (il est "
-                          "alors recoté en direct) ou remplacez ce match.",
+                        + ". Ce match n'est plus coté par le bookmaker : remplacez-le "
+                          "ou relancez la création une fois le match lancé.",
                         bookmaker=self.bookmaker, partner=self.partner)
                 return _failure(
                     "Cote indisponible pour : " + ", ".join(missing)
@@ -768,6 +791,8 @@ class CouponManager:
                     continue
                 verification = self.verify_code(host, code, prepared)
                 if verification["valid"]:
+                    stored_prices = sum(
+                        1 for item in prepared if item.get("price_source") == "stored")
                     return {
                         "success": True,
                         "code": code,
@@ -776,6 +801,10 @@ class CouponManager:
                         "partner": self.partner,
                         "matches_count": len(prepared),
                         "error": None,
+                        "price_source": "stored" if stored_prices else "live",
+                        "price_warning": (
+                            f"{stored_prices} cote(s) reprises du moment de la sélection : "
+                            "le bookmaker peut les avoir ajustées depuis." if stored_prices else None),
                         "verification": verification,
                     }
                 if verification.get("verified", True):
