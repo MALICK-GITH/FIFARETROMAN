@@ -1,4 +1,10 @@
 {
+  "1.5.79": [
+    "Génération de coupon FIFA : le système ne retient plus un match avec Pair / Impair ou Score exact, deux marchés que 888starz ne publie pas et qui rendaient le code bookmaker impossible à créer",
+    "Ces deux marchés restent disponibles pour le PES, dont le flux les publie : chaque match PES sélectionné garde son code",
+    "La liste des marchés s’adapte au monde choisi pour que chaque match retenu dans un coupon puisse toujours produire un code 888starz, 1xBet, Coldbet ou Paripesa",
+    "Un match réel et un match FIFA suivent désormais la même règle ; aucun moteur, seuil de risque ou règle de crédit ne change"
+  ],
   "1.5.78": [
     "Le solde de crédits reste visible dans l’en-tête : la pastille affiche vos prédictions disponibles et passe en ambre dès qu’il en reste 2",
     "Avant de consommer le dernier crédit, la confirmation d’une analyse ou d’un coupon vous prévient clairement qu’une recharge sera nécessaire ensuite",

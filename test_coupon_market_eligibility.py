@@ -67,6 +67,31 @@ class CouponMarketEligibilityTests(unittest.TestCase):
             match, "Vainqueur 1X2", "Real"), 6.00)
 
 
+class CouponCodeReadyTests(unittest.TestCase):
+    def test_model_only_markets_are_never_kept_outside_pes(self):
+        for family, selection, line in (
+            ("Pair / impair", "even", None),
+            ("Score exact", "2-1", 2.004),
+        ):
+            with self.subTest(family=family):
+                self.assertFalse(fifa1.coupon_code_ready(
+                    {"family": family, "selection": selection, "line": line,
+                     "book_odds": 2.0}, selection, 2.0, "Auto"))
+                self.assertFalse(fifa1.coupon_code_ready(
+                    {"family": family, "selection": selection, "line": line,
+                     "book_odds": 2.0}, selection, 2.0, family))
+
+    def test_convertible_fifa_market_is_kept(self):
+        self.assertTrue(fifa1.coupon_code_ready(
+            {"family": "Total de buts", "selection": "over", "line": 2.5,
+             "book_odds": 1.72}, "over", 1.72, "Auto"))
+
+    def test_a_leg_without_a_price_is_never_kept(self):
+        self.assertFalse(fifa1.coupon_code_ready(
+            {"family": "1X2", "selection": "home", "book_odds": None},
+            "home", None, "1X2"))
+
+
 class TrackingMarketKeyTests(unittest.TestCase):
     def test_team_total_labels_keep_their_own_side(self):
         for family in ("Total équipe domicile", "total equipe domicile",

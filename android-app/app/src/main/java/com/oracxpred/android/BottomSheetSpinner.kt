@@ -29,13 +29,26 @@ internal class BottomSheetSpinner(
     items: List<String>,
     private val sheetTitle: String = "Choisir une option"
 ) : Spinner(context) {
-    private val options = items.toList()
+    private var options = items.toList()
 
     init {
         adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, options)
         isClickable = true
         isFocusable = true
         contentDescription = sheetTitle
+    }
+
+    /**
+     * Remplace la liste sans recréer la vue (le coupon change de monde).
+     * La sélection courante est conservée si elle existe encore, sinon la
+     * première option prend sa place.
+     */
+    fun setOptions(newOptions: List<String>, preferred: String? = null) {
+        val current = preferred ?: selectedItem?.toString()
+        options = newOptions.toList()
+        adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, options)
+        val index = current?.let { options.indexOf(it) } ?: -1
+        setSelection(if (index >= 0) index else 0)
     }
 
     override fun onTouchEvent(event: MotionEvent?): Boolean {

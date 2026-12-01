@@ -6740,16 +6740,28 @@ class MainActivity : ComponentActivity() {
         realLeagueGroup.addView(label("Les ligues cochées limitent le coupon à leurs matchs des 24 prochaines heures. S’il n’y en a pas assez, le coupon aura moins de jambes.", 10f, MUTED).withMargin(top = 4))
         form.addView(realLeagueGroup)
         form.addView(fieldLabel("Marché"))
-        val market = spinner(listOf("Jouables ≥1.50", "Auto", "1X2", "Over / Under", "Pair / Impair", "Score exact",
-            "Double chance", "Total individuel domicile", "Total individuel extérieur", "Les deux marquent", "Handicap"), "Marché du coupon")
-        market.setSelection((0 until market.count).firstOrNull { market.getItemAtPosition(it).toString() == lastCouponSettings.optString("market") } ?: 0)
+        // 888starz ne publie Pair / Impair et Score exact que dans le flux PES.
+        // Les proposer ailleurs faisait retenir un match impossible à convertir
+        // en code : ces deux choix restent donc réservés au monde PES.
+        val modelOnlyMarkets = setOf("Pair / Impair", "Score exact")
+        val allMarketChoices = listOf("Jouables ≥1.50", "Auto", "1X2", "Over / Under", "Pair / Impair", "Score exact",
+            "Double chance", "Total individuel domicile", "Total individuel extérieur", "Les deux marquent", "Handicap")
+        val allAutoChoices = listOf("Automatique (meilleure valeur)", "Vainqueur 1X2", "Double chance", "Total de buts", "Total individuel domicile", "Total individuel extérieur", "Pair / Impair", "Les deux marquent", "Handicap", "Score exact")
+        fun marketChoices(world: String): List<String> =
+            if (world == "pes") allMarketChoices else allMarketChoices.filterNot { it in modelOnlyMarkets }
+        fun autoChoices(world: String): List<String> =
+            if (world == "pes") allAutoChoices else allAutoChoices.filterNot { it in modelOnlyMarkets }
+        val market = spinner(marketChoices(couponWorld), "Marché du coupon")
+        val savedMarket = lastCouponSettings.optString("market")
+        market.setSelection(marketChoices(couponWorld).indexOf(savedMarket).takeIf { it >= 0 } ?: 0)
         form.addView(market, fullWidth())
-        val marketHelp = label("Cote réelle 888starz exigée pour tous les marchés, sauf exception Pair / Impair et Score exact : ces deux marchés ne sont pas publiés par le flux, ils utilisent la cote modèle.", 10f, MUTED).withMargin(top = 4)
+        val marketHelp = label("Cote réelle 888starz exigée pour que la jambe puisse devenir un code bookmaker.", 10f, MUTED).withMargin(top = 4)
         form.addView(marketHelp)
         val autoGroup = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         autoGroup.addView(fieldLabel("Marché automatique"))
-        val auto = spinner(listOf("Automatique (meilleure valeur)", "Vainqueur 1X2", "Double chance", "Total de buts", "Total individuel domicile", "Total individuel extérieur", "Pair / Impair", "Les deux marquent", "Handicap", "Score exact"), "Marché automatique")
-        auto.setSelection((0 until auto.count).firstOrNull { auto.getItemAtPosition(it).toString() == lastCouponSettings.optString("auto_type") } ?: 0)
+        val auto = spinner(autoChoices(couponWorld), "Marché automatique")
+        val savedAuto = lastCouponSettings.optString("auto_type")
+        auto.setSelection(autoChoices(couponWorld).indexOf(savedAuto).takeIf { it >= 0 } ?: 0)
         autoGroup.addView(auto, fullWidth())
         autoGroup.addView(label("Ce sous-choix ne s’applique que lorsque le marché Auto est sélectionné.", 10f, MUTED).withMargin(top = 4))
         form.addView(autoGroup)
@@ -6758,8 +6770,8 @@ class MainActivity : ComponentActivity() {
             autoGroup.visibility = if (isAuto) View.VISIBLE else View.GONE
             marketHelp.text = when {
                 couponWorld == "pes" -> "PES : chaque match ne cote qu’une partie de ces marchés. La jambe retenue est la sélection la plus probable selon le moteur Solana PES, payée à la cote du flux ; les matchs que le moteur ne couvre pas sont écartés."
-                isAuto -> "Auto utilise le sous-choix ci-dessous. Pair / Impair et Score exact y sont admis en exception avec la cote modèle."
-                else -> "Cote réelle 888starz exigée, sauf exception Pair / Impair et Score exact : ces deux marchés ne sont pas publiés par le flux, ils utilisent la cote modèle."
+                isAuto -> "Auto utilise le sous-choix ci-dessous. Pair / Impair et Score exact sont réservés au PES : 888starz ne les publie pas ailleurs."
+                else -> "Cote réelle 888starz exigée. Pair / Impair et Score exact ne sont proposés que pour le PES, afin que chaque match retenu puisse produire un code bookmaker."
             }
         }
         market.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
@@ -6848,6 +6860,8 @@ class MainActivity : ComponentActivity() {
             engineFifa.visibility = if (fifa) View.VISIBLE else View.GONE
             engineHelp.visibility = if (pes) View.GONE else View.VISIBLE
             engineHelp.text = engineHelpText(currentEngineKey())
+            market.setOptions(marketChoices(couponWorld))
+            auto.setOptions(autoChoices(couponWorld))
             updateMarketControls()
         }
         renderCouponWorld()
@@ -12838,7 +12852,7 @@ class MainActivity : ComponentActivity() {
 
     private fun fieldLabel(text: String): TextView = label(text, 12f, MUTED, bold = true).withMargin(top = 12, bottom = 6)
 
-    private fun spinner(items: List<String>, title: String = "Choisir une option"): Spinner = BottomSheetSpinner(this, items, title).apply {
+    private fun spinner(items: List<String>, title: String = "Choisir une option"): BottomSheetSpinner = BottomSheetSpinner(this, items, title).apply {
         val arrow = resources.getDrawable(android.R.drawable.arrow_down_float, theme).mutate().apply {
             setTint(MUTED)
         }

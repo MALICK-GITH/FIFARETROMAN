@@ -610,6 +610,11 @@ class CanBuildCodeTests(unittest.TestCase):
             "market": "Total individuel", "market_key": "tt_ambiguous",
             "side": "OVER", "line": 1.5, "book_odds": 1.8}))
 
+    def test_pes_parity_stays_convertible(self):
+        self.assertTrue(cb.can_build_code({
+            "market": "Pair / impair", "market_key": "parity",
+            "side": "PAIR", "line": None, "book_odds": 1.9, "is_pes": True}))
+
 
 class ColdbetParipesaTests(unittest.TestCase):
     """Les deux marques ajoutées le 14 novembre 2026 suivent le même contrat."""

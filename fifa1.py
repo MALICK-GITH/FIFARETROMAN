@@ -3676,6 +3676,24 @@ def coupon_market_eligible(recommendation, market, auto_type):
     return True
 
 
+def coupon_code_ready(selected, selection, bookmaker_odds, market="Auto"):
+    """La jambe retenue peut-elle réellement devenir un code bookmaker ?
+
+    Même porte que la création du code, appliquée au moment du choix pour le
+    football réel comme pour le FIFA virtuel : Pair/Impair et Score exact ne
+    sont publiés que par le flux PES, donc les retenir ailleurs produisait un
+    coupon impossible à convertir. Le PES suit son propre parcours.
+    """
+    family = selected.get("family") or market
+    return can_build_code({
+        "market": canonical_market_label(family),
+        "market_key": market_key_for(family, selection),
+        "side": side_for(selection),
+        "line": selected.get("line"),
+        "book_odds": bookmaker_odds,
+    })
+
+
 def _optional_epoch(value):
     """Borne epoch optionnelle du coupon : secondes finies, sinon ``None``.
 
@@ -4683,22 +4701,14 @@ def api_generate_coupon():
             # Un coupon doit toujours pouvoir devenir un code : une jambe dont
             # le marché n'est pas convertible ou dont le prix manque est
             # écartée maintenant, pas au moment où l'utilisateur demande le
-            # code. Sinon le coupon est créé mais reste inutilisable.
-            if match.get("REAL"):
-                code_pick = {
-                    "market": canonical_market_label(selected.get("family") or market),
-                    "market_key": market_key_for(selected.get("family"), selection),
-                    "side": side_for(selection),
-                    "line": selected.get("line"),
-                    "book_odds": bookmaker_odds,
-                }
-                if not can_build_code(code_pick):
-                    if market_diagnostics:
-                        market_diagnostics[-1]["status"] = "unavailable"
-                        market_diagnostics[-1]["reason"] = (
-                            "marché non convertible en code bookmaker : "
-                            "la jambe ne pourrait pas être posée chez le bookmaker")
-                    continue
+            # code. Vrai pour le football réel comme pour le FIFA virtuel.
+            if not coupon_code_ready(selected, selection, bookmaker_odds, market):
+                if market_diagnostics:
+                    market_diagnostics[-1]["status"] = "unavailable"
+                    market_diagnostics[-1]["reason"] = (
+                        "marché non convertible en code bookmaker : "
+                        "la jambe ne pourrait pas être posée chez le bookmaker")
+                continue
             # Le rendement espéré ne dépend que du prix réellement proposé :
             #   edge  = probabilité du modèle − probabilité implicite de la cote
             #   value = cote × probabilité du modèle − 1
