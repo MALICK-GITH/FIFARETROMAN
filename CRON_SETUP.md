@@ -50,12 +50,36 @@ python fifa1.py
 - **Fréquence**: Toutes les 2-5 minutes (pendant les heures de matchs)
 - **But**: Mettre à jour les résultats des matchs terminés
 - **Méthode**: GET ou POST
+- **Ordre des sources**: l'API résultats 888Starz d'abord (celle du bookmaker qui émet le coupon), puis FC Arena et la base externe en secours. Un match tranché par 888Starz n'est pas soumis aux secours dans le même passage.
 
 ### `/cron/fast-results`
 - **Fréquence**: Toutes les 60 secondes (pendant les heures de matchs)
 - **But**: Capturer plus finement la fin des matchs suivis (sélection ouverte ou watchlist)
 - **Méthode**: GET ou POST
 - **Note**: n'interroge le flux que si un match suivi approche de sa fin ; sinon la réponse est immédiate, sans appel réseau. L'heure ne choisit que la cadence — le score et la fin restent prouvés par le flux.
+- **Ordre des sources**: identique à `/cron/update-results`, avec un budget plus court pour ne pas retarder le passage suivant.
+
+### Ordre de règlement et retour arrière
+
+Les deux crons de résultats appliquent la même préséance :
+
+| Rang | Source | Rôle |
+|---|---|---|
+| 0 | API résultats 888Starz | source principale (bookmaker du coupon) |
+| 1 | FC Arena | secours |
+| 2 | base de résultats externe (`RESULTS_API_KEY`) | secours |
+
+Une source de rang inférieur ne remplace jamais un score établi par une source
+de rang supérieur : elle comble un trou, et tout désaccord part en revue. À rang
+égal, le total le plus élevé reste la règle.
+
+Le payload des deux crons porte `primary_source`, `settled_by_source` (compteur
+par source) et `starz_results` (`status`, `open`, `proofs`, `budget_exceeded`,
+`error`). `status` vaut `disabled` quand l'interrupteur est sur `legacy`.
+
+Retour arrière, sans redéploiement : `SETTLEMENT_PRIMARY=legacy`. La valeur
+`starz` (ou vide) est le défaut.
+
 
 ### `/cron/settle-pending`
 - **Fréquence**: Toutes les 10-15 minutes

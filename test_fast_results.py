@@ -110,6 +110,12 @@ class FastPollEndpointCase(_TrackingDbMixin, unittest.TestCase):
             cron_routes.register_cron_routes(self.app)
         self.client = self.app.test_client()
         self.headers = {"X-Cron-Secret": cron_routes.CRON_SECRET_KEY}
+        # Aucun test ne doit joindre le bookmaker : le client 888Starz est muet
+        # par défaut, et chaque cas qui l'examine le remplace explicitement.
+        offline = mock.patch.object(cron_routes.starz_results, "collect_refs",
+                                    return_value=cron_routes.starz_results.Report())
+        offline.start()
+        self.addCleanup(offline.stop)
 
     def no_network_results(self, report=None):
         """Aucun test ne doit appeler le service externe : la réponse est fabriquée."""

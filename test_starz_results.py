@@ -819,5 +819,37 @@ class TestClient(unittest.TestCase):
         self.urlopen.assert_not_called()
 
 
+class SharedClientCase(unittest.TestCase):
+    """Le cron et le worker partagent un client, donc un cache de 30 s."""
+
+    def setUp(self):
+        import veritas.starz_results as module
+
+        self.module = module
+        factory = patch.object(module, "Client")
+        self.client_factory = factory.start()
+        self.addCleanup(factory.stop)
+        self.addCleanup(setattr, module, "_SHARED_CLIENT", None)
+        module._SHARED_CLIENT = None
+        self.client_factory.return_value.collect_refs.return_value = "report"
+
+    def test_successive_calls_reuse_the_same_client(self):
+        first = self.module.collect_refs([], budget=5)
+        second = self.module.collect_refs([], budget=5)
+
+        self.client_factory.assert_called_once_with()
+        self.assertEqual((first, second), ("report", "report"))
+        self.assertEqual(self.client_factory.return_value.collect_refs.call_count, 2)
+
+    def test_an_explicit_client_is_used_as_given(self):
+        own = Client()
+
+        report = self.module.collect_refs([], client=own)
+
+        self.assertEqual((report.rows, report.attempted), ([], 0))
+        self.client_factory.assert_not_called()
+        self.assertIsNone(self.module._SHARED_CLIENT)
+
+
 if __name__ == "__main__":
     unittest.main()

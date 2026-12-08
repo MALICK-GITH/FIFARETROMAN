@@ -51,6 +51,46 @@ EXTERNAL_SOURCE = "Résultats DB"
 ARENA_SOURCE = "FC Arena"
 EXTERNAL_SOURCES = (EXTERNAL_SOURCE, ARENA_SOURCE)
 
+# Rang d'autorité des sources de résultats : plus le rang est petit, plus la
+# source fait foi. Le bookmaker qui émet le coupon passe avant les bases
+# tierces, parce que c'est son résultat qui décide du coupon réellement joué.
+# Une source secondaire comble un trou, elle ne corrige jamais une source plus
+# autoritaire ; le désaccord part en revue au lieu d'être arbitré en silence.
+SOURCE_PRIORITY = {
+    "888starz-results": 0,
+    "888starz résultats": 0,
+    "fc-arena": 1,
+    "fc arena": 1,
+    "results-db": 2,
+    "résultats db": 2,
+}
+DEFAULT_SOURCE_PRIORITY = 50
+
+
+def _source_priority(source):
+    """Rang d'autorité d'une source ; inconnue = la moins autoritaire."""
+    key = " ".join(str(source or "").split()).casefold()
+    return SOURCE_PRIORITY.get(key, DEFAULT_SOURCE_PRIORITY)
+
+
+def _stored_priority(match_id, payload_hash):
+    """Rang de la source qui a établi le score stocké, ou None si inconnu.
+
+    La provenance garde une ligne par empreinte reçue : l'empreinte stockée
+    désigne exactement la source qui a fourni le score retenu, jamais la
+    dernière source ayant seulement déposé une preuve. Un score hérité sans
+    provenance connue ne revendique aucune autorité : il reste soumis à
+    l'ancienne règle du total le plus élevé.
+    """
+    if not payload_hash:
+        return None
+    row = (store.VeritasResultSource.query
+           .filter_by(match_id=str(match_id), payload_hash=payload_hash)
+           .first())
+    if row is None:
+        return None
+    return _source_priority(row.source)
+
 
 def _finished_hint(match):
     """Preuve explicite de fin ; aucune durée théorique n'est acceptée."""
@@ -725,39 +765,73 @@ def record_external_results(observations, source=results_api.SOURCE_NAME,
             elif (observation.home_score, observation.away_score) != (row.home_score, row.away_score):
                 stored_score = (row.home_score, row.away_score)
                 observed_score = (observation.home_score, observation.away_score)
-                if sum(observed_score) > sum(stored_score):
-                    # Un score ne peut que monter : le total le plus élevé est
-                    # la fin la plus récente, c'est donc la vraie fin.
-                    row.home_score, row.away_score = observed_score
-                    row.source_payload_hash = observation.raw_hash
+                stored_priority = _stored_priority(observation.match_id,
+                                                   row.source_payload_hash)
+                observed_priority = _source_priority(source)
+                if stored_priority is not None and observed_priority > stored_priority:
+                    # Source secondaire : elle ne remplace jamais la version
+                    # d'une source plus autoritaire. Sa preuve est conservée,
+                    # le désaccord part en revue au lieu d'être arbitré ici.
                     store.record_provenance(db.session, observation,
                                             evidence=observation.finish_evidence, source=source)
-                    store.audit(db.session, "result_score_corrected", "match",
-                                observation.match_id,
-                                {"source": source, "stored": list(stored_score),
-                                 "adopted": list(observed_score),
-                                 "rule": "total le plus élevé"})
-                    latest = (TrackingMatchObservation.query
-                              .filter_by(match_id=observation.match_id)
-                              .order_by(TrackingMatchObservation.id.desc()).first())
-                    if (latest is None or (latest.home_score, latest.away_score) != observed_score):
-                        db.session.add(TrackingMatchObservation(
-                            match_id=observation.match_id, home_score=observation.home_score,
-                            away_score=observation.away_score, state="Terminé",
-                            source=label, observed_at=observed_at))
-                    imported += 1
-                elif sum(observed_score) < sum(stored_score):
-                    # Le score stocké est déjà plus avancé : rien à corriger.
-                    store.record_provenance(db.session, observation,
-                                            evidence=observation.finish_evidence, source=source)
-                else:
-                    # Même total, répartition différente : le total ne tranche pas.
                     store.enqueue_review(db.session, observation.match_id,
-                                         "scores finaux contradictoires",
+                                         "score contredit par une source secondaire",
                                          detail={"stored": list(stored_score),
                                                  "observed": list(observed_score),
                                                  "source": source,
+                                                 "observed_priority": observed_priority,
+                                                 "stored_priority": stored_priority,
                                                  "payload_hash": observation.raw_hash})
+                else:
+                    if stored_priority is not None and observed_priority < stored_priority:
+                        rule = "source plus autoritaire"
+                    elif sum(observed_score) > sum(stored_score):
+                        # Un score ne peut que monter : le total le plus élevé
+                        # est la fin la plus récente, c'est donc la vraie fin.
+                        rule = "total le plus élevé"
+                    else:
+                        rule = None
+                    if rule is None:
+                        if sum(observed_score) < sum(stored_score):
+                            # Le score stocké est déjà plus avancé : rien à corriger.
+                            store.record_provenance(db.session, observation,
+                                                    evidence=observation.finish_evidence,
+                                                    source=source)
+                        else:
+                            # Même total, répartition différente : le total ne tranche pas.
+                            store.enqueue_review(db.session, observation.match_id,
+                                                 "scores finaux contradictoires",
+                                                 detail={"stored": list(stored_score),
+                                                         "observed": list(observed_score),
+                                                         "source": source,
+                                                         "payload_hash": observation.raw_hash})
+                    else:
+                        row.home_score, row.away_score = observed_score
+                        row.source_payload_hash = observation.raw_hash
+                        store.record_provenance(db.session, observation,
+                                                evidence=observation.finish_evidence, source=source)
+                        store.audit(db.session, "result_score_corrected", "match",
+                                    observation.match_id,
+                                    {"source": source, "stored": list(stored_score),
+                                     "adopted": list(observed_score), "rule": rule})
+                        if rule == "source plus autoritaire" and sum(observed_score) < sum(stored_score):
+                            # Correction à la baisse : la progression naturelle
+                            # ne l'explique pas, un humain doit la voir.
+                            store.enqueue_review(db.session, observation.match_id,
+                                                 "score corrigé à la baisse par une source plus autoritaire",
+                                                 detail={"stored": list(stored_score),
+                                                         "observed": list(observed_score),
+                                                         "source": source,
+                                                         "payload_hash": observation.raw_hash})
+                        latest = (TrackingMatchObservation.query
+                                  .filter_by(match_id=observation.match_id)
+                                  .order_by(TrackingMatchObservation.id.desc()).first())
+                        if (latest is None or (latest.home_score, latest.away_score) != observed_score):
+                            db.session.add(TrackingMatchObservation(
+                                match_id=observation.match_id, home_score=observation.home_score,
+                                away_score=observation.away_score, state="Terminé",
+                                source=label, observed_at=observed_at))
+                        imported += 1
             else:
                 store.record_provenance(db.session, observation,
                                         evidence=observation.finish_evidence, source=source)
@@ -991,6 +1065,10 @@ def open_match_refs(limit=results_api.MAX_IDS_PER_PASS, now=None):
     coup d'envoi et par équipe, donc la référence doit aussi porter ces champs.
     La sélection ouverte passe avant le suivi et avant la dernière ligne de
     résultat, car c'est elle qui attend un règlement.
+
+    Le bookmaker, lui, se lit par coup d'envoi à la seconde et par championnat :
+    `kickoff_ts` et `league` sont ajoutés pour que la même référence serve aux
+    deux sources sans en reconstruire une seconde.
     """
     ids = open_match_ids(limit=limit, now=now)
     if not ids:
@@ -1004,7 +1082,14 @@ def open_match_refs(limit=results_api.MAX_IDS_PER_PASS, now=None):
             TrackedPrediction.match_id.in_(ids),
             TrackedPrediction.status.in_(store.PENDING_STATES)).all():
         details[str(row.match_id)] = row
-    return fc_arena.refs_from_picks([details[key] for key in ids if key in details])
+    refs = fc_arena.refs_from_picks([details[key] for key in ids if key in details])
+    for ref in refs:
+        row = details.get(str(ref.get("match_id")))
+        kickoff = getattr(row, "kickoff", None)
+        if isinstance(kickoff, dt.datetime):
+            ref["kickoff_ts"] = (kickoff - dt.datetime(1970, 1, 1)).total_seconds()
+        ref["league"] = getattr(row, "league", "") or ""
+    return refs
 
 
 def sync_tracking(matches, analyzer, analyze_limit=3, stale=False, observed_at=None):

@@ -26,7 +26,7 @@ from tracking_service import (sync_tracking, refresh_saved_results,
                               open_match_ids, open_match_refs)
 from match_prediction_consensus import analyze_match
 from engine_reconciliation import EngineReconciliationService
-from veritas import fc_arena, results_api, store as veritas_store
+from veritas import fc_arena, results_api, starz_results, store as veritas_store
 
 DEFAULT_FEED_URL = (
     "https://starz-relay-dash.lovable.app/api/888/live"
@@ -42,6 +42,21 @@ MATCH_API_HEADERS = {
     "Accept-Language": "fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7",
     "Cache-Control": "public, max-age=5",
 }
+
+# Source de règlement prioritaire. « starz » interroge le bookmaker qui émet le
+# coupon avant les bases tierces ; « legacy » rétablit l'ordre précédent sans
+# redéploiement. Les sources secondaires ne reçoivent alors que les matchs que
+# le bookmaker n'a pas déjà tranchés.
+SETTLEMENT_PRIMARY_STARZ = "starz"
+SETTLEMENT_PRIMARY_LEGACY = "legacy"
+STARZ_SETTLEMENT_BUDGET = 12.0
+STARZ_FAST_BUDGET = 5.0
+
+
+def _settlement_primary():
+    value = (os.getenv("SETTLEMENT_PRIMARY", "") or "").strip().casefold()
+    return (SETTLEMENT_PRIMARY_LEGACY if value == SETTLEMENT_PRIMARY_LEGACY
+            else SETTLEMENT_PRIMARY_STARZ)
 
 
 def _matches_from_feed(payload):
@@ -199,12 +214,35 @@ def register_cron_routes(app):
             external_error = None
             id_report = None
             arena_report = None
+            starz_report = None
+            starz_observations = []
+            starz_error = None
+            starz_refs = []
             arena_refs = []
             open_ids = []
             configured = results_api.configured()
+            primary = _settlement_primary()
             with app.app_context():
                 open_ids = open_match_ids() if configured else []
                 arena_refs = open_match_refs()
+            if primary == SETTLEMENT_PRIMARY_STARZ:
+                starz_refs = arena_refs
+                try:
+                    starz_report = starz_results.collect_refs(
+                        starz_refs, budget=STARZ_SETTLEMENT_BUDGET)
+                except Exception as exc:
+                    starz_error = f"{type(exc).__name__}: {str(exc)[:200]}"
+                if starz_report is not None:
+                    starz_observations = starz_results.observations_from_rows(
+                        starz_report.rows, starz_refs)
+                resolved = {str(item.match_id) for item in starz_observations}
+                # Les sources secondaires ne voient que ce que le bookmaker n'a
+                # pas tranché : c'est ce qui les rend « secours » et non second
+                # avis sur les mêmes matchs.
+                arena_refs = [ref for ref in arena_refs
+                              if str(ref.get("match_id")) not in resolved]
+                open_ids = [match_id for match_id in open_ids
+                            if str(match_id) not in resolved]
             if configured:
                 id_report = results_api.collect_by_ids(open_ids)
                 try:
@@ -221,14 +259,33 @@ def register_cron_routes(app):
                     return jsonify({"success": True, "skipped": "un autre passage règle déjà les sélections"}), 202
                 try:
                     imported = 0
+                    starz_imported = 0
+                    arena_imported = 0
+                    results_imported = 0
+                    # Le bookmaker passe en premier : sa preuve est posée avant
+                    # que quiconque puisse la contredire dans le même passage.
+                    if starz_observations:
+                        try:
+                            with db.session.begin_nested():
+                                starz_imported = record_external_results(
+                                    starz_observations,
+                                    source=starz_results.SOURCE_NAME,
+                                    label=starz_results.LABEL)
+                            imported += starz_imported
+                        except Exception as exc:
+                            starz_imported = 0
+                            starz_error = (f"import 888Starz: {type(exc).__name__}: "
+                                           f"{str(exc)[:200]}")
                     observations = ((id_report.observations if id_report else []) +
                                     (external_report.observations if external_report else []))
                     if observations:
                         try:
-                            imported = record_external_results(observations)
+                            with db.session.begin_nested():
+                                results_imported = record_external_results(observations)
+                            imported += results_imported
                             db.session.flush()
                         except Exception as exc:
-                            db.session.rollback()
+                            results_imported = 0
                             external_report = None
                             id_report = None
                             external_error = f"import: {type(exc).__name__}: {str(exc)[:200]}"
@@ -237,11 +294,13 @@ def register_cron_routes(app):
                     if arena_report and arena_report.observations:
                         try:
                             with db.session.begin_nested():
-                                imported += record_external_results(
+                                arena_imported = record_external_results(
                                     arena_report.observations,
                                     source=fc_arena.LABEL, label=fc_arena.LABEL)
+                            imported += arena_imported
                         except Exception as exc:
                             arena_report = None
+                            arena_imported = 0
                             external_error = (f"import FC Arena: {type(exc).__name__}: "
                                               f"{str(exc)[:200]}")
                     # Rafraîchir les résultats sauvegardés
@@ -256,6 +315,31 @@ def register_cron_routes(app):
                     "predictions_settled": result.get("settled", 0),
                     "coupons_updated": result.get("reconciled", 0),
                 }
+                payload["primary_source"] = primary
+                payload["settled_by_source"] = {
+                    starz_results.SOURCE_NAME: starz_imported,
+                    fc_arena.SOURCE_NAME: arena_imported,
+                    results_api.SOURCE_NAME: results_imported,
+                }
+                # Le bloc est toujours présent : « disabled » dit que
+                # l'interrupteur a changé d'ordre, pas que la source a échoué.
+                payload["starz_results"] = {
+                    "status": ("disabled" if primary != SETTLEMENT_PRIMARY_STARZ
+                               else "degraded" if (starz_report is None or starz_report.error)
+                               else "ok"),
+                    "open": len(starz_refs),
+                    "attempted": starz_report.attempted if starz_report else 0,
+                    "rows": len(starz_report.rows) if starz_report else 0,
+                    "proofs": len(starz_observations),
+                    "rejected": starz_report.rejected if starz_report else 0,
+                    "budget_exceeded": bool(starz_report and starz_report.budget_exceeded),
+                    "imported": starz_imported,
+                }
+                if primary == SETTLEMENT_PRIMARY_STARZ:
+                    if starz_error:
+                        payload["starz_results"]["error"] = starz_error
+                    elif starz_report and starz_report.error:
+                        payload["starz_results"]["error"] = starz_report.error
                 if arena_refs or arena_report is not None:
                     payload["fc_arena"] = {
                         "status": "degraded" if (arena_report is None or arena_report.error) else "ok",
@@ -278,7 +362,7 @@ def register_cron_routes(app):
                         "proofs": sum(report.proofs for report in reports),
                         "snapshots_ignored": sum(report.snapshots for report in reports),
                         "rejected": sum(report.rejected for report in reports),
-                        "imported": imported,
+                        "imported": results_imported,
                         "by_id": {
                             "open": len(open_ids),
                             "attempted": id_report.attempted if id_report else 0,
@@ -337,6 +421,26 @@ def register_cron_routes(app):
 
             matches = []
             feed_error = None
+            primary = _settlement_primary()
+            starz_report = None
+            starz_observations = []
+            starz_error = None
+            starz_refs = []
+            if primary == SETTLEMENT_PRIMARY_STARZ:
+                starz_refs = arena_refs
+                try:
+                    starz_report = starz_results.collect_refs(
+                        starz_refs, budget=STARZ_FAST_BUDGET)
+                except Exception as exc:
+                    starz_error = f"{type(exc).__name__}: {str(exc)[:200]}"
+                if starz_report is not None:
+                    starz_observations = starz_results.observations_from_rows(
+                        starz_report.rows, starz_refs)
+                resolved = {str(item.match_id) for item in starz_observations}
+                arena_refs = [ref for ref in arena_refs
+                              if str(ref.get("match_id")) not in resolved]
+                open_ids = [match_id for match_id in open_ids
+                            if str(match_id) not in resolved]
             if candidates:
                 try:
                     matches = _fetch_feed_matches()
@@ -359,18 +463,37 @@ def register_cron_routes(app):
                         "skipped": "un autre passage travaille déjà",
                     }), 202
                 imported = 0
+                starz_imported = 0
+                arena_imported = 0
+                results_imported = 0
                 try:
+                    if starz_observations:
+                        try:
+                            with db.session.begin_nested():
+                                starz_imported = record_external_results(
+                                    starz_observations,
+                                    source=starz_results.SOURCE_NAME,
+                                    label=starz_results.LABEL)
+                            imported += starz_imported
+                        except Exception as exc:
+                            starz_imported = 0
+                            starz_error = (f"import 888Starz: {type(exc).__name__}: "
+                                           f"{str(exc)[:200]}")
                     if id_report and id_report.observations:
-                        imported = record_external_results(id_report.observations)
+                        with db.session.begin_nested():
+                            results_imported = record_external_results(id_report.observations)
+                        imported += results_imported
                         db.session.flush()
                     if arena_report and arena_report.observations:
                         try:
                             with db.session.begin_nested():
-                                imported += record_external_results(
+                                arena_imported = record_external_results(
                                     arena_report.observations,
                                     source=fc_arena.LABEL, label=fc_arena.LABEL)
+                            imported += arena_imported
                         except Exception as exc:
                             arena_report = None
+                            arena_imported = 0
                             feed_error = feed_error or (f"import FC Arena: {type(exc).__name__}: "
                                                         f"{str(exc)[:120]}")
                     # Règle toujours à la fin : la preuve externe ne vaut que si
@@ -395,6 +518,24 @@ def register_cron_routes(app):
                 "predictions_settled": result.get("settled", 0),
                 "coupons_updated": result.get("reconciled", 0),
                 "external_rows": imported,
+                "primary_source": primary,
+                "settled_by_source": {
+                    starz_results.SOURCE_NAME: starz_imported,
+                    fc_arena.SOURCE_NAME: arena_imported,
+                    results_api.SOURCE_NAME: results_imported,
+                },
+                "starz_results": {
+                    "status": ("disabled" if primary != SETTLEMENT_PRIMARY_STARZ
+                               else "degraded" if (starz_report is None or starz_report.error)
+                               else "ok"),
+                    "open": len(starz_refs),
+                    "attempted": starz_report.attempted if starz_report else 0,
+                    "rows": len(starz_report.rows) if starz_report else 0,
+                    "proofs": len(starz_observations),
+                    "rejected": starz_report.rejected if starz_report else 0,
+                    "budget_exceeded": bool(starz_report and starz_report.budget_exceeded),
+                    "imported": starz_imported,
+                },
                 "by_id": {
                     "open": len(open_ids),
                     "attempted": id_report.attempted if id_report else 0,
@@ -414,6 +555,10 @@ def register_cron_routes(app):
                 payload["fc_arena"]["error"] = arena_report.error
             if id_report and id_report.error:
                 payload["by_id"]["error"] = id_report.error
+            if starz_error:
+                payload["starz_results"]["error"] = starz_error
+            elif starz_report and starz_report.error:
+                payload["starz_results"]["error"] = starz_report.error
             if feed_error:
                 payload["feed_error"] = feed_error
             return payload

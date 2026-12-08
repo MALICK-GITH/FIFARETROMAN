@@ -11,6 +11,7 @@ import http.client
 import json
 import math
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -323,6 +324,43 @@ def observation(row, ref, observed_at=None, *, rejection_reasons=None):
     )
 
 
+def observations_from_rows(rows, refs, observed_at=None):
+    """Convertit les lignes brutes d'un Report en observations prouvées.
+
+    ``collect_refs`` rend des lignes sans identité : la référence qui a servi à
+    les trouver n'est pas attachée à la ligne. On la retrouve par identifiant,
+    jamais par position, pour qu'une ligne écartée ne décale pas les suivantes.
+    Une ligne sans référence, déjà vue, ou rejetée à l'identité est ignorée.
+    """
+    now = _now(observed_at)
+    if now is None:
+        return []
+    by_id = {}
+    for ref in refs or ():
+        if not isinstance(ref, dict):
+            continue
+        match_id = _identifier(ref.get("match_id"))
+        if match_id is not None:
+            by_id.setdefault(match_id, ref)
+    observations = []
+    seen = set()
+    for row in rows or ():
+        if not isinstance(row, dict):
+            continue
+        match_id = _identifier(row.get("id"))
+        if match_id is None or match_id in seen:
+            continue
+        ref = by_id.get(match_id)
+        if ref is None:
+            continue
+        item = observation(row, ref, now)
+        if item is None:
+            continue
+        seen.add(match_id)
+        observations.append(item)
+    return observations
+
+
 def _envelope(payload):
     if not isinstance(payload, dict):
         raise ValueError("result envelope must be an object")
@@ -342,6 +380,10 @@ class Client:
             raise ValueError("window_offset_seconds must be an integer")
         self.window_offset_seconds = window_offset_seconds
         self._cache = OrderedDict()
+        # Plusieurs points d'entrée (cron de règlement, cron accéléré, worker
+        # de coupons) lisent le même bookmaker : le cache est partagé, donc
+        # ses mutations doivent être sérialisées. Le réseau reste hors verrou.
+        self._lock = threading.Lock()
 
     def window_for(self, kickoff):
         """Enclosing [start, end) window, aligned to shifted UTC midnight."""
@@ -373,13 +415,20 @@ class Client:
 
     def _read(self, url, deadline, report):
         self._check_deadline(deadline)
-        cached = self._cache.get(url)
-        clock = time.monotonic()
-        if cached is not None:
-            if clock < cached[0]:
-                self._cache.move_to_end(url)
-                return _envelope(json.loads(cached[1].decode("utf-8")))
-            del self._cache[url]
+        with self._lock:
+            cached = self._cache.get(url)
+            clock = time.monotonic()
+            if cached is not None:
+                if clock < cached[0]:
+                    self._cache.move_to_end(url)
+                    fresh = cached[1]
+                else:
+                    del self._cache[url]
+                    fresh = None
+            else:
+                fresh = None
+        if fresh is not None:
+            return _envelope(json.loads(fresh.decode("utf-8")))
         request = urllib.request.Request(url, headers={"Accept": "application/json"})
         remaining = self._check_deadline(deadline)
         report.attempted += 1
@@ -397,11 +446,12 @@ class Client:
                     raise ValueError("invalid championship item schema")
         self._check_deadline(deadline)
         # Cache les octets, pas des centaines de graphes d'objets dupliqués.
-        self._cache[url] = (time.monotonic() + CACHE_SECONDS, raw)
-        self._cache.move_to_end(url)
-        while (len(self._cache) > CACHE_ENTRIES or
-               sum(len(entry[1]) for entry in self._cache.values()) > MAX_CACHE_BYTES):
-            self._cache.popitem(last=False)
+        with self._lock:
+            self._cache[url] = (time.monotonic() + CACHE_SECONDS, raw)
+            self._cache.move_to_end(url)
+            while (len(self._cache) > CACHE_ENTRIES or
+                   sum(len(entry[1]) for entry in self._cache.values()) > MAX_CACHE_BYTES):
+                self._cache.popitem(last=False)
         return items
 
     def collect_refs(self, refs, now=None, budget=20.0):
@@ -526,3 +576,25 @@ class Client:
                 reason = "match_id_not_found"
             report.diagnostics.append(_diagnostic(ref, index, reason, checked_champs[index]))
         return report
+
+
+_SHARED_CLIENT = None
+_SHARED_CLIENT_LOCK = threading.Lock()
+
+
+def collect_refs(refs, now=None, budget=20.0, client=None):
+    """Lecture du bookmaker pour des références complètes.
+
+    Les deux crons de règlement partagent un client, donc le cache de 30 s
+    amortit les passages rapprochés au lieu de multiplier les requêtes. Le
+    worker de coupons garde son client persistant. Un client explicite reste
+    possible pour les tests et les budgets dédiés.
+    """
+    if client is not None:
+        return client.collect_refs(refs, now=now, budget=budget)
+    global _SHARED_CLIENT
+    with _SHARED_CLIENT_LOCK:
+        if _SHARED_CLIENT is None:
+            _SHARED_CLIENT = Client()
+        shared = _SHARED_CLIENT
+    return shared.collect_refs(refs, now=now, budget=budget)
