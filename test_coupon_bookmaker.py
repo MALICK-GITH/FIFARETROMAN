@@ -755,5 +755,78 @@ class HighLevelEntryPointTests(unittest.TestCase):
         self.assertIn("non pris en charge", result["error"])
 
 
+class BetwinnerRoutingTests(unittest.TestCase):
+    """Betwinner : même pile 1xPlatform, partner 152, hôte .ci uniquement."""
+
+    def test_partner_and_host_are_explicit(self):
+        manager = cb.CouponManager("betwinner", session=FakeSession())
+
+        self.assertEqual(manager.partner, 152)
+        self.assertEqual(manager.hosts, ["https://betwinner.ci"])
+
+    def test_feed_url_carries_the_partner_and_no_group(self):
+        manager = cb.CouponManager("betwinner", session=FakeSession())
+        url = manager.feed_url(manager.hosts[0])
+
+        self.assertIn("partner=152", url)
+        # Betwinner répond 406 dès qu'un ``gr`` est envoyé.
+        self.assertNotIn("gr=", url)
+
+    def test_the_domain_is_accepted_as_an_alias(self):
+        self.assertEqual(cb.normalize_bookmaker("betwinner.ci"), "betwinner")
+        self.assertEqual(cb.normalize_bookmaker("Betwinner"), "betwinner")
+
+    def test_payload_stays_lean_and_uses_the_shared_game_id(self):
+        session = FakeSession(handler=coupon_handler)
+        manager = cb.CouponManager("betwinner", session=session)
+        manager.hosts = ["https://fake"]
+        with patch.object(manager, "fetch_live_odds", return_value={}):
+            result = manager.generate_coupon(
+                [{"game_id": 775267965, "type": 1, "param": 0, "coef": 1.62}])
+
+        self.assertTrue(result["success"])
+        self.assertEqual(result["partner"], 152)
+        payload = next(call[2] for call in session.calls
+                       if call[1].endswith("/SaveCoupon"))
+        self.assertEqual(payload["partner"], 152)
+        self.assertEqual(payload["Events"][0]["GameId"], 775267965)
+        # Vérifié en direct : ni Group, ni Country, ni Currency ne sont requis.
+        for absent in ("Group", "Country", "Currency"):
+            self.assertNotIn(absent, payload)
+
+
+class ApiErrorMessageTests(unittest.TestCase):
+    def manager(self, payload):
+        return cb.CouponManager("betwinner", session=FakeSession(
+            handler=lambda url, body: FakeResponse(payload)))
+
+    def test_finished_events_are_explained_in_french(self):
+        manager = self.manager({"Success": False, "ErrorCode": 159271,
+                                "Error": "События в загружаемом купоне завершены"})
+
+        result = manager.verify_code("https://fake", "M2GT6", [{}])
+
+        self.assertFalse(result["valid"])
+        self.assertIn("terminés", result["reason"])
+        self.assertNotIn("События", result["reason"])
+
+    def test_unknown_code_is_explained_in_french(self):
+        result = self.manager({"Success": False, "ErrorCode": 100849,
+                               "Error": "Неверный код"}).verify_code(
+            "https://fake", "ZZZZZ", [{}])
+
+        self.assertIn("inconnu", result["reason"])
+
+    def test_an_unmapped_code_keeps_the_raw_message(self):
+        # « Price changed » n'a pas de code connu : le texte doit rester lisible
+        # par la détection de cote périmée.
+        result = self.manager({"Success": False, "ErrorCode": 424242,
+                               "Error": "Price changed"}).verify_code(
+            "https://fake", "ABCDE", [{}])
+
+        self.assertEqual(result["reason"], "Price changed")
+        self.assertTrue(cb.CouponManager._is_price_error(result["reason"]))
+
+
 if __name__ == "__main__":
     unittest.main()

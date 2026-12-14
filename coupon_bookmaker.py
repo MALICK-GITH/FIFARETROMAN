@@ -1,14 +1,14 @@
 """Génération et vérification des codes coupon 1xPlatform (888starz, 1xBet,
-Coldbet, Paripesa).
+Coldbet, Paripesa, Betwinner).
 
 Toutes les constantes de routage sont dans ce fichier. Le déploiement n'a
 aucune variable d'environnement à renseigner pour créer un code :
 
 * ``partner`` = identifiant du site qui émet le code : 233 pour 888starz,
-  1 pour 1xBet, 421 pour Coldbet, 188 pour Paripesa — exactement la valeur
-  ``ref`` que leur propre site envoie. Un coupon n'est lisible que par le
-  partenaire qui l'a créé : créer avec 233 puis coller le code dans
-  l'application Coldbet donne « Code incorrect / obsolète » ;
+  1 pour 1xBet, 421 pour Coldbet, 188 pour Paripesa, 152 pour Betwinner —
+  exactement la valeur ``ref`` que leur propre site envoie. Un coupon n'est
+  lisible que par le partenaire qui l'a créé : créer avec 233 puis coller le
+  code dans l'application Coldbet donne « Code incorrect / obsolète » ;
 * miroirs de chaque marque, avec ``1xbet.mobi`` en premier ;
 * FIFA : flux ``Get1x2_VZip`` (sports=85) et ``Kind = 1`` ; football réel :
   flux ligne réel (sports=1), cote réactualisée, ``Kind = 3`` avant le coup d'envoi
@@ -30,12 +30,20 @@ import requests
 # pas d'un réglage de serveur.
 # Partner = le ``ref`` du site qui émet le code, pas son numéro de projet.
 # Valeurs relevées dans les XHR du 14 novembre 2026 : 888starz 233, 1xBet 1,
-# Coldbet 421 (coldbet1f.com), Paripesa 188 (paripesa.ci). Les projets
+# Coldbet 421 (coldbet1f.com), Paripesa 188 (paripesa.ci). Betwinner 152
+# (betwinner.ci) vérifié en direct le 13 décembre 2026 : SaveCoupon rend un
+# code, GetCoupon le relit avec le même partner. Les projets
 # 2178 / 2368 sont acceptés par SaveCoupon mais émettent des codes que leur
 # propre application refuse (« obsolète ») : ne jamais les envoyer ici.
 # Le partner lie le coupon : un code créé avec 233 est illisible par 421 et
 # inversement (vérifié dans les deux sens sur six codes).
-DEFAULT_PARTNERS = {"888starz": 233, "1xbet": 1, "coldbet": 421, "paripesa": 188}
+DEFAULT_PARTNERS = {
+    "888starz": 233,
+    "1xbet": 1,
+    "coldbet": 421,
+    "paripesa": 188,
+    "betwinner": 152,
+}
 
 DEFAULT_HOSTS = {
     "888starz": [
@@ -56,14 +64,30 @@ DEFAULT_HOSTS = {
         "https://paripesa.ci",
         "https://paripesa.com",
     ],
+    # Betwinner : seul betwinner.ci est vérifié. Le domaine .com est une autre
+    # installation, avec son propre partner ; l'ajouter sans son ``ref``
+    # produirait des codes illisibles sur les deux sites.
+    "betwinner": [
+        "https://betwinner.ci",
+    ],
 }
 
 # Groupe de routage du flux Live propre à chaque marque. 888starz et 1xBet
 # en publient un. Coldbet et Paripesa répondent 200 sans ``gr`` (partner =
 # leur ``ref``) mais leur ``Get1x2_VZip`` ne contient pas les matchs suivis :
 # la cote retenue reste celle du suivi ORACXPRED, exactement comme pour 1xBet.
-# Aucun groupe n'est inventé pour elles.
+# Betwinner refuse ``gr`` (406) mais sert le flux sans lui : même partenaire,
+# aucun groupe à envoyer. Aucun groupe n'est inventé pour elles.
 FEED_GROUPS = {"888starz": "789", "1xbet": "285"}
+
+# Codes d'erreur observés sur 1xPlatform. L'API renvoie ses messages en russe ;
+# sans table, ils remontent tels quels dans l'interface. Les codes non listés
+# gardent le texte brut, ce qui préserve la détection « Price changed ».
+API_ERRORS = {
+    1: "Requête bookmaker incomplète",
+    100849: "Code coupon inconnu du bookmaker",
+    159271: "Matchs déjà terminés : le coupon n'est plus rechargeable",
+}
 
 # Le relais déjà utilisé par l'application renvoie le même JSON que
 # Get1x2_VZip. Il sert de première source de cotes 888starz, sans réglage.
@@ -100,6 +124,8 @@ BOOKMAKER_ALIASES = {
     "paripesa": "paripesa",
     "paripesa.com": "paripesa",
     "paripesa.ci": "paripesa",
+    "betwinner": "betwinner",
+    "betwinner.ci": "betwinner",
 }
 
 # Types 1xPlatform utilisés par les marchés que l'application sait produire.
@@ -167,7 +193,7 @@ def normalize_bookmaker(value: Any) -> str:
     if key not in BOOKMAKER_ALIASES:
         raise CouponBuildError(
             "Bookmaker non pris en charge. Choisissez 888starz, 1xBet, "
-            "Coldbet ou Paripesa.")
+            "Coldbet, Paripesa ou Betwinner.")
     return BOOKMAKER_ALIASES[key]
 
 
@@ -184,6 +210,17 @@ def _as_int(value: Any) -> Optional[int]:
         return int(value)
     except (TypeError, ValueError):
         return None
+
+
+def _api_reason(data: Any, fallback: str = "Erreur inconnue renvoyée par le bookmaker") -> str:
+    """Message d'erreur exploitable, sans exposer le russe de l'API."""
+    if not isinstance(data, dict):
+        return fallback
+    known = API_ERRORS.get(_as_int(data.get("ErrorCode")))
+    if known:
+        return known
+    text = str(data.get("Error") or "").strip()
+    return text or fallback
 
 
 def _pick_value(pick: Any, key: str, default: Any = None) -> Any:
@@ -661,7 +698,7 @@ class CouponManager:
         if not isinstance(data, dict):
             return None, f"Réponse inattendue sur {host}"
         if not data.get("Success"):
-            return None, str(data.get("Error") or "Erreur inconnue renvoyée par le bookmaker")
+            return None, _api_reason(data)
         value = data.get("Value")
         if isinstance(value, dict):
             value = value.get("Guid") or value.get("Code") or value.get("Coupon")
@@ -691,10 +728,9 @@ class CouponManager:
                     "expected": expected,
                     "reason": f"Vérification indisponible (HTTP {status_code})"}
         if not isinstance(data, dict) or not data.get("Success"):
-            reason = (data.get("Error") if isinstance(data, dict) else None) \
-                or "Coupon introuvable"
             return {"valid": False, "verified": True, "found": 0,
-                    "expected": expected, "reason": str(reason)}
+                    "expected": expected,
+                    "reason": _api_reason(data, "Coupon introuvable")}
         value = data.get("Value")
         events = value.get("Events") if isinstance(value, dict) else value
         found = len(events) if isinstance(events, list) else 0
