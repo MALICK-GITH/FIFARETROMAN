@@ -259,11 +259,15 @@ body[data-ui-screen="admin"] .stats-grid{display:grid;grid-template-columns:repe
  body[data-ui-screen="home"] .matches-content{grid-template-columns:minmax(0,1fr);gap:10px;padding-inline:10px}
  body[data-ui-screen="home"] .matches-grid{grid-template-columns:minmax(0,1fr);gap:10px}
  body[data-ui-screen="home"] .matches-heading{margin-inline:12px}
- .app-mobile-nav{position:fixed;z-index:10010;right:10px;bottom:max(10px,env(safe-area-inset-bottom));left:10px;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:2px;padding:7px 5px;border:1px solid #e2e5ef;border-radius:18px;background:rgba(255,255,255,.94);box-shadow:0 10px 32px rgba(30,39,68,.18);backdrop-filter:blur(18px);}
+ .app-mobile-nav{position:fixed;z-index:10010;right:10px;bottom:max(10px,env(safe-area-inset-bottom));left:10px;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:2px;padding:7px 5px;border:1px solid #e2e5ef;border-radius:18px;background:rgba(255,255,255,.94);box-shadow:0 10px 32px rgba(30,39,68,.18);backdrop-filter:blur(18px);}
  .app-mobile-nav a{display:grid;place-items:center;gap:3px;min-width:0;min-height:48px;padding:5px 2px;border-radius:12px;color:#737d92;text-decoration:none;font-size:11px;font-weight:750;line-height:1.1;}
  .app-mobile-nav a.active{background:#f0f1ff;color:#5965c7}
  .app-mobile-nav svg{width:19px;height:19px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
- body[data-ui-screen="home"],body[data-ui-screen="tracking"],body[data-ui-screen="match-detail"],body[data-ui-screen="subscription"],body[data-ui-screen="profile"],body[data-ui-screen="notifications"]{padding-bottom:86px!important}
+ .app-mobile-nav a[data-route="coupon"]{position:relative;padding-top:18px;background:transparent;color:#5965c7}
+ .app-mobile-nav a[data-route="coupon"] svg{position:absolute;top:-26px;left:50%;box-sizing:border-box;width:44px;height:44px;padding:11px;border-radius:50%;transform:translateX(-50%);background:linear-gradient(135deg,#6676df,#7651a8);color:#fff;box-shadow:0 8px 18px rgba(91,100,216,.42)}
+ .app-mobile-nav a[data-route="coupon"].active{background:transparent;color:#5965c7}
+ html[data-theme="dark"] .app-mobile-nav a[data-route="coupon"]{background:transparent;color:#c3c9ff}
+ body[data-ui-screen="home"],body[data-ui-screen="tracking"],body[data-ui-screen="match-detail"],body[data-ui-screen="subscription"],body[data-ui-screen="profile"],body[data-ui-screen="notifications"]{padding-bottom:106px!important}
  body[data-ui-screen="home"] .matches-content{padding-bottom:8px}
  body[data-ui-screen="home"] .fixture-card{padding:12px;border-radius:16px}
  body[data-ui-screen="tracking"] .page{padding-bottom:100px}
@@ -289,7 +293,6 @@ APP_PLAYER_MOBILE_NAV = '''<nav class="app-mobile-nav" aria-label="Navigation pr
 <a href="/" data-route="home"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/></svg><span>Matchs</span></a>
 <a href="/suivi" data-route="tracking"><svg viewBox="0 0 24 24"><path d="M4 19V5m0 14h16M8 15l3-4 3 2 5-7"/></svg><span>Suivi</span></a>
 <a href="/coupon" data-route="coupon"><svg viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v18H6.5A2.5 2.5 0 0 1 4 18.5zM4 6h12M8 10h8m-8 4h7"/></svg><span>Coupon</span></a>
-<a href="/notifications/center" data-route="notifications"><svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg><span>Alertes</span></a>
 <a href="/subscription" data-route="subscription"><svg viewBox="0 0 24 24"><path d="M12 3v18m8-13H8a3 3 0 0 0 0 6h8a3 3 0 0 1 0 6H4"/></svg><span>Crédits</span></a>
 <a href="/profile" data-route="profile"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg><span>Profil</span></a>
 </nav>'''
@@ -732,8 +735,8 @@ html[data-theme="dark"] #oracx-theme-toggle .icon-sun{display:none}
 html[data-theme="dark"] #oracx-theme-toggle .icon-moon{display:block}
 #oracx-theme-toggle.in-topbar{position:static;width:38px;height:38px;border-radius:12px;box-shadow:none}
 #oracx-theme-toggle.in-topbar svg{width:18px;height:18px}
-@media(max-width:760px){#oracx-theme-toggle{left:14px;bottom:88px;width:42px;height:42px}#oracx-theme-toggle.in-topbar{width:38px;height:38px}}
-@media(max-width:600px){#oracx-theme-toggle{left:12px;bottom:84px}}
+body[data-ui-screen="profile"] #oracx-theme-toggle{display:none!important}
+@media(max-width:760px){#oracx-theme-toggle{display:none!important}}
 """
 
 THEME_TOGGLE_WIDGET = (
@@ -822,10 +825,11 @@ def apply_shared_apple_inspired_design(response):
                     active_route = ('tracking' if screen == 'tracking' else
                                     'subscription' if screen == 'subscription' else
                                     'profile' if screen == 'profile' else
-                                    'notifications' if screen == 'notifications' else 'home')
-                    nav = re.sub(r'data-route="' + active_route + r'"',
-                                 'data-route="' + active_route + '" class="active"',
-                                 APP_PLAYER_MOBILE_NAV, count=1)
+                                    '' if screen == 'notifications' else 'home')
+                    nav = (re.sub(r'data-route="' + active_route + r'"',
+                                  'data-route="' + active_route + '" class="active"',
+                                  APP_PLAYER_MOBILE_NAV, count=1)
+                           if active_route else APP_PLAYER_MOBILE_NAV)
                     widgets += nav
                 html = re.sub(r'</body\s*>', lambda _match: widgets + '</body>',
                               html, count=1, flags=re.IGNORECASE)
@@ -1871,6 +1875,20 @@ REAL_MATCH_TEMPLATE = """
     </div>
     {% endif %}
   </section>
+  <h2 class="rm-title">Verdict CALIBRE · 9 marchés</h2>
+  <section class="rm-panel" id="calibre-prediction" aria-live="polite">
+    <p class="rm-note">Vérification des équipes et chargement de l’analyse…</p>
+  </section>
+  <h2 class="rm-title">Marché 1X2</h2>
+  {% if has_odds %}
+  <section class="rm-panel rm-odds">
+    {% for odd in odds_rows %}
+    <div class="rm-odd"><span>{{ odd.label }}</span><b>{{ odd.value if odd.value else '—' }}</b></div>
+    {% endfor %}
+  </section>
+  {% else %}
+  <p class="rm-note">Cotes 1X2 indisponibles pour ce match.</p>
+  {% endif %}
   {% if stat_rows %}
   <h2 class="rm-title">Statistiques</h2>
   <section class="rm-panel">
@@ -1880,12 +1898,6 @@ REAL_MATCH_TEMPLATE = """
       {% if row.p1 is not none %}<div class="rm-bar"><i class="home" style="width:{{ row.p1 }}%"></i><i class="away" style="width:{{ row.p2 }}%"></i></div>{% endif %}
     </div>
     {% endfor %}
-  </section>
-  {% endif %}
-  {% if info_rows %}
-  <h2 class="rm-title">Autour du terrain</h2>
-  <section class="rm-panel rm-info">
-    {% for item in info_rows %}<div><b>{{ item.label }}</b>{{ item.value }}</div>{% endfor %}
   </section>
   {% endif %}
   {% if fotmob %}
@@ -1991,20 +2003,12 @@ REAL_MATCH_TEMPLATE = """
   </section>
   {% endif %}
   {% endif %}
-  <h2 class="rm-title">Marché 1X2</h2>
-  {% if has_odds %}
-  <section class="rm-panel rm-odds">
-    {% for odd in odds_rows %}
-    <div class="rm-odd"><span>{{ odd.label }}</span><b>{{ odd.value if odd.value else '—' }}</b></div>
-    {% endfor %}
+  {% if info_rows %}
+  <h2 class="rm-title">Autour du terrain</h2>
+  <section class="rm-panel rm-info">
+    {% for item in info_rows %}<div><b>{{ item.label }}</b>{{ item.value }}</div>{% endfor %}
   </section>
-  {% else %}
-  <p class="rm-note">Cotes 1X2 indisponibles pour ce match.</p>
   {% endif %}
-  <h2 class="rm-title">Analyse CALIBRE · 9 marchés</h2>
-  <section class="rm-panel" id="calibre-prediction" aria-live="polite">
-    <p class="rm-note">Vérification des équipes et chargement de l’analyse…</p>
-  </section>
 </main>
 <script>
 (function(){

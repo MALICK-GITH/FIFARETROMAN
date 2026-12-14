@@ -551,6 +551,7 @@ main{max-width:920px;margin:auto}.topnav{display:flex;justify-content:space-betw
 .identity{display:flex;align-items:flex-end;gap:18px;padding:0 28px 20px}.avatar-wrap{flex:none;margin-top:-52px;position:relative}.avatar,.avatar-placeholder{width:104px;height:104px;border-radius:50%;border:5px solid #fff;object-fit:cover;background:#eef0fa;box-shadow:0 4px 18px #19233c22}.avatar-placeholder{display:grid;place-items:center;font-size:40px;color:#667188}.identity-copy{min-width:0;flex:1;padding:12px 0 4px}.identity h1{margin:0 0 6px;font-size:clamp(22px,4vw,30px);line-height:1.15}.subline{color:#748096;font-size:14px;overflow-wrap:anywhere}.role{display:inline-block;margin-left:7px;padding:5px 9px;border-radius:30px;background:#f0edff;color:#6654b3;font-size:11px;font-weight:800;vertical-align:2px}.member{margin-top:6px;color:#929bad;font-size:12px}.actions{display:flex;gap:9px;flex-wrap:wrap;padding-bottom:5px}.btn{display:inline-flex;align-items:center;justify-content:center;min-height:40px;padding:0 15px;border:1px solid #e0e3ff;border-radius:10px;background:#eef0ff;color:#4d58ab;text-decoration:none;font-size:13px;font-weight:750}.btn.secondary{background:#fff;color:#667188;border-color:#e5e8f1}
 .panel{margin-top:16px;padding:22px}.panel h2{margin:0 0 16px;font-size:17px}.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:11px}.stat{padding:15px;border:1px solid #edf0f5;border-radius:13px;background:#fafbfe;min-width:0}.stat strong{display:block;color:#5363c7;font-size:23px;line-height:1.2}.stat span{display:block;margin-top:7px;color:#768197;font-size:12px;line-height:1.35}.trial{display:inline-flex;padding:5px 9px;border-radius:20px;background:{{ '#fff1f0' if trial_used else '#eaf8ef' }};color:{{ '#b34b49' if trial_used else '#2d8651' }};font-size:12px;font-weight:750}
 .edit-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px}.field{display:grid;gap:6px;color:#667188;font-size:13px;font-weight:700}.field input{width:100%;min-height:44px;padding:10px 12px;border:1px solid #dfe4ee;border-radius:10px;background:#fff;color:#20283a;font:inherit}.field.full{grid-column:1/-1}.status{padding:11px 13px;border-radius:10px;margin-bottom:14px;font-size:14px}.status.success{background:#eaf8ef;color:#267348}.status.error{background:#fff1f0;color:#a43e3e}.edit-actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:15px}.btn.primary{background:#5363c7;color:white;border-color:#5363c7}
+.appearance{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}.appearance h2{margin:0 0 4px}.appearance p{margin:0;color:inherit;opacity:.72;font-size:13px;line-height:1.45;max-width:58ch}.appearance .btn{flex:none;font:inherit;cursor:pointer}
 @media(max-width:680px){.cover{height:122px}.identity{padding:0 17px 16px;gap:12px;flex-wrap:wrap}.avatar-wrap{margin-top:-42px}.avatar,.avatar-placeholder{width:82px;height:82px}.identity-copy{flex:1 1 calc(100% - 100px);padding-top:9px}.actions{width:100%;padding:5px 0 0}.actions .btn{flex:1}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.panel{padding:17px}.topnav{font-size:12px}.edit-grid{grid-template-columns:1fr}.field.full{grid-column:auto}.edit-grid>span{display:none}}
 </style></head><body><main>
 <nav class="topnav"><a href="{{ url_for('home') }}">← ORACXPRED</a><span>Mon espace personnel</span></nav>
@@ -578,4 +579,22 @@ main{max-width:920px;margin:auto}.topnav{display:flex;justify-content:space-betw
 <div class="stat"><strong>{{ predictions_used }}</strong><span>Prédictions utilisées</span></div>
 <div class="stat"><strong>{{ predictions_viewed_today }}</strong><span>Consultées aujourd’hui</span></div>
 <div class="stat"><strong>{{ 'Admin' if user.is_admin else 'Membre' }}</strong><span>Type de compte</span></div>
-</div></section></main></body></html>"""
+</div></section>
+<section class="panel appearance"><div><h2>Apparence</h2><p>Choisissez le thème clair ou sombre. Le choix reste sur cet appareil.</p></div><button class="btn secondary" type="button" id="profile-theme-toggle">Mode sombre</button></section>
+</main>
+<script>
+(function(){
+  var key='oracxpred-theme', button=document.getElementById('profile-theme-toggle'), root=document.documentElement;
+  if(!button)return;
+  function isDark(){return root.getAttribute('data-theme')==='dark'}
+  function label(){button.textContent=isDark()?'Mode clair':'Mode sombre'}
+  button.addEventListener('click',function(){
+    var next=isDark()?'light':'dark';
+    root.setAttribute('data-theme',next);
+    try{localStorage.setItem(key,next)}catch(_){}
+    label();
+  });
+  label();
+})();
+</script>
+</body></html>"""
