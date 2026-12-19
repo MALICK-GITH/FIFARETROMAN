@@ -371,15 +371,8 @@ def record_presence(user, platform='app', now=None):
 def initialize_user_unique_ids():
     """Initialise les unique_id pour tous les utilisateurs qui n'en ont pas"""
     try:
-        # Vérifier si la colonne unique_id existe
-        from sqlalchemy import inspect
-        inspector = inspect(db.engine)
-        columns = [col['name'] for col in inspector.get_columns('users')]
-        
-        if 'unique_id' not in columns:
-            print("⚠️ Colonne unique_id n'existe pas encore, sera créée par la migration")
-            return 0
-        
+        # Pas d'inspect ici : la requete echoue proprement si la colonne
+        # n'existe pas encore sur une base très ancienne.
         users_without_id = User.query.filter(
             (User.unique_id == None) | (User.unique_id == '')
         ).all()
@@ -387,9 +380,11 @@ def initialize_user_unique_ids():
         for user in users_without_id:
             user.unique_id = str(uuid.uuid4())
         
-        db.session.commit()
+        if users_without_id:
+            db.session.commit()
         return len(users_without_id)
     except Exception as e:
+        db.session.rollback()
         print(f"⚠️ Erreur lors de l'initialisation des unique_id: {e}")
         return 0
 

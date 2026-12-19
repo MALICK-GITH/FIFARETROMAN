@@ -145,9 +145,11 @@ def device_trial_owner(user):
     ).first()
 
 
-def trial_already_used(user):
+def trial_already_used(user, account_trial_used=None):
     """Vrai si l'essai est consommé, par ce compte ou par son téléphone."""
     if not user:
         return False
-    return bool(FreePredictionAccess.query.filter_by(user_id=user.id).first()
-                or device_trial_owner(user))
+    if account_trial_used is None:
+        account_trial_used = bool(
+            FreePredictionAccess.query.filter_by(user_id=user.id).first())
+    return bool(account_trial_used or device_trial_owner(user))

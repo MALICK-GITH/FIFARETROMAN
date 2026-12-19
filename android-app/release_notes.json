@@ -1,4 +1,10 @@
 {
+  "1.5.80": [
+    "Betwinner rejoint les codes bookmaker : 888starz, 1xBet, Coldbet, Paripesa et désormais Betwinner, avec le même ticket et la même vérification",
+    "Le code Betwinner se crée sur betwinner.ci ; un code reste lisible par la seule marque qui l'a émis",
+    "Un coupon dont les matchs sont terminés n'est plus rechargeable : l'application l'explique en clair au lieu d'afficher le message brut du bookmaker",
+    "Aucune autre modification : moteurs, crédits, essai gratuit et seuils de risque restent identiques"
+  ],
   "1.5.79": [
     "Génération de coupon FIFA : le système ne retient plus un match avec Pair / Impair ou Score exact, deux marchés que 888starz ne publie pas et qui rendaient le code bookmaker impossible à créer",
     "Ces deux marchés restent disponibles pour le PES, dont le flux les publie : chaque match PES sélectionné garde son code",
@@ -14,7 +20,7 @@
     "Aucun moteur, seuil de risque ou règle d’essai gratuit n’est modifié par cette mise à jour"
   ],
   "1.5.77": [
-    "Le serveur de production devient fifahorizonx.onrender.com : matchs, analyses, coupons, suivi et notifications passent par cette adresse",
+    "Le serveur de production devient fifaretrone.onrender.com : matchs, analyses, coupons, suivi et notifications passent par cette adresse",
     "L’ancien lien est retiré de l’application ; seuls les comptes à jour reçoivent les données et les alertes",
     "Aucune autre modification : les moteurs, les crédits, l’essai gratuit et les seuils de risque restent identiques"
   ],
@@ -144,7 +150,7 @@
     "Dans la galerie, un coupon de plusieurs jambes annonce ce qu’il fait : « Voir le 1er match » ouvre la première jambe, pas l’ensemble du coupon"
   ],
   "1.5.51": [
-    "L'application joint le nouveau serveur fifahorizonx.onrender.com : matchs, analyses, coupons et notifications refonctionnent",
+    "L'application joint le nouveau serveur fifaretrone.onrender.com : matchs, analyses, coupons et notifications refonctionnent",
     "Mise à jour obligatoire : l'ancien serveur fifaretroman-53gf.onrender.com est hors service, donc seuls les comptes à jour reçoivent les données et les alertes"
   ],
   "1.5.50": [

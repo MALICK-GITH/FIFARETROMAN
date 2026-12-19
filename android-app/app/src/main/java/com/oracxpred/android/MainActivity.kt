@@ -88,7 +88,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import javax.net.ssl.SSLException
 
-internal const val SERVER_ORIGIN = "https://fifahorizonx.onrender.com"
+internal const val SERVER_ORIGIN = "https://fifaretrone.onrender.com"
 private const val REQUEST_EXPORT = 4817
 private const val REQUEST_PROFILE_IMAGE = 4818
 private const val MAX_PROFILE_PHOTO_BYTES = 5 * 1024 * 1024
@@ -3272,7 +3272,7 @@ class MainActivity : ComponentActivity() {
         }
         val direct = raw.takeIf { it.startsWith("https://", true) || it.startsWith("http://", true) }
             ?.let { runCatching { URL(it).host.lowercase(java.util.Locale.ROOT) to it }.getOrNull() }
-        if (direct != null && direct.first in setOf("fifahorizonx.onrender.com", "888starz.bet", "www.888starz.bet", "logo-shield-buddy.lovable.app")) return direct.second
+        if (direct != null && direct.first in setOf("fifaretrone.onrender.com", "888starz.bet", "www.888starz.bet", "logo-shield-buddy.lovable.app")) return direct.second
         var file = raw.replace('\\', '/').substringAfterLast('/').takeIf { it.matches(Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")) }
         if (file.isNullOrBlank() && idKey != null) {
             val id = match.optString(idKey).takeIf { it.matches(Regex("[1-9][0-9]{0,11}")) }
@@ -3372,7 +3372,7 @@ class MainActivity : ComponentActivity() {
     private fun downloadLogo(value: String): android.graphics.Bitmap? = runCatching<Bitmap?> {
         val target = if (value.startsWith("/")) URL(SERVER_ORIGIN.trimEnd('/') + value) else URL(value)
         val host = target.host.lowercase(java.util.Locale.ROOT)
-        require(host == "fifahorizonx.onrender.com" || host == "logo-shield-buddy.lovable.app" || host == "888starz.bet" || host == "www.888starz.bet")
+        require(host == "fifaretrone.onrender.com" || host == "logo-shield-buddy.lovable.app" || host == "888starz.bet" || host == "www.888starz.bet")
         val connection = (target.openConnection() as HttpURLConnection).apply { connectTimeout = 1500; readTimeout = 2500; instanceFollowRedirects = true; setRequestProperty("User-Agent", "ORACXPRED-Android/1.3"); setRequestProperty("Accept", "image/*") }
         try {
             if (connection.responseCode !in 200..299) return@runCatching null
@@ -6914,7 +6914,7 @@ class MainActivity : ComponentActivity() {
         generateButton = generate
         content.addView(generate, fullWidth())
         tutorialAnchors["coupon.generate"] = generate
-        content.addView(label("Si votre compte utilise un essai ou des crédits, l’application vous demandera de confirmer avant de les consommer. Le code bookmaker (888starz, 1xBet, Coldbet ou Paripesa) se crée ensuite, une fois le coupon enregistré.", 12f, MUTED).withMargin(top = 12))
+        content.addView(label("Si votre compte utilise un essai ou des crédits, l’application vous demandera de confirmer avant de les consommer. Le code bookmaker (888starz, 1xBet, Coldbet, Paripesa ou Betwinner) se crée ensuite, une fois le coupon enregistré.", 12f, MUTED).withMargin(top = 12))
     }
 
     private fun generateCoupon(payload: JSONObject) {
@@ -7281,6 +7281,7 @@ class MainActivity : ComponentActivity() {
         "1xbet" -> "1xBet"
         "coldbet" -> "Coldbet"
         "paripesa" -> "Paripesa"
+        "betwinner" -> "Betwinner"
         else -> "888starz"
     }
 
@@ -7296,7 +7297,8 @@ class MainActivity : ComponentActivity() {
             "888starz" to "888starz",
             "1xbet" to "1xBet",
             "coldbet" to "Coldbet",
-            "paripesa" to "Paripesa"
+            "paripesa" to "Paripesa",
+            "betwinner" to "Betwinner"
         )
         var chosen = "888starz"
         val ticket = cardColumn().apply {
@@ -7423,14 +7425,15 @@ class MainActivity : ComponentActivity() {
     private fun addBookmakerCodePanel(
         parent: LinearLayout,
         title: String = "Code bookmaker",
-        intro: String = "Même code que sur le site : à coller dans l’application 888starz, 1xBet, Coldbet ou Paripesa avant la fin des matchs.",
+        intro: String = "Même code que sur le site : à coller dans l’application 888starz, 1xBet, Coldbet, Paripesa ou Betwinner avant la fin des matchs.",
         create: (String) -> ApiResult
     ) {
         val bookmakers = listOf(
             "888starz" to "Code 888starz",
             "1xbet" to "Code 1xBet",
             "coldbet" to "Code Coldbet",
-            "paripesa" to "Code Paripesa"
+            "paripesa" to "Code Paripesa",
+            "betwinner" to "Code Betwinner"
         )
         val box = cardColumn()
         box.addView(label(title, 14f, WHITE, bold = true))

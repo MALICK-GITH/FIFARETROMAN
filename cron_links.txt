@@ -1,4 +1,4 @@
-https://fifahorizonx.onrender.com/cron/sync-matches?secret=MOON1234
-https://fifahorizonx.onrender.com/cron/update-results?secret=MOON1234
-https://fifahorizonx.onrender.com/cron/settle-pending?secret=MOON1234
-https://fifahorizonx.onrender.com/cron/cleanup?secret=MOON1234
+https://fifaretrone.onrender.com/cron/sync-matches?secret=MOON1234
+https://fifaretrone.onrender.com/cron/update-results?secret=MOON1234
+https://fifaretrone.onrender.com/cron/settle-pending?secret=MOON1234
+https://fifaretrone.onrender.com/cron/cleanup?secret=MOON1234

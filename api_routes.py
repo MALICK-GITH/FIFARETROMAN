@@ -143,7 +143,8 @@ def account_summary():
     trial = FreePredictionAccess.query.filter_by(user_id=user.id).first()
     viewed = PredictionConsultation.query.filter_by(user_id=user.id, consulted_on=today).count()
     return jsonify(success=True, account=_user_payload(user), credits={
-        'available': _balance(user.id), 'trial_available': not trial_already_used(user),
+        'available': _balance(user.id),
+        'trial_available': not trial_already_used(user, account_trial_used=bool(trial)),
         'trial_match_id': trial.match_id if trial else None,
         'consulted_today': viewed,
     })

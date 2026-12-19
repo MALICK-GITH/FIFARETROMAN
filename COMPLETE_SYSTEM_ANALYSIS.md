@@ -189,7 +189,7 @@
 
 #### Déploiement
 - **Plateforme :** Render
-- **URL :** https://fifahorizonx.onrender.com
+- **URL :** https://fifaretrone.onrender.com
 - **Base de données :** SQLite (local) / PostgreSQL (Supabase)
 - **Cron :** cron-job.org pour tâches planifiées
 

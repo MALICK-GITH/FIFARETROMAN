@@ -1,6 +1,7 @@
 from flask import Flask, request, render_template_string, session, redirect, url_for, jsonify, Response, send_from_directory
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
+import gzip
 import requests
 import os
 import sys
@@ -16,6 +17,7 @@ import urllib.parse
 import secrets
 import threading
 from collections import defaultdict
+from functools import lru_cache
 from dotenv import load_dotenv
 from match_prediction_consensus import analyze_match, render_match_section
 from patterno_api import explain_match as explain_patterno
@@ -104,6 +106,60 @@ import html
 
 app = Flask(__name__)
 
+_original_jinja_from_string = app.jinja_env.from_string
+
+
+@lru_cache(maxsize=128)
+def _cached_jinja_template(source):
+    return _original_jinja_from_string(source)
+
+
+def _cached_jinja_from_string(source, globals=None, template_class=None):
+    if globals is None and template_class is None:
+        return _cached_jinja_template(source)
+    return _original_jinja_from_string(source, globals=globals,
+                                       template_class=template_class)
+
+
+# Les pages passent par render_template_string : sans ce cache, Jinja
+# recompilait tout le template (parfois 145 ms) à chaque requête.
+app.jinja_env.from_string = _cached_jinja_from_string
+
+_COMPRESSIBLE_MIMETYPES = frozenset({
+    "text/html", "text/css", "text/plain", "text/javascript",
+    "application/javascript", "application/json", "application/xml",
+    "text/xml", "image/svg+xml", "application/manifest+json",
+})
+
+
+@app.after_request
+def compress_response(response):
+    """Compresse les réponses texte/JSON (HTML inclus) ; APK et images ignorés."""
+    if (response.status_code < 200 or response.status_code in (204, 304)
+            or response.direct_passthrough
+            or response.mimetype not in _COMPRESSIBLE_MIMETYPES
+            or request.method == "HEAD"):
+        return response
+    if response.headers.get("Content-Encoding"):
+        return response
+    if "gzip" not in (request.headers.get("Accept-Encoding") or "").lower():
+        return response
+    data = response.get_data()
+    if len(data) < 512:
+        return response
+    compressed = gzip.compress(data, compresslevel=5)
+    if len(compressed) >= len(data):
+        return response
+    response.set_data(compressed)
+    response.headers["Content-Encoding"] = "gzip"
+    response.headers["Content-Length"] = str(len(compressed))
+    vary = response.headers.get("Vary", "")
+    if "accept-encoding" not in vary.lower():
+        response.headers["Vary"] = (f"{vary}, Accept-Encoding" if vary
+                                    else "Accept-Encoding")
+    return response
+
+
 def rate_limit_identity():
     """Use account quotas after login and a client-address quota before login."""
     user_id = session.get("user_id")
@@ -129,18 +185,40 @@ from cron_routes import register_cron_routes, verify_cron_secret
 register_cron_routes(app)
 from coupon_results_routes import register_coupon_results_routes
 register_coupon_results_routes(app, verify_cron_secret)
-app.config["SQLALCHEMY_DATABASE_URI"] = os.getenv("DATABASE_URL", "sqlite:///oracxpred.db")
+def _configured_database_uri():
+    """Passe le pooler Supabase en mode transaction (6543).
+
+    Le mode session (5432) plafonne le projet à 15 clients et refusait les
+    connexions dès qu'une deuxième instance démarrait.
+    """
+    raw = (os.getenv("DATABASE_URL", "sqlite:///oracxpred.db") or
+           "sqlite:///oracxpred.db").strip()
+    if raw.startswith("sqlite"):
+        return raw
+    try:
+        from sqlalchemy.engine import make_url
+        url = make_url(raw)
+        if (url.host and url.host.endswith(".pooler.supabase.com")
+                and (url.port or 5432) == 5432):
+            return url.set(port=6543).render_as_string(hide_password=False)
+    except Exception:
+        pass
+    return raw
+
+
+app.config["SQLALCHEMY_DATABASE_URI"] = _configured_database_uri()
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
 if not app.config["SQLALCHEMY_DATABASE_URI"].startswith("sqlite"):
-    # Le pooler Supabase en mode session plafonne le projet entier à 15
-    # connexions : un pool par défaut (5 + 10) suffit à le saturer dès qu'une
-    # deuxième instance démarre, et le serveur refuse alors de démarrer.
+    # Pooler transaction (6543) : pas d'état de session, donc statements
+    # préparés psycopg désactivés. Le pre_ping coûtait un aller-retour à
+    # chaque requête ; un recyclage court suffit avec le pooler.
     app.config["SQLALCHEMY_ENGINE_OPTIONS"] = {
         "pool_size": 2,
         "max_overflow": 3,
         "pool_timeout": 10,
-        "pool_recycle": 280,
-        "pool_pre_ping": True,
+        "pool_recycle": 240,
+        "pool_pre_ping": False,
+        "connect_args": {"prepare_threshold": None},
     }
 
 def get_stable_session_secret():
@@ -866,6 +944,7 @@ _MATCH_FEED_MEMORY_SOURCE = None
 _MATCH_FEED_MEMORY_STALE = False
 _MATCH_FEED_LAST_ATTEMPT_AT = None
 _MATCH_FEED_LAST_FAILURE = None
+_MATCH_FEED_REFRESHING = False
 LOGO_RELAY_BASE = "https://logo-shield-buddy.lovable.app/api/logo"
 
 
@@ -1080,85 +1159,130 @@ def _feed_scoreboard(match):
     return feed_rules.scores(match)
 
 
-def fetch_live_matches(with_metadata=False):
-    """Charge exclusivement le flux 888Starz et limite le débit des appels."""
+def _refresh_live_matches(cache_path, cache_max_age):
+    """Telecharge le flux 888Starz ; repli disque ou erreur exploitable."""
     global _MATCH_FEED_MEMORY, _MATCH_FEED_MEMORY_AT, _MATCH_FEED_MEMORY_SOURCE
-    global _MATCH_FEED_MEMORY_STALE, _MATCH_FEED_LAST_ATTEMPT_AT, _MATCH_FEED_LAST_FAILURE
-    cache_path = os.path.join(app.instance_path, "live_matches_cache.json")
-    cache_max_age = datetime.timedelta(hours=6)
-    with _MATCH_FEED_LOCK:
-        now = datetime.datetime.now(datetime.timezone.utc)
-        if (_MATCH_FEED_LAST_ATTEMPT_AT and
-                now - _MATCH_FEED_LAST_ATTEMPT_AT < MATCH_FEED_MIN_INTERVAL):
-            if _MATCH_FEED_MEMORY is not None:
-                metadata = (_MATCH_FEED_MEMORY_STALE, _MATCH_FEED_MEMORY_AT, _MATCH_FEED_MEMORY_SOURCE)
-                return (_MATCH_FEED_MEMORY, *metadata) if with_metadata else _MATCH_FEED_MEMORY
-            if _MATCH_FEED_LAST_FAILURE:
-                raise requests.RequestException(_MATCH_FEED_LAST_FAILURE)
+    global _MATCH_FEED_MEMORY_STALE, _MATCH_FEED_LAST_FAILURE
+    now = datetime.datetime.now(datetime.timezone.utc)
+    proxies = {"http": MATCH_FEED_PROXY, "https": MATCH_FEED_PROXY} if MATCH_FEED_PROXY else None
+    try:
+        response = requests.get(
+            MATCH_API_URL,
+            headers={**MATCH_API_HEADERS, "Referer": "https://888starz.bet/"},
+            proxies=proxies,
+            timeout=12,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        if not isinstance(payload, dict) or payload.get("Success") is not True:
+            raise ValueError("Le flux 888Starz n'a pas confirmé Success=true")
+        matches = payload.get("Value")
+        if not isinstance(matches, list):
+            raise ValueError("Le champ Value du flux 888Starz n'est pas un tableau")
 
-        _MATCH_FEED_LAST_ATTEMPT_AT = now
-        _MATCH_FEED_LAST_FAILURE = None
-
-        proxies = {"http": MATCH_FEED_PROXY, "https": MATCH_FEED_PROXY} if MATCH_FEED_PROXY else None
-        try:
-            response = requests.get(
-                MATCH_API_URL,
-                headers={**MATCH_API_HEADERS, "Referer": "https://888starz.bet/"},
-                proxies=proxies,
-                timeout=12,
-            )
-            response.raise_for_status()
-            payload = response.json()
-            if not isinstance(payload, dict) or payload.get("Success") is not True:
-                raise ValueError("Le flux 888Starz n'a pas confirmé Success=true")
-            matches = payload.get("Value")
-            if not isinstance(matches, list):
-                raise ValueError("Le champ Value du flux 888Starz n'est pas un tableau")
-
-            fetched_at = datetime.datetime.now(datetime.timezone.utc)
-            source = "888starz"
+        fetched_at = datetime.datetime.now(datetime.timezone.utc)
+        source = "888starz"
+        with _MATCH_FEED_LOCK:
             _MATCH_FEED_MEMORY = matches
             _MATCH_FEED_MEMORY_AT = fetched_at
             _MATCH_FEED_MEMORY_SOURCE = source
             _MATCH_FEED_MEMORY_STALE = False
-            try:
-                os.makedirs(app.instance_path, exist_ok=True)
-                temp_path = cache_path + ".tmp"
-                with open(temp_path, "w", encoding="utf-8") as cache_file:
-                    json.dump({"fetched_at": fetched_at.isoformat(), "source": source,
-                               "matches": matches}, cache_file)
-                os.replace(temp_path, cache_path)
-            except (OSError, TypeError, ValueError) as cache_error:
-                app.logger.warning("Impossible d'écrire le cache 888Starz: %s", cache_error)
-
-            metadata = (False, fetched_at, source)
-            return (matches, *metadata) if with_metadata else matches
-        except Exception as feed_error:
-            failure = f"888Starz: {feed_error}"
-            app.logger.warning("Échec du flux %s", failure)
-
+            _MATCH_FEED_LAST_FAILURE = None
         try:
-            with open(cache_path, "r", encoding="utf-8") as cache_file:
-                cached = json.load(cache_file)
-            fetched_at = datetime.datetime.fromisoformat(cached["fetched_at"])
-            matches = cached["matches"]
-            source = cached.get("source")
-            if source != "888starz":
-                raise ValueError("Cache ignoré : il ne provient pas de 888Starz")
-            if fetched_at.tzinfo is None:
-                fetched_at = fetched_at.replace(tzinfo=datetime.timezone.utc)
-            if isinstance(matches, list) and now - fetched_at <= cache_max_age:
+            os.makedirs(app.instance_path, exist_ok=True)
+            temp_path = cache_path + ".tmp"
+            with open(temp_path, "w", encoding="utf-8") as cache_file:
+                json.dump({"fetched_at": fetched_at.isoformat(), "source": source,
+                           "matches": matches}, cache_file)
+            os.replace(temp_path, cache_path)
+        except (OSError, TypeError, ValueError) as cache_error:
+            app.logger.warning("Impossible d'écrire le cache 888Starz: %s", cache_error)
+        return matches, False, fetched_at, source
+    except Exception as feed_error:
+        failure = f"888Starz: {feed_error}"
+        app.logger.warning("Échec du flux %s", failure)
+
+    try:
+        with open(cache_path, "r", encoding="utf-8") as cache_file:
+            cached = json.load(cache_file)
+        fetched_at = datetime.datetime.fromisoformat(cached["fetched_at"])
+        matches = cached["matches"]
+        source = cached.get("source")
+        if source != "888starz":
+            raise ValueError("Cache ignoré : il ne provient pas de 888Starz")
+        if fetched_at.tzinfo is None:
+            fetched_at = fetched_at.replace(tzinfo=datetime.timezone.utc)
+        if isinstance(matches, list) and now - fetched_at <= cache_max_age:
+            with _MATCH_FEED_LOCK:
                 _MATCH_FEED_MEMORY = matches
                 _MATCH_FEED_MEMORY_AT = fetched_at
                 _MATCH_FEED_MEMORY_SOURCE = source
                 _MATCH_FEED_MEMORY_STALE = True
-                app.logger.warning("Les flux sont indisponibles; utilisation du cache de %s (%s)", source, fetched_at.isoformat())
-                metadata = (True, fetched_at, source)
-                return (matches, *metadata) if with_metadata else matches
-        except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
-            pass
-        _MATCH_FEED_LAST_FAILURE = "Flux 888Starz indisponible; " + failure
-        raise requests.RequestException(_MATCH_FEED_LAST_FAILURE)
+                _MATCH_FEED_LAST_FAILURE = None
+            app.logger.warning(
+                "Les flux sont indisponibles; utilisation du cache de %s (%s)",
+                source, fetched_at.isoformat())
+            return matches, True, fetched_at, source
+    except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
+        pass
+    failure_message = "Flux 888Starz indisponible; " + failure
+    with _MATCH_FEED_LOCK:
+        _MATCH_FEED_LAST_FAILURE = failure_message
+        if _MATCH_FEED_MEMORY is not None:
+            _MATCH_FEED_MEMORY_STALE = True
+    raise requests.RequestException(failure_message)
+
+
+def _background_refresh_live_matches(cache_path, cache_max_age):
+    global _MATCH_FEED_REFRESHING
+    try:
+        _refresh_live_matches(cache_path, cache_max_age)
+    except Exception:
+        pass
+    finally:
+        with _MATCH_FEED_LOCK:
+            _MATCH_FEED_REFRESHING = False
+
+
+def fetch_live_matches(with_metadata=False):
+    """Sert le cache 888Starz et rafraichit en tache de fond a l'expiration."""
+    global _MATCH_FEED_LAST_ATTEMPT_AT, _MATCH_FEED_LAST_FAILURE, _MATCH_FEED_REFRESHING
+    cache_path = os.path.join(app.instance_path, "live_matches_cache.json")
+    cache_max_age = datetime.timedelta(hours=6)
+    now = datetime.datetime.now(datetime.timezone.utc)
+    start_refresh = False
+    refresh_now = False
+    with _MATCH_FEED_LOCK:
+        has_memory = _MATCH_FEED_MEMORY is not None
+        due = (not _MATCH_FEED_LAST_ATTEMPT_AT or
+               now - _MATCH_FEED_LAST_ATTEMPT_AT >= MATCH_FEED_MIN_INTERVAL)
+        if has_memory:
+            cached_matches = _MATCH_FEED_MEMORY
+            metadata = (_MATCH_FEED_MEMORY_STALE, _MATCH_FEED_MEMORY_AT,
+                        _MATCH_FEED_MEMORY_SOURCE)
+            if due and not _MATCH_FEED_REFRESHING:
+                _MATCH_FEED_LAST_ATTEMPT_AT = now
+                _MATCH_FEED_REFRESHING = True
+                start_refresh = True
+        elif not due:
+            if _MATCH_FEED_LAST_FAILURE:
+                raise requests.RequestException(_MATCH_FEED_LAST_FAILURE)
+        else:
+            _MATCH_FEED_LAST_ATTEMPT_AT = now
+            _MATCH_FEED_LAST_FAILURE = None
+            refresh_now = True
+    if has_memory:
+        if start_refresh:
+            threading.Thread(
+                target=_background_refresh_live_matches,
+                args=(cache_path, cache_max_age),
+                name="live-feed-refresh", daemon=True).start()
+        return (cached_matches, *metadata) if with_metadata else cached_matches
+    if not refresh_now:
+        raise requests.RequestException("Flux 888Starz indisponible")
+    matches, stale, fetched_at, source = _refresh_live_matches(cache_path, cache_max_age)
+    metadata = (stale, fetched_at, source)
+    return (matches, *metadata) if with_metadata else matches
 
 
 @app.route("/api/feed")
@@ -2566,92 +2690,8 @@ def match_feed_unavailable_page(retry_url, page_name):
     </main></body></html>
     """, retry_url=retry_url, page_name=page_name), 503
 
-with app.app_context():
-    # Vérifier et corriger la base de données si nécessaire
-    try:
-        from check_and_fix_db import check_and_fix_database
-        check_and_fix_database(app)
-    except Exception as e:
-        print(f"⚠️ Erreur lors de la vérification: {e}")
-    
-    # Créer toutes les tables manquantes
-    try:
-        db.create_all()
-    except Exception as e:
-        print(f"⚠️ Erreur lors de la création des tables: {e}")
-
-    # Ajouter les colonnes de photo binaire aux bases déjà existantes.
-    try:
-        from sqlalchemy import inspect
-        inspector = inspect(db.engine)
-        if 'users' in inspector.get_table_names():
-            existing_columns = {column['name'] for column in inspector.get_columns('users')}
-            binary_type = db.LargeBinary().compile(dialect=db.engine.dialect)
-            with db.engine.begin() as connection:
-                if 'profile_photo_data' not in existing_columns:
-                    connection.exec_driver_sql(f'ALTER TABLE users ADD COLUMN profile_photo_data {binary_type}')
-                if 'profile_photo_mimetype' not in existing_columns:
-                    connection.exec_driver_sql('ALTER TABLE users ADD COLUMN profile_photo_mimetype VARCHAR(80)')
-                if 'last_seen_at' not in existing_columns:
-                    connection.exec_driver_sql('ALTER TABLE users ADD COLUMN last_seen_at TIMESTAMP')
-                if 'device_key' not in existing_columns:
-                    connection.exec_driver_sql('ALTER TABLE users ADD COLUMN device_key VARCHAR(80)')
-                connection.exec_driver_sql(
-                    'CREATE INDEX IF NOT EXISTS ix_users_device_key ON users (device_key)')
-        inspector = inspect(db.engine)
-        if 'free_prediction_access' in inspector.get_table_names():
-            existing_columns = {column['name'] for column in inspector.get_columns('free_prediction_access')}
-            with db.engine.begin() as connection:
-                if 'device_key' not in existing_columns:
-                    connection.exec_driver_sql(
-                        'ALTER TABLE free_prediction_access ADD COLUMN device_key VARCHAR(80)')
-                connection.exec_driver_sql(
-                    'CREATE UNIQUE INDEX IF NOT EXISTS ix_free_prediction_access_device_key '
-                    'ON free_prediction_access (device_key)')
-        inspector = inspect(db.engine)
-        if 'tracked_predictions' in inspector.get_table_names():
-            existing_columns = {column['name'] for column in inspector.get_columns('tracked_predictions')}
-            with db.engine.begin() as connection:
-                if 'odds_snapshot' not in existing_columns:
-                    connection.exec_driver_sql('ALTER TABLE tracked_predictions ADD COLUMN odds_snapshot TEXT')
-                if 'market_quote_snapshot' not in existing_columns:
-                    connection.exec_driver_sql('ALTER TABLE tracked_predictions ADD COLUMN market_quote_snapshot TEXT')
-                if 'provider_count' not in existing_columns:
-                    connection.exec_driver_sql('ALTER TABLE tracked_predictions ADD COLUMN provider_count INTEGER')
-                if 'provider_total' not in existing_columns:
-                    connection.exec_driver_sql('ALTER TABLE tracked_predictions ADD COLUMN provider_total INTEGER')
-                if 'logos_snapshot' not in existing_columns:
-                    connection.exec_driver_sql('ALTER TABLE tracked_predictions ADD COLUMN logos_snapshot TEXT')
-        inspector = inspect(db.engine)
-        if 'push_preferences' in inspector.get_table_names():
-            existing_columns = {column['name'] for column in inspector.get_columns('push_preferences')}
-            with db.engine.begin() as connection:
-                if 'match_results' not in existing_columns:
-                    connection.exec_driver_sql(
-                        'ALTER TABLE push_preferences ADD COLUMN match_results BOOLEAN NOT NULL DEFAULT TRUE')
-        inspector = inspect(db.engine)
-        if 'push_devices' in inspector.get_table_names():
-            existing_columns = {column['name'] for column in inspector.get_columns('push_devices')}
-            with db.engine.begin() as connection:
-                if 'app_version' not in existing_columns:
-                    connection.exec_driver_sql('ALTER TABLE push_devices ADD COLUMN app_version VARCHAR(40)')
-                if 'app_version_code' not in existing_columns:
-                    connection.exec_driver_sql('ALTER TABLE push_devices ADD COLUMN app_version_code INTEGER')
-        from oracxpred_utils import migrate_profile_photos_to_database
-        migrated_photos = migrate_profile_photos_to_database()
-        if migrated_photos:
-            print(f"✅ {migrated_photos} photo(s) de profil migrée(s) dans la base de données")
-    except Exception as e:
-        print(f"⚠️ Erreur lors de la migration des photos de profil: {e}")
-    
-    # Initialiser les unique_id pour les utilisateurs existants
-    try:
-        from oracxpred_utils import initialize_user_unique_ids
-        initialize_user_unique_ids()
-    except Exception as e:
-        print(f"⚠️ Erreur lors de l'initialisation des unique_id: {e}")
-    
-# Enregistrer les blueprints
+# Enregistrer les blueprints avant la creation/migration des tables : tous
+# les modeles sont ainsi connus et une seule passe suffit.
 try:
     from admin_routes import admin_bp
     from user_routes import user_bp
@@ -2661,23 +2701,6 @@ try:
     app.register_blueprint(user_bp)
     app.register_blueprint(assistant_bp)
     app.register_blueprint(api_bp)
-    # api_routes ajoute la table des appareils Android après l'initialisation
-    # historique des modèles : cette seconde passe crée uniquement les tables absentes.
-    with app.app_context():
-        for attempt in range(3):
-            try:
-                db.create_all()
-                break
-            except Exception as exc:
-                # Un pooler saturé fait échouer cette passe alors que les
-                # tables existent déjà : mieux vaut démarrer que boucler.
-                print(f"⚠️ Création des tables impossible ({attempt + 1}/3): {exc}")
-                db.session.remove()
-                db.engine.dispose()
-                if attempt == 2:
-                    break
-                import time
-                time.sleep(3 * (attempt + 1))
     # Limites ciblées : elles protègent l'authentification et les écritures
     # administrateur sans bloquer les pages publiques ni leurs rafraîchissements.
     for endpoint, rate in (("user.user_login", "5 per minute"),
@@ -2699,6 +2722,130 @@ try:
                 limited_admin_endpoints.add(endpoint)
 except ImportError as e:
     print(f"⚠️ Impossible de charger les blueprints: {e}")
+
+
+def _schema_columns():
+    """Colonnes presentes par table, en un seul aller-retour si possible."""
+    if db.engine.dialect.name == "sqlite":
+        from sqlalchemy import inspect
+        inspector = inspect(db.engine)
+        return {name: {column["name"] for column in inspector.get_columns(name)}
+                for name in inspector.get_table_names()}
+    from sqlalchemy import text
+    with db.engine.connect() as connection:
+        rows = connection.execute(text(
+            "SELECT table_name, column_name FROM information_schema.columns "
+            "WHERE table_schema = ANY(current_schemas(false))"
+        )).all()
+    columns = defaultdict(set)
+    for table_name, column_name in rows:
+        columns[table_name].add(column_name)
+    return columns
+
+
+def _migrate_schema():
+    """Cree les tables absentes et applique les ALTER en un seul lot."""
+    schema = _schema_columns()
+    missing_tables = [table for table in db.metadata.sorted_tables
+                      if table.name not in schema]
+    if missing_tables:
+        db.metadata.create_all(bind=db.engine, tables=missing_tables,
+                               checkfirst=False)
+    present = set(schema) | {table.name for table in missing_tables}
+    ddl = []
+    if "users" in schema:
+        columns = schema["users"]
+        binary_type = db.LargeBinary().compile(dialect=db.engine.dialect)
+        if "profile_photo_data" not in columns:
+            ddl.append(f"ALTER TABLE users ADD COLUMN profile_photo_data {binary_type}")
+        if "profile_photo_mimetype" not in columns:
+            ddl.append("ALTER TABLE users ADD COLUMN profile_photo_mimetype VARCHAR(80)")
+        if "last_seen_at" not in columns:
+            ddl.append("ALTER TABLE users ADD COLUMN last_seen_at TIMESTAMP")
+        if "device_key" not in columns:
+            ddl.append("ALTER TABLE users ADD COLUMN device_key VARCHAR(80)")
+    if "users" in present:
+        ddl.append("CREATE INDEX IF NOT EXISTS ix_users_device_key ON users (device_key)")
+    if "free_prediction_access" in schema:
+        columns = schema["free_prediction_access"]
+        if "device_key" not in columns:
+            ddl.append(
+                "ALTER TABLE free_prediction_access ADD COLUMN device_key VARCHAR(80)")
+    if "free_prediction_access" in present:
+        ddl.append(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ix_free_prediction_access_device_key "
+            "ON free_prediction_access (device_key)")
+    if "tracked_predictions" in schema:
+        columns = schema["tracked_predictions"]
+        for name, ddl_type in (
+            ("odds_snapshot", "TEXT"),
+            ("market_quote_snapshot", "TEXT"),
+            ("provider_count", "INTEGER"),
+            ("provider_total", "INTEGER"),
+            ("logos_snapshot", "TEXT"),
+        ):
+            if name not in columns:
+                ddl.append(
+                    f"ALTER TABLE tracked_predictions ADD COLUMN {name} {ddl_type}")
+    if "push_preferences" in schema:
+        if "match_results" not in schema["push_preferences"]:
+            ddl.append(
+                "ALTER TABLE push_preferences ADD COLUMN match_results "
+                "BOOLEAN NOT NULL DEFAULT TRUE")
+    if "push_devices" in schema:
+        columns = schema["push_devices"]
+        if "app_version" not in columns:
+            ddl.append("ALTER TABLE push_devices ADD COLUMN app_version VARCHAR(40)")
+        if "app_version_code" not in columns:
+            ddl.append("ALTER TABLE push_devices ADD COLUMN app_version_code INTEGER")
+    if ddl:
+        with db.engine.begin() as connection:
+            for statement in ddl:
+                connection.exec_driver_sql(statement)
+
+
+def _run_startup_backfills():
+    """Rattrapage des donnees historiques, hors du chemin de demarrage."""
+    try:
+        from oracxpred_utils import migrate_profile_photos_to_database
+        migrated_photos = migrate_profile_photos_to_database()
+        if migrated_photos:
+            print(f"✅ {migrated_photos} photo(s) de profil migrée(s) dans la base de données")
+    except Exception as e:
+        print(f"⚠️ Erreur lors de la migration des photos de profil: {e}")
+    try:
+        from oracxpred_utils import initialize_user_unique_ids
+        initialize_user_unique_ids()
+    except Exception as e:
+        print(f"⚠️ Erreur lors de l'initialisation des unique_id: {e}")
+
+
+def _deferred_startup_backfills():
+    with app.app_context():
+        _run_startup_backfills()
+
+
+_is_sqlite_database = app.config["SQLALCHEMY_DATABASE_URI"].startswith("sqlite")
+
+with app.app_context():
+    if _is_sqlite_database:
+        try:
+            from check_and_fix_db import check_and_fix_database
+            check_and_fix_database(app)
+        except Exception as e:
+            print(f"⚠️ Erreur lors de la vérification: {e}")
+    try:
+        _migrate_schema()
+    except Exception as e:
+        print(f"⚠️ Erreur lors de la création/migration des tables: {e}")
+
+if _is_sqlite_database:
+    with app.app_context():
+        _run_startup_backfills()
+else:
+    # Les rattrapages de donnees ne doivent pas retarder le premier octet.
+    threading.Thread(target=_deferred_startup_backfills,
+                     name="startup-backfills", daemon=True).start()
 
 # ========== FONCTIONS UTILITAIRES ==========
 

@@ -1,6 +1,7 @@
 """Journalise les requêtes du site dans une table Supabase séparée."""
 
 import os
+import queue
 import threading
 import time
 import uuid
@@ -32,6 +33,9 @@ _table = Table(
 _engine = None
 _engine_lock = threading.Lock()
 _schema_ready = False
+_queue = queue.Queue(maxsize=1000)
+_worker = None
+_worker_lock = threading.Lock()
 
 
 def _get_engine():
@@ -49,14 +53,68 @@ def _get_engine():
                 url = url.set(password=password)
             if url.drivername == "postgresql":
                 url = url.set(drivername="postgresql+psycopg")
+            if (url.host and url.host.endswith(".pooler.supabase.com")
+                    and (url.port or 5432) == 5432):
+                url = url.set(port=6543)
             if "sslmode" not in url.query:
                 url = url.update_query_dict({"sslmode": "require"})
-            _engine = create_engine(url, pool_pre_ping=True, pool_recycle=300)
+            options = {
+                "pool_size": 1,
+                "max_overflow": 1,
+                "pool_pre_ping": False,
+                "pool_recycle": 240,
+            }
+            if url.drivername.endswith("+psycopg"):
+                options["connect_args"] = {"prepare_threshold": None}
+            _engine = create_engine(url, **options)
     return _engine
 
 
-def _record(response):
+def _ensure_worker():
+    global _worker
+    if _worker is not None and _worker.is_alive():
+        return
+    with _worker_lock:
+        if _worker is None or not _worker.is_alive():
+            _worker = threading.Thread(target=_worker_loop,
+                                       name="site-audit-writer", daemon=True)
+            _worker.start()
+
+
+def _write_row(row, logger):
     global _schema_ready
+    engine = _get_engine()
+    if engine is None:
+        return
+    try:
+        with engine.begin() as connection:
+            if not _schema_ready:
+                _metadata.create_all(connection)
+                _schema_ready = True
+            statement = pg_insert(_table).values(**row).on_conflict_do_nothing(
+                index_elements=["request_id"]
+            )
+            connection.execute(statement)
+    except Exception as exc:
+        # Never fail a user's request because the separate audit database is down.
+        logger.warning("Supabase audit write failed (%s)", type(exc).__name__)
+
+
+def _worker_loop():
+    while True:
+        item = _queue.get()
+        try:
+            if item is None:
+                return
+            row, logger = item
+            _write_row(row, logger)
+        except Exception:
+            pass
+        finally:
+            _queue.task_done()
+
+
+def _record(response):
     engine = _get_engine()
     if engine is None:
         return response
@@ -81,20 +139,11 @@ def _record(response):
         "user_agent": request.user_agent.string[:512] or None,
     }
 
+    _ensure_worker()
     try:
-        with engine.begin() as connection:
-            if not _schema_ready:
-                _metadata.create_all(connection)
-                _schema_ready = True
-            statement = pg_insert(_table).values(**row).on_conflict_do_nothing(
-                index_elements=["request_id"]
-            )
-            connection.execute(statement)
-    except Exception as exc:
-        # Never fail a user's request because the separate audit database is down.
-        current_app.logger.warning(
-            "Supabase audit write failed (%s)", type(exc).__name__
-        )
+        _queue.put_nowait((row, current_app._get_current_object().logger))
+    except queue.Full:
+        pass
     return response
 
 

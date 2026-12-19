@@ -66,6 +66,7 @@ LOGO_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 _LOCK = threading.Lock()
 _CACHE = {"matches": None, "games": {}, "at": 0.0, "source": "", "stale": False,
           "updated_at": None, "source_spec": None}
+_REFRESHING = False
 _LADDER_LOCK = threading.Lock()
 _LADDER: dict = {}
 
@@ -540,24 +541,52 @@ def _response(with_metadata):
     return (matches, *metadata) if with_metadata else matches
 
 
+def _refresh_safe():
+    global _REFRESHING
+    try:
+        matches, games, source, spec = _download()
+    except (RealFeedError, ValueError):
+        with _LOCK:
+            if _CACHE["matches"] is not None:
+                _CACHE["stale"] = True
+            # Reessayer dans CACHE_SECONDS au lieu de relancer a chaque requete.
+            _CACHE["at"] = time.monotonic()
+    else:
+        with _LOCK:
+            _CACHE.update(matches=matches, games=games, at=time.monotonic(),
+                          source=source, stale=False, updated_at=utcnow(),
+                          source_spec=spec)
+    finally:
+        with _LOCK:
+            _REFRESHING = False
+
+
 def fetch_real_matches(with_metadata=False):
-    """Matchs de football réel prêts pour la carte, avec repli sur le dernier état."""
+    """Sert le cache et le rafraichit en tache de fond a l'expiration.
+
+    Le premier appel sans cache reste synchrone ; ensuite une requete ne
+    bloque plus jamais sur le flux 1xPlatform.
+    """
+    global _REFRESHING
     with _LOCK:
-        fresh = (_CACHE["matches"] is not None
-                 and time.monotonic() - _CACHE["at"] < CACHE_SECONDS)
         has_previous = _CACHE["matches"] is not None
+        fresh = (has_previous and
+                 time.monotonic() - _CACHE["at"] < CACHE_SECONDS)
+        start_refresh = False
+        if not fresh and has_previous and not _REFRESHING:
+            _REFRESHING = True
+            start_refresh = True
     if fresh:
         return _response(with_metadata)
-
+    if has_previous:
+        if start_refresh:
+            threading.Thread(target=_refresh_safe, name="sport-reel-refresh",
+                             daemon=True).start()
+        return _response(with_metadata)
     try:
         matches, games, source, spec = _download()
     except (RealFeedError, ValueError) as exc:
-        if has_previous:
-            with _LOCK:
-                _CACHE["stale"] = True
-            return _response(with_metadata)
         raise RealFeedError(str(exc)) from exc
-
     with _LOCK:
         _CACHE.update(matches=matches, games=games, at=time.monotonic(),
                       source=source, stale=False, updated_at=utcnow(),

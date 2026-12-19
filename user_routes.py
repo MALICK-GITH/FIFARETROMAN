@@ -445,7 +445,7 @@ def user_profile():
                 status = ('success', 'Votre profil a été mis à jour.')
     
     account_trial_used = bool(FreePredictionAccess.query.filter_by(user_id=user_id).first())
-    trial_used = account_trial_used or trial_already_used(user)
+    trial_used = trial_already_used(user, account_trial_used=account_trial_used)
     balance = PredictionCreditBalance.query.filter_by(user_id=user_id).first()
     prediction_credits = balance.credits if balance else 0
     predictions_used = CreditPredictionAccess.query.filter_by(user_id=user_id).count() + int(account_trial_used)
