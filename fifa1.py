@@ -26,6 +26,7 @@ from smart_market_selector import analyze_match_with_smart_selector, SmartMarket
 from hybrid_prediction_engine import analyze_match_hybrid, HybridPredictionEngine
 from coupon_template import COUPON_TEMPLATE
 from download_template import DOWNLOAD_TEMPLATE
+from promo_template import PROMO_TEMPLATE
 from tracking_service import (market_key_for, refresh_saved_results,
                               save_coupon as save_tracked_coupon, side_for, sync_tracking, tracking_data,
                               followed_matches_data, announce_coupon_created,
@@ -870,6 +871,10 @@ WEB_PRESENCE_PULSE = (
 def apply_shared_apple_inspired_design(response):
     """Apply shared typographic, spacing and focus refinements to every HTML screen."""
     if response.mimetype != 'text/html':
+        return response
+    # La page promo Betwinner est autonome : elle garde son propre design,
+    # sans le CSS partage ni les widgets flottants du site.
+    if request.path == '/promo':
         return response
     try:
         html = response.get_data(as_text=True)
@@ -5164,8 +5169,67 @@ def api_match_bookmaker_code(match_id):
     return jsonify(result), status
 
 
+# Promotion Betwinner : page dediee, passage force a chaque nouvelle visite.
+PROMO_CODE = "SOLIT999"
+PROMO_BETWINNER_URL = "https://bwredir.com/3tiC?p=%2Fregistration%2F"
+PROMO_COOKIE_NAME = "oracxpred_promo_seen"
+# Les robots d'indexation et d'apercu ne doivent pas etre pieges dans la
+# redirection : l'accueil reste indexable.
+_PROMO_UA_EXEMPT = (
+    "googlebot", "bingbot", "yandexbot", "duckduckbot", "baiduspider",
+    "applebot", "slurp", "facebookexternalhit", "twitterbot", "linkedinbot",
+    "whatsapp", "telegrambot", "discordbot", "w3c_validator", "lighthouse",
+    "pagespeed", "uptimerobot",
+)
+
+
+def _promo_redirect_applies():
+    user_agent = (request.headers.get("User-Agent") or "").lower()
+    return not any(marker in user_agent for marker in _PROMO_UA_EXEMPT)
+
+
+def _safe_promo_next(target):
+    target = (target or "").strip()
+    if (not target.startswith("/") or target.startswith("//")
+            or "\\" in target or any(ord(ch) < 32 for ch in target)):
+        return "/"
+    return target
+
+
+@app.route('/promo')
+def promo_page():
+    next_target = _safe_promo_next(request.args.get("next", "/"))
+    response = app.make_response(render_template_string(
+        PROMO_TEMPLATE,
+        promo_code=PROMO_CODE,
+        betwinner_url=PROMO_BETWINNER_URL,
+        continue_url=url_for("promo_continue", next=next_target),
+    ))
+    response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
+@app.route('/promo/continuer')
+def promo_continue():
+    target = _safe_promo_next(request.args.get("next", "/"))
+    response = redirect(target)
+    response.set_cookie(
+        PROMO_COOKIE_NAME, "1", path="/",
+        secure=bool(app.config.get("SESSION_COOKIE_SECURE")),
+        httponly=True, samesite="Lax",
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @app.route('/')
 def home():
+    if (not request.cookies.get(PROMO_COOKIE_NAME)
+            and _promo_redirect_applies()):
+        target = request.full_path.rstrip("?")
+        if target and target != "/":
+            return redirect(url_for("promo_page", next=target))
+        return redirect(url_for("promo_page"))
     try:
         selected_sport = request.args.get("sport", "").strip()
         selected_league = request.args.get("league", "").strip()
