@@ -32,6 +32,8 @@ class PromoPageTest(unittest.TestCase):
         self.assertIn('rel="noopener noreferrer sponsored"', body)
         self.assertIn("/promo/continuer", body)
         self.assertIn("Télécharger l'appli Betwinner", body)
+        self.assertIn("5 points de prédiction gratuits", body)
+        self.assertIn("et qui effectue un dépôt", body)
         self.assertNotIn("Set-Cookie", response.headers)
 
     def test_continue_sets_session_cookie_and_redirects(self):

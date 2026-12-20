@@ -9,7 +9,7 @@ PROMO_TEMPLATE = r'''<!doctype html>
   <link rel="apple-touch-icon" href="/static/assets/apple-touch-icon-2026.png">
   <meta name="theme-color" content="#070d19">
   <title>Code promo Betwinner {{ promo_code }} — ORACXPRED</title>
-  <meta name="description" content="Code promo Betwinner {{ promo_code }} : télécharge l'application Betwinner et saisis le code au moment de ton inscription.">
+  <meta name="description" content="Code promo Betwinner {{ promo_code }} : inscris-toi avec le code et effectue un dépôt pour recevoir 5 points de prédiction gratuits.">
   <style>
     :root{
       --bg:#060b14;
@@ -145,6 +145,25 @@ PROMO_TEMPLATE = r'''<!doctype html>
     }
     .cta:hover{filter:brightness(1.06)}
     .cta:active{transform:translateY(1px)}
+    .offer{
+      display:flex;align-items:flex-start;gap:11px;
+      margin:0 0 16px;padding:13px 14px;
+      border:1px solid rgba(116,231,195,.36);
+      border-radius:15px;
+      background:linear-gradient(120deg,rgba(20,74,62,.5),rgba(12,31,44,.65));
+    }
+    .offer-icon{
+      flex:none;display:grid;place-items:center;width:34px;height:34px;
+      border-radius:11px;border:1px solid rgba(116,231,195,.32);
+      background:rgba(116,231,195,.12);font-size:17px;line-height:1;
+    }
+    .offer-title{margin:0;color:#b9f5de;font-size:13px;font-weight:900;letter-spacing:-.005em}
+    .offer-text{margin:3px 0 0;color:#c9d7ea;font-size:12px;line-height:1.45}
+    .offer-text strong{
+      color:var(--gold);font-weight:900;
+      font-family:"SF Mono",ui-monospace,"Cascadia Mono","Roboto Mono",Menlo,Consolas,monospace;
+      letter-spacing:.03em;
+    }
     .steps{
       list-style:none;margin:18px 0 16px;padding:0;
       display:flex;flex-direction:column;gap:9px;
@@ -211,12 +230,20 @@ PROMO_TEMPLATE = r'''<!doctype html>
       </div>
       <p class="copy-status" id="copy-status" role="status" aria-live="polite"></p>
 
+      <div class="offer">
+        <span class="offer-icon" aria-hidden="true">🎁</span>
+        <div>
+          <p class="offer-title">5 points de prédiction gratuits</p>
+          <p class="offer-text">Toute personne inscrite avec le code promo <strong>{{ promo_code }}</strong> et qui effectue un dépôt reçoit 5 points de prédiction gratuits sur ORACXPRED.</p>
+        </div>
+      </div>
+
       <a class="cta" href="{{ betwinner_url }}" target="_blank" rel="noopener noreferrer sponsored">Télécharger l'appli Betwinner <span aria-hidden="true">↗</span></a>
 
       <ol class="steps">
         <li><b>1</b><span>Télécharge l'application Betwinner avec le bouton ci-dessus.</span></li>
         <li><b>2</b><span>Crée ton compte et renseigne le code <strong>{{ promo_code }}</strong>.</span></li>
-        <li><b>3</b><span>Termine ton inscription et profite de l'offre Betwinner.</span></li>
+        <li><b>3</b><span>Effectue un dépôt et reçois 5 points de prédiction gratuits.</span></li>
       </ol>
 
       <a class="continue" href="{{ continue_url }}">Accéder au site ORACXPRED <span aria-hidden="true">→</span></a>
