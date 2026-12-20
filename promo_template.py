@@ -175,6 +175,28 @@ PROMO_TEMPLATE = r'''<!doctype html>
       color:var(--gold);font-size:11px;font-weight:900;
     }
     .steps strong{color:var(--gold);font-family:"SF Mono",ui-monospace,"Cascadia Mono","Roboto Mono",Menlo,Consolas,monospace;letter-spacing:.04em}
+    .guide{
+      margin:0 0 16px;padding:8px;
+      border:1px solid rgba(148,170,214,.24);
+      border-radius:17px;
+      background:linear-gradient(180deg,rgba(255,255,255,.06),rgba(255,255,255,.02));
+    }
+    .guide img{
+      display:block;width:100%;height:auto;
+      border-radius:10px;
+      background:#eef2f6;
+    }
+    .guide figcaption{
+      display:flex;align-items:flex-start;gap:7px;
+      margin:9px 3px 1px;
+      color:#a9bbd6;font-size:11px;line-height:1.45;
+    }
+    .guide figcaption b{flex:none;color:var(--gold);font-weight:850}
+    .guide figcaption strong{
+      color:var(--gold);font-weight:900;
+      font-family:"SF Mono",ui-monospace,"Cascadia Mono","Roboto Mono",Menlo,Consolas,monospace;
+      letter-spacing:.03em;
+    }
     .continue{
       display:flex;width:100%;min-height:48px;
       align-items:center;justify-content:center;gap:8px;
@@ -245,6 +267,11 @@ PROMO_TEMPLATE = r'''<!doctype html>
         <li><b>2</b><span>Crée ton compte et renseigne le code <strong>{{ promo_code }}</strong>.</span></li>
         <li><b>3</b><span>Effectue un dépôt et reçois 5 points de prédiction gratuits.</span></li>
       </ol>
+
+      <figure class="guide">
+        <img src="/static/assets/promo-betwinner-code.webp" width="532" height="280" loading="lazy" decoding="async" alt="Écran d'inscription Betwinner : champ Code promo rempli avec le code SOLIT999">
+        <figcaption><b>Repère</b><span>Dans l'application Betwinner, saisis le code <strong>{{ promo_code }}</strong> dans le champ « Code promo ».</span></figcaption>
+      </figure>
 
       <a class="continue" href="{{ continue_url }}">Accéder au site ORACXPRED <span aria-hidden="true">→</span></a>
     </section>

@@ -34,7 +34,13 @@ class PromoPageTest(unittest.TestCase):
         self.assertIn("Télécharger l'appli Betwinner", body)
         self.assertIn("5 points de prédiction gratuits", body)
         self.assertIn("et qui effectue un dépôt", body)
+        self.assertIn("/static/assets/promo-betwinner-code.webp", body)
+        self.assertIn("champ Code promo rempli avec le code SOLIT999", body)
         self.assertNotIn("Set-Cookie", response.headers)
+        asset = self.client.get("/static/assets/promo-betwinner-code.webp")
+        self.assertEqual(asset.status_code, 200)
+        self.assertEqual(asset.mimetype, "image/webp")
+        self.assertGreater(len(asset.data), 5000)
 
     def test_continue_sets_session_cookie_and_redirects(self):
         response = self.client.get("/promo/continuer?next=/coupon")
