@@ -4,12 +4,13 @@
 Gestion complète de l'administration : utilisateurs, plans, prédictions, notifications
 """
 
-from flask import Blueprint, request, render_template_string, session, redirect, url_for, jsonify, send_from_directory
+from flask import Blueprint, request, render_template_string, session, redirect, url_for, jsonify, send_from_directory, g
 from datetime import datetime, timedelta
 import json
 import os
 from functools import wraps
 from sqlalchemy import func
+from sqlalchemy.orm import load_only
 
 from models import (
     db, User, Prediction, SystemLog, Notification,
@@ -29,6 +30,16 @@ from prediction_manager import log_action
 from user_purge import UserPurgeError, purge_user
 
 admin_bp = Blueprint('admin', __name__, url_prefix='/admin')
+
+
+def _admin_user_rows():
+    """Comptes admin sans le binaire des photos (plusieurs Mo par compte)."""
+    return (db.session.query(
+        User.id, User.username, User.email, User.is_admin, User.is_active,
+        User.created_at, User.last_login_at, User.last_seen_at,
+        User.device_key, User.profile_photo,
+        User.profile_photo_data.isnot(None).label("has_profile_photo_data"),
+    ).order_by(User.created_at.desc()).all())
 
 
 # ========== FONCTIONS DE TEMPLATES (DOIT ÊTRE AVANT LES ROUTES) ==========
@@ -113,10 +124,14 @@ def require_admin(f):
         user = None
         if user_id:
             try:
-                user = User.query.get(user_id)
+                user = db.session.get(
+                    User, user_id,
+                    options=(load_only(User.id, User.username,
+                                       User.is_admin, User.is_active),))
             except Exception as e:
                 print(f"❌ Erreur lors de la vérification admin: {e}")
         if user and user.is_admin and user.is_active:
+            g.admin_user = user
             return f(*args, **kwargs)
         return redirect(url_for('user.user_login'))
     return decorated_function
@@ -150,32 +165,37 @@ def admin_logout():
 @require_admin
 def admin_dashboard():
     """Tableau de bord admin principal"""
-    admin_user = User.query.get(session.get('user_id'))
+    admin_user = getattr(g, 'admin_user', None)
+    if admin_user is None:
+        admin_user = db.session.get(
+            User, session.get('user_id'),
+            options=(load_only(User.id, User.username,
+                               User.is_admin, User.is_active),))
     
     # Indicateurs de décision : comptes, crédits réellement disponibles et activité du jour.
-    users = User.query.order_by(User.created_at.desc()).all()
-    credit_balances = {balance.user_id: max(0, int(balance.credits or 0))
-                       for balance in PredictionCreditBalance.query.all()}
+    users = _admin_user_rows()
+    credit_balances = {
+        user_id: max(0, int(credits or 0))
+        for user_id, credits in db.session.query(
+            PredictionCreditBalance.user_id,
+            PredictionCreditBalance.credits).all()
+    }
     total_users = len(users)
     active_users = sum(1 for user in users if user.is_active)
     inactive_users = total_users - active_users
     total_credits = sum(credit_balances.values())
     today = datetime.utcnow().date()
+    day_start = datetime.combine(today, datetime.min.time())
+    day_end = day_start + timedelta(days=1)
     new_users_today = sum(1 for user in users
-                          if user.created_at and user.created_at.date() == today)
+                          if user.created_at and day_start <= user.created_at < day_end)
     active_subscriptions = total_credits
     pending_approvals = 0  # L'approbation des nouveaux comptes a été supprimée.
-    total_predictions = Prediction.query.count()
-    active_predictions = Prediction.query.filter_by(is_valid=True, is_locked=False).count()
-    
     recently_expired = 0
     
     # Notifications non lues
     unread_notifications = Notification.query.filter_by(is_read=False).count()
-    
-    # Logs récents
-    recent_logs = SystemLog.query.order_by(SystemLog.created_at.desc()).limit(20).all()
-    
+
     try:
         template = get_admin_template('dashboard')
         return render_template_string(template,
@@ -189,11 +209,8 @@ def admin_dashboard():
             new_users_today=new_users_today,
             active_subscriptions=active_subscriptions,
             pending_approvals=pending_approvals,
-            total_predictions=total_predictions,
-            active_predictions=active_predictions,
             recently_expired=recently_expired,
             unread_notifications=unread_notifications,
-            recent_logs=recent_logs
         )
     except Exception as e:
         print(f"❌ Erreur lors du rendu du dashboard: {e}")
@@ -285,7 +302,7 @@ document.getElementById('notify-form').addEventListener('submit',async function(
 @require_admin
 def admin_users():
     """Liste des utilisateurs"""
-    users = User.query.order_by(User.created_at.desc()).all()
+    users = _admin_user_rows()
     template = get_admin_template('users')
     used_trial_ids = {access.user_id for access in FreePredictionAccess.query.all()}
     credit_balances = {balance.user_id: balance.credits for balance in PredictionCreditBalance.query.all()}
@@ -868,7 +885,7 @@ th{background:#f9fafc;color:#5c667a;font-weight:600}
 def admin_notifications():
     """Gestion des notifications"""
     notifications = Notification.query.order_by(Notification.created_at.desc()).limit(100).all()
-    users = User.query.order_by(User.username.asc()).all()
+    users = db.session.query(User.id, User.username).order_by(User.username.asc()).all()
     template = get_admin_template('notifications')
     return render_template_string(template, notifications=notifications, users=users,
                                   user_names={user.id: user.username for user in users})

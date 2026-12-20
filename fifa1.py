@@ -8854,7 +8854,7 @@ ADMIN_DASHBOARD_TEMPLATE = """<!DOCTYPE html>
                 <tr>
                     <td><strong>#{{ u.id }}</strong></td>
                     <td>
-                        {% if u.profile_photo_data or u.profile_photo %}
+                        {% if u.has_profile_photo_data or u.profile_photo %}
                             <img src="{{ url_for('user.profile_avatar', user_id=u.id) }}" alt="avatar" class="avatar">
                         {% else %}
                             <img src="{{ url_for('static', filename='assets/oracxpred-icon-192.webp') }}" alt="Logo ORACXPRED" class="avatar default-avatar-image">
