@@ -4,7 +4,7 @@ DOWNLOAD_TEMPLATE = r'''<!doctype html>
 <html lang="fr">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <link rel="icon" href="/static/assets/oracxpred-icon-2026.png" type="image/png">
+  <link rel="icon" href="/static/assets/favicon-2026.png" type="image/png">
   <link rel="apple-touch-icon" href="/static/assets/apple-touch-icon-2026.png">
   <meta name="theme-color" content="#667eea">
   <title>Application Android — ORACXPRED</title>
@@ -70,7 +70,7 @@ DOWNLOAD_TEMPLATE = r'''<!doctype html>
 <body>
 <div class="wrap">
   <header class="top">
-    <a class="brand" href="/"><img src="/static/assets/oracxpred-icon-2026.png" alt=""><span>ORACXPRED<small>METAPHORE</small></span></a>
+    <a class="brand" href="/"><img src="/static/assets/oracxpred-icon-192.webp" alt=""><span>ORACXPRED<small>METAPHORE</small></span></a>
     <nav class="nav">
       <a href="/">Matchs en direct</a>
       <a href="/coupon">Coupons Luna</a>
@@ -100,7 +100,7 @@ DOWNLOAD_TEMPLATE = r'''<!doctype html>
       <div class="status warn">L'APK est momentanément indisponible. Réessayez dans quelques instants.</div>
       {% endif %}
     </div>
-    <div class="phone" aria-hidden="true"><img class="phone-lockup" src="/static/assets/oracxpred-logo-2026.png" alt=""></div>
+    <div class="phone" aria-hidden="true"><img class="phone-lockup" src="/static/assets/oracxpred-logo-2026.webp" alt="" width="320" height="320" decoding="async"></div>
   </section>
 
   <div class="grid">

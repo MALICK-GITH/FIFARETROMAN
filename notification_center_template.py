@@ -1,7 +1,7 @@
 """Responsive, filterable in-app notification center."""
 
 NOTIFICATION_CENTER_TEMPLATE = r'''<!doctype html>
-<html lang="fr"><head><link rel="icon" href="/static/assets/oracxpred-icon-2026.png" type="image/png"><link rel="apple-touch-icon" href="/static/assets/apple-touch-icon-2026.png"><link rel="manifest" href="/static/manifest.webmanifest"><meta name="theme-color" content="#5b64d8"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="fr"><head><link rel="icon" href="/static/assets/favicon-2026.png" type="image/png"><link rel="apple-touch-icon" href="/static/assets/apple-touch-icon-2026.png"><link rel="manifest" href="/static/manifest.webmanifest"><meta name="theme-color" content="#5b64d8"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#f4f5f9"><title>Centre de notifications · ORACXPRED</title>
 <style>
 :root{--ink:#20283a;--muted:#758197;--line:#e5e8f1;--accent:#5965c7;--bg:#f4f5f9;--green:#16815c}

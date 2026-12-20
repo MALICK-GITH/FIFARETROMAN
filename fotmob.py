@@ -39,6 +39,7 @@ DETAIL_TTL = 300        # secondes (le direct bouge)
 MAX_DAILY = 12
 MAX_DETAIL = 48
 MIN_INTERVAL = 0.4      # secondes entre deux appels sortants
+FAILURE_TTL = 120       # pas de nouvel essai apres un echec reseau/403
 
 STOP = {
     "fc", "cf", "sc", "ac", "as", "afc", "club", "de", "del", "la", "le",
@@ -50,6 +51,7 @@ _cache_lock = threading.Lock()
 _daily_cache = {}
 _detail_cache = {}
 _last_call = [0.0]
+_failed_until = {}
 
 
 def _normalise(name):
@@ -80,8 +82,15 @@ def _epoch(text):
 
 
 def _fetch(path, **params):
-    """Appel GET sortant, cadencé, sans jamais lever d'exception."""
+    """Appel GET sortant, cadenc?, sans jamais lever d'exception.
+
+    Apr?s un ?chec (r?seau, HTTP 403...), le m?me chemin est ignor? pendant
+    FAILURE_TTL : une fiche de match ne doit pas payer plusieurs attentes
+    r?seau pour un compl?ment statistique optionnel.
+    """
     with _cache_lock:
+        if _failed_until.get(path, 0.0) > time.monotonic():
+            return None
         wait = MIN_INTERVAL - (time.monotonic() - _last_call[0])
         if wait > 0:
             time.sleep(wait)
@@ -97,10 +106,17 @@ def _fetch(path, **params):
     try:
         with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
             if response.status != 200:
-                return None
-            return json.loads(response.read().decode("utf-8", "replace"))
+                raise ValueError(f"HTTP {response.status}")
+            body = json.loads(response.read().decode("utf-8", "replace"))
+            if not isinstance(body, dict):
+                raise ValueError("r?ponse FotMob inattendue")
     except Exception:
+        with _cache_lock:
+            _failed_until[path] = time.monotonic() + FAILURE_TTL
         return None
+    with _cache_lock:
+        _failed_until.pop(path, None)
+    return body
 
 
 def _day_rows(day):

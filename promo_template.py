@@ -5,7 +5,7 @@ PROMO_TEMPLATE = r'''<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <link rel="icon" href="/static/assets/oracxpred-icon-2026.png" type="image/png">
+  <link rel="icon" href="/static/assets/favicon-2026.png" type="image/png">
   <link rel="apple-touch-icon" href="/static/assets/apple-touch-icon-2026.png">
   <meta name="theme-color" content="#070d19">
   <title>Code promo Betwinner {{ promo_code }} — ORACXPRED</title>
@@ -229,7 +229,7 @@ PROMO_TEMPLATE = r'''<!doctype html>
 <body>
   <main class="wrap">
     <header class="brand">
-      <img src="/static/assets/oracxpred-icon-2026.png" alt="ORACXPRED" width="32" height="32">
+      <img src="/static/assets/oracxpred-icon-192.webp" alt="ORACXPRED" width="32" height="32">
       <span>ORACXPRED</span>
       <span class="brand-sep" aria-hidden="true"></span>
       <span class="brand-tag">Offre partenaire</span>

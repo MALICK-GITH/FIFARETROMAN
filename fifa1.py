@@ -209,6 +209,10 @@ def _configured_database_uri():
 
 app.config["SQLALCHEMY_DATABASE_URI"] = _configured_database_uri()
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
+# Les fichiers statiques portent leur annee ou leur version : un cache
+# navigateur d'une semaine evite de revalider logo, icones et captures a
+# chaque page vue.
+app.config["SEND_FILE_MAX_AGE_DEFAULT"] = datetime.timedelta(days=7)
 if not app.config["SQLALCHEMY_DATABASE_URI"].startswith("sqlite"):
     # Pooler transaction (6543) : pas d'état de session, donc statements
     # préparés psycopg désactivés. Le pre_ping coûtait un aller-retour à
@@ -876,6 +880,22 @@ def apply_shared_apple_inspired_design(response):
     # sans le CSS partage ni les widgets flottants du site.
     if request.path == '/promo':
         return response
+    # Rafraichissement AJAX de l'accueil : ne renvoyer que la liste des
+    # matchs, sans le CSS partage ni les widgets flottants.
+    if (request.path == '/'
+            and request.headers.get('X-Requested-With') == 'XMLHttpRequest'
+            and request.args.get('fragment') == '1'):
+        try:
+            fragment_html = response.get_data(as_text=True)
+        except UnicodeDecodeError:
+            fragment_html = ''
+        section = re.search(
+            r'<section class="matches-content"[^>]*>.*?</section>',
+            fragment_html, flags=re.IGNORECASE | re.DOTALL)
+        if section:
+            response.set_data(section.group(0))
+            response.headers['Cache-Control'] = 'no-store'
+            return response
     try:
         html = response.get_data(as_text=True)
         screen = ('admin' if request.path.startswith('/admin') else
@@ -1806,7 +1826,8 @@ REAL_MATCH_TEMPLATE = """
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="icon" href="/static/assets/oracxpred-icon-2026.png" type="image/png">
+<link rel="icon" href="/static/assets/favicon-2026.png" type="image/png">
+<link rel="preconnect" href="https://logo-shield-buddy.lovable.app">
 <title>{{ team1 }} – {{ team2 }} · ORACXPRED</title>
 <style>
   body{margin:0;padding:14px 12px 132px;background:#f5f6fa;color:#303954}
@@ -2675,7 +2696,7 @@ def real_match_details(match_id):
 def match_feed_unavailable_page(retry_url, page_name):
     """Return a human-readable temporary-unavailability page without leaking traces."""
     return render_template_string("""
-    <!doctype html><html lang="fr"><head><link rel="icon" href="/static/assets/oracxpred-icon-2026.png" type="image/png"><link rel="apple-touch-icon" href="/static/assets/apple-touch-icon-2026.png"><link rel="manifest" href="/static/manifest.webmanifest"><meta name="theme-color" content="#5b64d8"><meta charset="utf-8">
+    <!doctype html><html lang="fr"><head><link rel="icon" href="/static/assets/favicon-2026.png" type="image/png"><link rel="apple-touch-icon" href="/static/assets/apple-touch-icon-2026.png"><link rel="manifest" href="/static/manifest.webmanifest"><meta name="theme-color" content="#5b64d8"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{{ page_name }} temporairement indisponible</title>
     <style>
@@ -2736,12 +2757,24 @@ def _schema_columns():
         inspector = inspect(db.engine)
         return {name: {column["name"] for column in inspector.get_columns(name)}
                 for name in inspector.get_table_names()}
-    from sqlalchemy import text
+    from sqlalchemy import bindparam, text
+    table_names = [table.name for table in db.metadata.sorted_tables]
+    if not table_names:
+        return {}
+    # pg_catalog direct : information_schema.columns recompose ses vues sur
+    # tous les schemas visibles et peut depasser plusieurs secondes au demarrage.
+    statement = text(
+        "SELECT c.relname, a.attname "
+        "FROM pg_catalog.pg_class c "
+        "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+        "JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid "
+        "WHERE n.nspname = ANY(current_schemas(false)) "
+        "AND c.relkind IN ('r', 'p') "
+        "AND c.relname IN :table_names "
+        "AND a.attnum > 0 AND NOT a.attisdropped"
+    ).bindparams(bindparam("table_names", expanding=True))
     with db.engine.connect() as connection:
-        rows = connection.execute(text(
-            "SELECT table_name, column_name FROM information_schema.columns "
-            "WHERE table_schema = ANY(current_schemas(false))"
-        )).all()
+        rows = connection.execute(statement, {"table_names": table_names}).all()
     columns = defaultdict(set)
     for table_name, column_name in rows:
         columns[table_name].add(column_name)
@@ -2825,32 +2858,34 @@ def _run_startup_backfills():
         print(f"⚠️ Erreur lors de l'initialisation des unique_id: {e}")
 
 
-def _deferred_startup_backfills():
+def _deferred_startup_postgres():
+    """Migration de schema et rattrapages hors du chemin d'import."""
     with app.app_context():
+        try:
+            _migrate_schema()
+        except Exception as e:
+            print(f"?? Erreur lors de la cr?ation/migration des tables: {e}")
         _run_startup_backfills()
 
 
 _is_sqlite_database = app.config["SQLALCHEMY_DATABASE_URI"].startswith("sqlite")
 
-with app.app_context():
-    if _is_sqlite_database:
+if _is_sqlite_database:
+    with app.app_context():
         try:
             from check_and_fix_db import check_and_fix_database
             check_and_fix_database(app)
         except Exception as e:
-            print(f"⚠️ Erreur lors de la vérification: {e}")
-    try:
-        _migrate_schema()
-    except Exception as e:
-        print(f"⚠️ Erreur lors de la création/migration des tables: {e}")
-
-if _is_sqlite_database:
-    with app.app_context():
+            print(f"?? Erreur lors de la v?rification: {e}")
+        try:
+            _migrate_schema()
+        except Exception as e:
+            print(f"?? Erreur lors de la cr?ation/migration des tables: {e}")
         _run_startup_backfills()
 else:
-    # Les rattrapages de donnees ne doivent pas retarder le premier octet.
-    threading.Thread(target=_deferred_startup_backfills,
-                     name="startup-backfills", daemon=True).start()
+    # La migration et les rattrapages ne doivent pas retarder le premier octet.
+    threading.Thread(target=_deferred_startup_postgres,
+                     name="startup-db", daemon=True).start()
 
 # ========== FONCTIONS UTILITAIRES ==========
 
@@ -5766,7 +5801,7 @@ def user_logout():
     return user_bp.view_functions['user_logout']()
 
 
-PREDICTION_CREDITS_TEMPLATE = """<!doctype html><html lang="fr"><head><link rel="icon" href="/static/assets/oracxpred-icon-2026.png" type="image/png"><link rel="apple-touch-icon" href="/static/assets/apple-touch-icon-2026.png"><link rel="manifest" href="/static/manifest.webmanifest"><meta name="theme-color" content="#5b64d8"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Crédits de prédiction · ORACXPRED</title>
+PREDICTION_CREDITS_TEMPLATE = """<!doctype html><html lang="fr"><head><link rel="icon" href="/static/assets/favicon-2026.png" type="image/png"><link rel="apple-touch-icon" href="/static/assets/apple-touch-icon-2026.png"><link rel="manifest" href="/static/manifest.webmanifest"><meta name="theme-color" content="#5b64d8"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Crédits de prédiction · ORACXPRED</title>
 <style>*{box-sizing:border-box}body{margin:0;min-height:100vh;padding:clamp(16px,4vw,38px);background:#f3f5fa;color:#20283a;font:16px system-ui,-apple-system,Segoe UI,sans-serif;display:grid;place-items:center}.card{width:min(760px,100%);background:#fff;border:1px solid #e5e8f1;border-radius:22px;padding:clamp(22px,5vw,46px);box-shadow:0 14px 44px #1f294112}a{color:#5b61bf}.eyebrow{color:#6654b3;font-weight:800;letter-spacing:.12em;text-transform:uppercase}h1{font-size:clamp(30px,6vw,46px);margin:12px 0}.muted{color:#748096;line-height:1.65}.balance{padding:15px 18px;margin:22px 0;background:#f4f3ff;border:1px solid #e8e4fb;border-radius:14px}.prices{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px;margin:24px 0}.price{padding:20px;border:1px solid #e5e8f1;border-radius:16px;background:#fafbfe}.price b{display:block;color:#6654b3;font-size:clamp(20px,4vw,25px);margin:8px 0}.button{display:inline-flex;justify-content:center;padding:14px 20px;background:linear-gradient(135deg,#667eea,#764ba2);color:#fff;border-radius:12px;text-decoration:none;font-weight:800;margin-top:8px}.button:hover{filter:brightness(1.06)}.foot{margin-top:24px;font-size:13px;color:#929bad}</style></head><body><main class="card"><div class="eyebrow">ORACXPRED · prédictions</div><h1>Des prédictions à la carte</h1>
 <p class="muted">Votre compte reçoit une prédiction d’essai. Ensuite, l’administrateur ajoute des prédictions à votre solde après votre demande WhatsApp.</p>
 {% if current_user %}<div class="balance">Solde actuel : <strong>{{ credits }} prédiction{{ 's' if credits != 1 else '' }}</strong> · Essai gratuit : {{ 'déjà utilisé' if trial_used else 'disponible' }}</div>
@@ -7073,7 +7108,7 @@ def match_details(match_id):
             button.addEventListener('click',async()=>{
               button.disabled=true;button.textContent='Création de l’image…';
               try{
-                const [homeLogo,awayLogo,leagueLogo,brandLogo]=await Promise.all([loadImage(data.home_logo,data.home_logo_fallback),loadImage(data.away_logo,data.away_logo_fallback),loadImage(data.league_logo),loadImage('/static/assets/oracxpred-icon-2026.png')]);
+                const [homeLogo,awayLogo,leagueLogo,brandLogo]=await Promise.all([loadImage(data.home_logo,data.home_logo_fallback),loadImage(data.away_logo,data.away_logo_fallback),loadImage(data.league_logo),loadImage('/static/assets/oracxpred-icon-192.webp')]);
                 const pick=(data.predictions||[])[0],width=1080,height=800,canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;
                 const ctx=canvas.getContext('2d');
                 const box=(x,y,w,h,r,fill,stroke)=>{ctx.beginPath();ctx.roundRect(x,y,w,h,r);ctx.fillStyle=fill;ctx.fill();if(stroke){ctx.strokeStyle=stroke;ctx.lineWidth=2;ctx.stroke()}};
@@ -7118,7 +7153,7 @@ def match_details(match_id):
         # HTML avec tableau des paris alternatifs
         return f'''
         <!DOCTYPE html>
-        <html><head><link rel="icon" href="/static/assets/oracxpred-icon-2026.png" type="image/png"><link rel="apple-touch-icon" href="/static/assets/apple-touch-icon-2026.png"><link rel="manifest" href="/static/manifest.webmanifest"><meta name="theme-color" content="#5b64d8">
+        <html><head><link rel="icon" href="/static/assets/favicon-2026.png" type="image/png"><link rel="apple-touch-icon" href="/static/assets/apple-touch-icon-2026.png"><link rel="manifest" href="/static/manifest.webmanifest"><meta name="theme-color" content="#5b64d8">
             <meta charset="utf-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
             <title>Détails du match - Système Pro</title>
@@ -8516,7 +8551,7 @@ def match_details(match_id):
                     if (detailsRefreshInterval) {{
                         clearInterval(detailsRefreshInterval);
                     }}
-                    detailsRefreshInterval = setInterval(silentRefreshDetails, 5000); // 5 secondes
+                    detailsRefreshInterval = setInterval(silentRefreshDetails, 30000); // 30 secondes
                 }}
 
                 function stopAutoRefreshDetails() {{
@@ -8557,7 +8592,7 @@ def match_details(match_id):
 # ========== TEMPLATES ADMIN & UTILISATEURS ==========
 # La connexion administrateur utilise la page commune /login.
 ADMIN_DASHBOARD_TEMPLATE = """<!DOCTYPE html>
-<html><head><link rel="icon" href="/static/assets/oracxpred-icon-2026.png" type="image/png"><link rel="apple-touch-icon" href="/static/assets/apple-touch-icon-2026.png"><link rel="manifest" href="/static/manifest.webmanifest"><meta name="theme-color" content="#5b64d8">
+<html><head><link rel="icon" href="/static/assets/favicon-2026.png" type="image/png"><link rel="apple-touch-icon" href="/static/assets/apple-touch-icon-2026.png"><link rel="manifest" href="/static/manifest.webmanifest"><meta name="theme-color" content="#5b64d8">
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Admin Dashboard - ORACXPRED</title>
@@ -8822,7 +8857,7 @@ ADMIN_DASHBOARD_TEMPLATE = """<!DOCTYPE html>
                         {% if u.profile_photo_data or u.profile_photo %}
                             <img src="{{ url_for('user.profile_avatar', user_id=u.id) }}" alt="avatar" class="avatar">
                         {% else %}
-                            <img src="{{ url_for('static', filename='assets/oracxpred-icon-2026.png') }}" alt="Logo ORACXPRED" class="avatar default-avatar-image">
+                            <img src="{{ url_for('static', filename='assets/oracxpred-icon-192.webp') }}" alt="Logo ORACXPRED" class="avatar default-avatar-image">
                         {% endif %}
                     </td>
                     <td><strong>{{ u.username }}</strong></td>
@@ -8904,7 +8939,7 @@ document.querySelectorAll('time[data-utc]').forEach(function (node) {
 </html>"""
 
 USER_REGISTER_TEMPLATE = """<!DOCTYPE html>
-<html><head><link rel="icon" href="/static/assets/oracxpred-icon-2026.png" type="image/png"><link rel="apple-touch-icon" href="/static/assets/apple-touch-icon-2026.png"><link rel="manifest" href="/static/manifest.webmanifest"><meta name="theme-color" content="#5b64d8">
+<html><head><link rel="icon" href="/static/assets/favicon-2026.png" type="image/png"><link rel="apple-touch-icon" href="/static/assets/apple-touch-icon-2026.png"><link rel="manifest" href="/static/manifest.webmanifest"><meta name="theme-color" content="#5b64d8">
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Inscription - ORACXPRED</title>
@@ -9108,7 +9143,7 @@ USER_REGISTER_TEMPLATE = """<!DOCTYPE html>
 </html>"""
 
 USER_LOGIN_TEMPLATE = """<!DOCTYPE html>
-<html><head><link rel="icon" href="/static/assets/oracxpred-icon-2026.png" type="image/png"><link rel="apple-touch-icon" href="/static/assets/apple-touch-icon-2026.png"><link rel="manifest" href="/static/manifest.webmanifest"><meta name="theme-color" content="#5b64d8">
+<html><head><link rel="icon" href="/static/assets/favicon-2026.png" type="image/png"><link rel="apple-touch-icon" href="/static/assets/apple-touch-icon-2026.png"><link rel="manifest" href="/static/manifest.webmanifest"><meta name="theme-color" content="#5b64d8">
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Connexion - ORACXPRED</title>
@@ -9296,7 +9331,7 @@ USER_LOGIN_TEMPLATE = """<!DOCTYPE html>
 </html>"""
 
 SUBSCRIPTION_PLANS_TEMPLATE = """<!DOCTYPE html>
-<html><head><link rel="icon" href="/static/assets/oracxpred-icon-2026.png" type="image/png"><link rel="apple-touch-icon" href="/static/assets/apple-touch-icon-2026.png"><link rel="manifest" href="/static/manifest.webmanifest"><meta name="theme-color" content="#5b64d8">
+<html><head><link rel="icon" href="/static/assets/favicon-2026.png" type="image/png"><link rel="apple-touch-icon" href="/static/assets/apple-touch-icon-2026.png"><link rel="manifest" href="/static/manifest.webmanifest"><meta name="theme-color" content="#5b64d8">
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Plans d'Abonnement - ORACXPRED</title>
@@ -9529,7 +9564,7 @@ SUBSCRIPTION_PLANS_TEMPLATE = """<!DOCTYPE html>
 </html>"""
 
 ORACX_ADMIN_TEMPLATE = """<!DOCTYPE html>
-<html><head><link rel="icon" href="/static/assets/oracxpred-icon-2026.png" type="image/png"><link rel="apple-touch-icon" href="/static/assets/apple-touch-icon-2026.png"><link rel="manifest" href="/static/manifest.webmanifest"><meta name="theme-color" content="#5b64d8">
+<html><head><link rel="icon" href="/static/assets/favicon-2026.png" type="image/png"><link rel="apple-touch-icon" href="/static/assets/apple-touch-icon-2026.png"><link rel="manifest" href="/static/manifest.webmanifest"><meta name="theme-color" content="#5b64d8">
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>ORACX-ADMIN - Interface d'Administration</title>
@@ -9679,7 +9714,7 @@ ORACX_ADMIN_TEMPLATE = """<!DOCTYPE html>
 </html>"""
 
 TEMPLATE = """<!DOCTYPE html>
-<html><head><link rel="icon" href="/static/assets/oracxpred-icon-2026.png" type="image/png"><link rel="apple-touch-icon" href="/static/assets/apple-touch-icon-2026.png"><link rel="manifest" href="/static/manifest.webmanifest"><meta name="theme-color" content="#5b64d8">
+<html><head><link rel="icon" href="/static/assets/favicon-2026.png" type="image/png"><link rel="apple-touch-icon" href="/static/assets/apple-touch-icon-2026.png"><link rel="manifest" href="/static/manifest.webmanifest"><meta name="theme-color" content="#5b64d8"><link rel="preconnect" href="https://logo-shield-buddy.lovable.app">
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>ORACXPRED — Matchs en direct & Prédictions</title>
@@ -10112,11 +10147,11 @@ TEMPLATE = """<!DOCTYPE html>
         });
     </script>
 </head><body>
-    <div id="loader" role="status" aria-live="polite"><img class="loader-brand" src="{{ url_for('static', filename='assets/oracxpred-icon-2026.png') }}" alt="ORACXPRED"></div>
+    <div id="loader" role="status" aria-live="polite"><img class="loader-brand" src="{{ url_for('static', filename='assets/oracxpred-icon-192.webp') }}" alt="ORACXPRED"></div>
     
     <!-- Logo ORACXPRED + METAPHORE -->
     <div class="main-logo-container">
-        <img class="main-logo-mark" src="{{ url_for('static', filename='assets/oracxpred-icon-2026.png') }}" alt="Logo ORACXPRED">
+        <img class="main-logo-mark" src="{{ url_for('static', filename='assets/oracxpred-icon-192.webp') }}" alt="Logo ORACXPRED">
         <div class="main-logo-main">ORACXPRED</div>
         <div class="main-logo-sub">METAPHORE</div>
     <a href="/coupon" style="display:inline-flex;align-items:center;margin:8px 0 0;padding:9px 14px;border-radius:10px;background:linear-gradient(135deg,#667eea,#764ba2);color:#fff;font-size:12px;font-weight:800;text-decoration:none;box-shadow:0 4px 14px #667eea55;">✦ Générateur de coupons Luna</a>
@@ -10189,9 +10224,9 @@ TEMPLATE = """<!DOCTYPE html>
             <div class="profile-avatar-wrap">
             {% if current_user.profile_photo_data or current_user.profile_photo %}
                 <img src="{{ url_for('user.profile_avatar', user_id=current_user.id) }}" alt="" class="user-avatar" onerror="this.hidden=true;this.nextElementSibling.hidden=false">
-                <img src="{{ url_for('static', filename='assets/oracxpred-icon-2026.png') }}" alt="Logo ORACXPRED" class="user-avatar default-avatar-image" hidden>
+                <img src="{{ url_for('static', filename='assets/oracxpred-icon-192.webp') }}" alt="Logo ORACXPRED" class="user-avatar default-avatar-image" hidden>
             {% else %}
-                <img src="{{ url_for('static', filename='assets/oracxpred-icon-2026.png') }}" alt="Logo ORACXPRED" class="user-avatar default-avatar-image">
+                <img src="{{ url_for('static', filename='assets/oracxpred-icon-192.webp') }}" alt="Logo ORACXPRED" class="user-avatar default-avatar-image">
             {% endif %}
             </div>
             <div class="user-info">
@@ -10324,8 +10359,8 @@ TEMPLATE = """<!DOCTYPE html>
             {% if m.real_id %}<a class="fixture-open" href="/real/{{ m.real_id }}" aria-label="Voir le match {{ m.team1 }} contre {{ m.team2 }}"></a>{% endif %}
             <div class="fixture-top">
                 <span class="fixture-league">
-                    {% if m.league_logo %}<img src="{{ m.league_logo }}" alt="" loading="lazy" decoding="async" onerror="this.hidden=true">{% endif %}
-                    {% if m.sport_logo %}<img src="{{ m.sport_logo }}" alt="" loading="lazy" decoding="async" onerror="this.hidden=true">{% endif %}
+                    {% if m.league_logo %}<img src="{{ m.league_logo }}" alt="" width="17" height="17" loading="lazy" decoding="async" fetchpriority="low" onerror="this.hidden=true">{% endif %}
+                    {% if m.sport_logo %}<img src="{{ m.sport_logo }}" alt="" width="17" height="17" loading="lazy" decoding="async" fetchpriority="low" onerror="this.hidden=true">{% endif %}
                     <span>{{ m.league }} · {{ m.sport }}</span>
                 </span>
                 <span class="fixture-world">{{ 'RÉEL' if selected_world == 'real' else ('PES' if selected_world == 'pes' else 'VIRTUEL') }}</span>
@@ -10334,13 +10369,13 @@ TEMPLATE = """<!DOCTYPE html>
             <div class="fixture-time">{{ m.datetime }}</div>
             <div class="fixture-scoreline">
                 <div class="fixture-team">
-                    {% if m.team1_logo %}<span class="team-logo"><img src="{{ m.team1_logo }}" alt="{{ m.team1 }}" data-fallback="{{ m.team1_logo_fallback }}" loading="lazy" decoding="async" onerror="if(this.dataset.fallback&&!this.dataset.triedFallback){this.dataset.triedFallback='1';this.src=this.dataset.fallback}else{this.hidden=true;this.nextElementSibling.hidden=false}"><span class="feed-logo-fallback" hidden>{{ m.team1_initial }}</span></span>
+                    {% if m.team1_logo %}<span class="team-logo"><img src="{{ m.team1_logo }}" alt="{{ m.team1 }}" data-fallback="{{ m.team1_logo_fallback }}" width="30" height="30" loading="lazy" decoding="async" fetchpriority="low" onerror="if(this.dataset.fallback&&!this.dataset.triedFallback){this.dataset.triedFallback='1';this.src=this.dataset.fallback}else{this.hidden=true;this.nextElementSibling.hidden=false}"><span class="feed-logo-fallback" hidden>{{ m.team1_initial }}</span></span>
                     {% else %}<span class="team-logo">{{ m.team1_initial }}</span>{% endif %}
                     <span class="fixture-team-name">{{ m.team1 }}</span>
                 </div>
                 <div class="fixture-score">{{ m.score1 if m.has_started and m.score1 is not none else '–' }} : {{ m.score2 if m.has_started and m.score2 is not none else '–' }}</div>
                 <div class="fixture-team fixture-team-away">
-                    {% if m.team2_logo %}<span class="team-logo"><img src="{{ m.team2_logo }}" alt="{{ m.team2 }}" data-fallback="{{ m.team2_logo_fallback }}" loading="lazy" decoding="async" onerror="if(this.dataset.fallback&&!this.dataset.triedFallback){this.dataset.triedFallback='1';this.src=this.dataset.fallback}else{this.hidden=true;this.nextElementSibling.hidden=false}"><span class="feed-logo-fallback" hidden>{{ m.team2_initial }}</span></span>
+                    {% if m.team2_logo %}<span class="team-logo"><img src="{{ m.team2_logo }}" alt="{{ m.team2 }}" data-fallback="{{ m.team2_logo_fallback }}" width="30" height="30" loading="lazy" decoding="async" fetchpriority="low" onerror="if(this.dataset.fallback&&!this.dataset.triedFallback){this.dataset.triedFallback='1';this.src=this.dataset.fallback}else{this.hidden=true;this.nextElementSibling.hidden=false}"><span class="feed-logo-fallback" hidden>{{ m.team2_initial }}</span></span>
                     {% else %}<span class="team-logo">{{ m.team2_initial }}</span>{% endif %}
                     <span class="fixture-team-name">{{ m.team2 }}</span>
                 </div>
@@ -10377,8 +10412,6 @@ TEMPLATE = """<!DOCTYPE html>
             if (isRefreshing) return;
             isRefreshing = true;
 
-            console.log('🔄 Début du rafraîchissement...'); // Debug
-
             try {
                 // Récupérer les paramètres actuels
                 const urlParams = new URLSearchParams(window.location.search);
@@ -10388,18 +10421,15 @@ TEMPLATE = """<!DOCTYPE html>
                 const currentLeague = urlParams.get('league') || '';
                 const currentStatus = urlParams.get('status') || '';
 
-                // Construire l'URL de rafraîchissement
-                const refreshUrl = `/?world=${currentWorld}&page=${currentPage}&sport=${currentSport}&league=${currentLeague}&status=${currentStatus}`;
+                // Le serveur ne renvoie que la liste des matchs (fragment).
+                const refreshUrl = `/?world=${currentWorld}&page=${currentPage}&sport=${currentSport}&league=${currentLeague}&status=${currentStatus}&fragment=1`;
 
                 // Faire la requête AJAX optimisée
                 const response = await fetch(refreshUrl, {
                     method: 'GET',
                     headers: {
                         'X-Requested-With': 'XMLHttpRequest',
-                        'Cache-Control': 'no-cache, no-store, must-revalidate',
-                        'Pragma': 'no-cache',
-                        'Expires': '0',
-                        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
+                        'Accept': 'text/html'
                     },
                     cache: 'no-store',
                     credentials: 'same-origin'
@@ -10407,7 +10437,6 @@ TEMPLATE = """<!DOCTYPE html>
 
                 if (response.ok) {
                     const newContent = await response.text();
-                    console.log('✅ Réponse reçue, taille:', newContent.length); // Debug
 
                     // Parser le nouveau contenu
                     const parser = new DOMParser();
@@ -10417,31 +10446,22 @@ TEMPLATE = """<!DOCTYPE html>
                     const currentMatchesContainer = document.querySelector('.matches-content');
                     const newMatchesContainer = newDoc.querySelector('.matches-content');
 
-                    console.log('🔍 Conteneurs trouvés:', !!currentMatchesContainer, !!newMatchesContainer); // Debug
-
                     if (currentMatchesContainer && newMatchesContainer) {
-                        // Sauvegarder la position de scroll
-                        const scrollPosition = window.pageYOffset;
-
                         // Vérifier si le contenu a changé
                         if (currentMatchesContainer.innerHTML !== newMatchesContainer.innerHTML) {
+                            // Sauvegarder la position de scroll
+                            const scrollPosition = window.pageYOffset;
+
                             // Remplacer le contenu
                             currentMatchesContainer.innerHTML = newMatchesContainer.innerHTML;
-                            console.log('🔄 Contenu mis à jour!'); // Debug
 
                             // Restaurer la position de scroll
                             window.scrollTo(0, scrollPosition);
 
                             // Indicateur visuel de succès
                             showRefreshIndicator('success', '🔄 Données mises à jour');
-                        } else {
-                            console.log('📋 Aucun changement détecté'); // Debug
                         }
-                    } else {
-                        console.log('❌ Conteneurs non trouvés'); // Debug
                     }
-                } else {
-                    console.log('❌ Erreur HTTP:', response.status); // Debug
                 }
             } catch (error) {
                 console.log('❌ Rafraîchissement AJAX échoué:', error);
@@ -10539,7 +10559,7 @@ TEMPLATE = """<!DOCTYPE html>
             }
 
             // Démarrer le nouveau cycle de rafraîchissement
-            refreshInterval = setInterval(silentRefresh, 5000); // 5 secondes
+            refreshInterval = setInterval(silentRefresh, 30000); // 30 secondes
         }
 
         // Arrêter le rafraîchissement
@@ -12465,7 +12485,7 @@ def matchs_collectes():
     template = '''
     <!DOCTYPE html>
     <html lang="fr">
-    <head><link rel="icon" href="/static/assets/oracxpred-icon-2026.png" type="image/png"><link rel="apple-touch-icon" href="/static/assets/apple-touch-icon-2026.png"><link rel="manifest" href="/static/manifest.webmanifest"><meta name="theme-color" content="#5b64d8">
+    <head><link rel="icon" href="/static/assets/favicon-2026.png" type="image/png"><link rel="apple-touch-icon" href="/static/assets/apple-touch-icon-2026.png"><link rel="manifest" href="/static/manifest.webmanifest"><meta name="theme-color" content="#5b64d8">
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
         <title>Matchs Collectés - ORACXPRED</title>
