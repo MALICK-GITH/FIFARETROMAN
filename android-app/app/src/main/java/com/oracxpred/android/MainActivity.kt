@@ -689,6 +689,8 @@ private val VIRTUAL_ACCENT: Int get() = Color.rgb(139, 108, 245)
 private val VIRTUAL_INK: Int get() = Color.WHITE
 private val PES_ACCENT: Int get() = Color.rgb(240, 168, 60)
 private val PES_INK: Int get() = Color.rgb(60, 38, 0)
+private val SEGA_ACCENT: Int get() = Color.rgb(0, 125, 243)
+private val SEGA_INK: Int get() = Color.WHITE
 
 // États du flux lus en texte exact, comme le collecteur VERITAS : HS et l'heure
 // théorique ne prouvent ni un direct ni une fin.
@@ -1370,10 +1372,25 @@ class MainActivity : ComponentActivity() {
         else -> "/api/feed"
     }
 
+    private fun isSegaWorld(world: String = feedWorld): Boolean = world == "sega"
+
+    /** Flux SEGA : appel direct 1xBet depuis l'app, sans passer par le site. */
+    private fun feedResult(world: String = feedWorld): ApiResult {
+        if (world != "sega") return api.get(feedEndpoint())
+        val json = runCatching { SegaEngine.fetchFeed() }.getOrNull()
+            ?: return ApiResult(false, 0, "", SegaEngine.FEED_UNAVAILABLE)
+        return if (json.optBoolean("Success")) {
+            ApiResult(true, 200, json.toString())
+        } else {
+            ApiResult(false, 0, "", json.optString("Error").ifBlank { SegaEngine.FEED_UNAVAILABLE })
+        }
+    }
+
     /** Le cache disque est propre à chaque monde : jamais de liste mixte. */
     private fun feedCacheFile(): File = File(filesDir, when (feedWorld) {
         "real" -> "feed_cache_real.json"
         "pes" -> "feed_cache_pes.json"
+        "sega" -> "feed_cache_sega.json"
         else -> FEED_DISK_CACHE_FILE
     })
 
@@ -1394,6 +1411,7 @@ class MainActivity : ComponentActivity() {
     private fun feedWorldSubtitle(): String = when (feedWorld) {
         "real" -> "Football réel · cotes 1X2"
         "pes" -> "PES virtuel · cotes du flux · modèle Solana"
+        "sega" -> "SEGA Football · cotes du flux · modèle Sega"
         else -> "FIFA virtuel · cotes 1X2"
     }
 
@@ -1411,11 +1429,13 @@ class MainActivity : ComponentActivity() {
             setPadding(dp(4), dp(4), dp(4), dp(4))
             background = softBox(999)
         }
-        row.addView(worldChip("Football réel", "real", REAL_ACCENT, REAL_INK),
+        row.addView(worldChip("Réel", "real", REAL_ACCENT, REAL_INK),
             LinearLayout.LayoutParams(0, -2, 1f))
-        row.addView(worldChip("FIFA virtuel", "fifa", VIRTUAL_ACCENT, VIRTUAL_INK),
+        row.addView(worldChip("FIFA", "fifa", VIRTUAL_ACCENT, VIRTUAL_INK),
             LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(4) })
-        row.addView(worldChip("PES virtuel", "pes", PES_ACCENT, PES_INK),
+        row.addView(worldChip("PES", "pes", PES_ACCENT, PES_INK),
+            LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(4) })
+        row.addView(worldChip("SEGA", "sega", SEGA_ACCENT, SEGA_INK),
             LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(4) })
         return row
     }
@@ -1443,7 +1463,10 @@ class MainActivity : ComponentActivity() {
         }
         chip.addView(View(this).apply { background = roundedFill(accent, 999) },
             LinearLayout.LayoutParams(dp(8), dp(8)).apply { rightMargin = dp(7) })
-        chip.addView(label(text, 13f, if (selected) ink else MUTED, bold = true))
+        chip.addView(label(text, 12f, if (selected) ink else MUTED, bold = true).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        })
         return chip
     }
 
@@ -1461,6 +1484,7 @@ class MainActivity : ComponentActivity() {
     private fun oracleWorldName(world: String = feedWorld): String = when (world) {
         "real" -> "football réel"
         "pes" -> "PES virtuel"
+        "sega" -> "SEGA Football"
         else -> "FIFA virtuel"
     }
 
@@ -1579,11 +1603,13 @@ class MainActivity : ComponentActivity() {
                 setPadding(dp(4), dp(4), dp(4), dp(4))
                 background = softBox(999)
             }
-            row.addView(worldChip("Football réel", "real", REAL_ACCENT, REAL_INK, onPick = ::oracleSwitchWorld),
+            row.addView(worldChip("Réel", "real", REAL_ACCENT, REAL_INK, onPick = ::oracleSwitchWorld),
                 LinearLayout.LayoutParams(0, -2, 1f))
-            row.addView(worldChip("FIFA virtuel", "fifa", VIRTUAL_ACCENT, VIRTUAL_INK, onPick = ::oracleSwitchWorld),
+            row.addView(worldChip("FIFA", "fifa", VIRTUAL_ACCENT, VIRTUAL_INK, onPick = ::oracleSwitchWorld),
                 LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(4) })
-            row.addView(worldChip("PES virtuel", "pes", PES_ACCENT, PES_INK, onPick = ::oracleSwitchWorld),
+            row.addView(worldChip("PES", "pes", PES_ACCENT, PES_INK, onPick = ::oracleSwitchWorld),
+                LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(4) })
+            row.addView(worldChip("SEGA", "sega", SEGA_ACCENT, SEGA_INK, onPick = ::oracleSwitchWorld),
                 LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(4) })
             dock.addView(row)
             dock.visibility = View.VISIBLE
@@ -1615,12 +1641,11 @@ class MainActivity : ComponentActivity() {
     /** Lecture du flux du monde actif ; seule la dernière réponse s'applique. */
     private fun loadOracleFeed() {
         val token = ++oracleLoadToken
-        val endpoint = feedEndpoint()
         val world = feedWorld
         val generation = contentGeneration
         oracleStatusLabel?.text = "Lecture du flux…"
         executor.execute {
-            val result = runCatching { api.get(endpoint) }
+            val result = runCatching { feedResult(world) }
                 .getOrElse { ApiResult(false, 0, "", it.message ?: "Erreur réseau") }
             mainHandler.post {
                 if (token != oracleLoadToken || generation != contentGeneration ||
@@ -1850,6 +1875,7 @@ class MainActivity : ComponentActivity() {
         val match = oraclePicks.getOrNull(index) ?: return
         val realWorld = match.optBoolean("REAL")
         val pesWorld = match.optBoolean("PES")
+        val segaWorld = match.optBoolean("SEGA")
         val status = matchStatus(match)
         val home = match.optString("O1", "Domicile")
         val away = match.optString("O2", "Extérieur")
@@ -1919,7 +1945,10 @@ class MainActivity : ComponentActivity() {
         }.apply { contentDescription = "Match précédent" }, LinearLayout.LayoutParams(dp(48), dp(48)))
         actions.addView(actionButton(if (nexusUi) "Lecture Nexus" else "Lecture Oracle") { showOracleMatch(match) },
             LinearLayout.LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(6) })
-        if (!pesWorld) {
+        if (segaWorld) {
+            actions.addView(secondaryButton("Analyser") { showSegaMatchDetail(match, includePrediction = true) },
+                LinearLayout.LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(6) })
+        } else if (!pesWorld) {
             actions.addView(secondaryButton("Analyser") {
                 if (realWorld) showRealMatchDetail(match, includePrediction = true) else requestMatchAnalysis(match)
             }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(6) })
@@ -1933,6 +1962,7 @@ class MainActivity : ComponentActivity() {
     private fun oracleSettingsText(): String {
         val s = lastCouponSettings
         val count = s.optInt("count", 3).coerceIn(1, 10)
+        if (isSegaWorld()) return "$count match${if (count > 1) "s" else ""} · SEGA Football — Réglages ›"
         val risk = when (s.optInt("risk_threshold", 55)) {
             70 -> "Super Safe 70 %"
             40 -> "Agressif 40 %"
@@ -1944,6 +1974,25 @@ class MainActivity : ComponentActivity() {
 
     /** L'orbe reprend les derniers réglages du générateur, validés comme le formulaire. */
     private fun oracleGenerate() {
+        if (isSegaWorld()) {
+            val s = lastCouponSettings
+            val payload = JSONObject()
+                .put("world", "sega")
+                .put("count", s.optInt("count", 3).coerceIn(1, 10))
+                .put("market", s.optString("market"))
+                .put("auto_type", s.optString("auto_type"))
+                .put("sega_groups", s.optJSONArray("sega_groups") ?: JSONArray())
+            val generation = contentGeneration
+            val orbit = oracleOrbit
+            val launch = {
+                if (generation == contentGeneration && currentRoute == "oracle") {
+                    lastCouponSettings = JSONObject(payload.toString())
+                    generateSegaCoupon(payload)
+                }
+            }
+            if (orbit == null) launch() else orbit.charge(launch)
+            return
+        }
         if (!hasSession()) {
             showLogin("Connectez-vous pour générer un coupon.")
             return
@@ -1991,6 +2040,7 @@ class MainActivity : ComponentActivity() {
         showPullHint(0f)
         val realWorld = match.optBoolean("REAL")
         val pesWorld = match.optBoolean("PES")
+        val segaWorld = match.optBoolean("SEGA")
         val status = matchStatus(match)
         val home = match.optString("O1", "Domicile")
         val away = match.optString("O2", "Extérieur")
@@ -2010,7 +2060,7 @@ class MainActivity : ComponentActivity() {
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
         })
-        leagueRow.addView(worldPill(realWorld, pesWorld), LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
+        leagueRow.addView(worldPill(realWorld, pesWorld, segaWorld), LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
         hero.addView(leagueRow, fullWidth())
 
         fun side(name: String, url: String): LinearLayout = LinearLayout(this).apply {
@@ -2074,6 +2124,12 @@ class MainActivity : ComponentActivity() {
         }
 
         when {
+            segaWorld -> {
+                val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                actions.addView(actionButton("Pronostic IA →") { showSegaMatchDetail(match, includePrediction = true) }, LinearLayout.LayoutParams(0, dp(48), 1f))
+                actions.addView(secondaryButton("Détails") { showSegaMatchDetail(match, includePrediction = false) }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(8) })
+                content.addView(actions, fullWidth().also { it.topMargin = dp(12) })
+            }
             pesWorld -> content.addView(label("Cotes du flux · probabilités Solana PES dans le coupon.", 12f, MUTED).withMargin(top = 12))
             realWorld -> {
                 val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -2096,6 +2152,7 @@ class MainActivity : ComponentActivity() {
         val status = matchStatus(match)
         val realWorld = match.optBoolean("REAL")
         val pesWorld = match.optBoolean("PES")
+        val segaWorld = match.optBoolean("SEGA")
         val home = match.optString("O1", "Domicile")
         val away = match.optString("O2", "Extérieur")
         val league = leagueOf(match)
@@ -2142,7 +2199,7 @@ class MainActivity : ComponentActivity() {
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
         }, LinearLayout.LayoutParams(0, -2, 1f))
-        head.addView(worldPill(realWorld, pesWorld), LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
+        head.addView(worldPill(realWorld, pesWorld, segaWorld), LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
         card.addView(head)
 
         val score = feedScoreText(match, status)
@@ -2217,7 +2274,8 @@ class MainActivity : ComponentActivity() {
         addWorldSwitch()
         content.addView(label("Chargement du flux…", 14f, MUTED).withMargin(top = 14))
         val generation = contentGeneration
-        request("Chargement des matchs…", { api.get(feedEndpoint()) }) { result ->
+        val loadWorld = feedWorld
+        request("Chargement des matchs…", { feedResult(loadWorld) }) { result ->
             if (generation != contentGeneration) return@request
             val json = result.jsonOrNull()
             if (!result.ok || json == null || !json.optBoolean("Success")) {
@@ -2274,8 +2332,9 @@ class MainActivity : ComponentActivity() {
         realFeedComposeView?.setRefreshing(true)
         feedStatusLabel?.text = "Actualisation…"
         val generation = contentGeneration
+        val refreshWorld = feedWorld
         executor.execute {
-            val result = runCatching { api.get(feedEndpoint()) }
+            val result = runCatching { feedResult(refreshWorld) }
                 .getOrElse { ApiResult(false, 0, "", it.message ?: "Erreur réseau") }
             mainHandler.post {
                 feedSilentInFlight = false
@@ -2622,6 +2681,41 @@ class MainActivity : ComponentActivity() {
         }
         feedLeagueLogos = logos
         content.addView(filterButton { openFilterSheet(sports, leagues) }, fullWidth().also { it.topMargin = dp(10); it.bottomMargin = dp(8) })
+        if (feedWorld == "sega") {
+            val tabs = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(dp(4), dp(4), dp(4), dp(4))
+                background = softBox(999)
+            }
+            val specs = listOf(0 to "Tous", 1 to "En direct", 2 to "À venir")
+            val tabViews = ArrayList<TextView>()
+            fun paintTabs() {
+                specs.forEachIndexed { index, (value, text) ->
+                    val on = feedStatusFilter == value
+                    val view = tabViews.getOrNull(index) ?: return@forEachIndexed
+                    view.text = text
+                    view.setTextColor(if (on) SEGA_INK else MUTED)
+                    view.background = if (on) roundedFill(SEGA_ACCENT, 999) else GradientDrawable()
+                }
+            }
+            specs.forEachIndexed { index, (value, text) ->
+                val view = label(text, 12f, MUTED, bold = true).apply {
+                    gravity = Gravity.CENTER
+                    setPadding(dp(6), dp(9), dp(6), dp(9))
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener {
+                        feedStatusFilter = value
+                        paintTabs()
+                        feedRenderList?.invoke()
+                    }
+                }
+                tabViews.add(view)
+                tabs.addView(view, LinearLayout.LayoutParams(0, -2, 1f).apply { if (index > 0) leftMargin = dp(4) })
+            }
+            paintTabs()
+            content.addView(tabs, fullWidth().also { it.bottomMargin = dp(8) })
+        }
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         content.addView(list, fullWidth())
         // La cascade ne joue qu'à l'ouverture de l'écran : un simple filtre,
@@ -2677,7 +2771,11 @@ class MainActivity : ComponentActivity() {
                     list.addView(card, fullWidth().also { it.bottomMargin = dp(11) })
                 }
             }
-            if (filtered.isEmpty()) list.addView(messageCard("Aucun match ne correspond aux filtres."))
+            if (filtered.isEmpty()) list.addView(messageCard(
+                if (feedWorld == "sega") {
+                    if (matches.length() == 0) SegaEngine.NO_GAMES_MESSAGE else "Aucun match dans ce filtre."
+                } else "Aucun match ne correspond aux filtres."
+            ))
             if (filtered.isEmpty()) tutorialAnchors.remove("feed.card")
             else tutorialAnchors["feed.card"] = list.getChildAt(0)
         }
@@ -3067,9 +3165,11 @@ class MainActivity : ComponentActivity() {
         // pastille RÉEL / VIRTUEL rappellent le monde dont vient le match.
         val realWorld = match.optBoolean("REAL")
         val pesWorld = match.optBoolean("PES")
+        val segaWorld = match.optBoolean("SEGA")
         val card = cardColumn().apply {
             background = worldCardBackground(
                 when {
+                    segaWorld -> SEGA_ACCENT
                     realWorld -> REAL_ACCENT
                     pesWorld -> PES_ACCENT
                     else -> VIRTUAL_ACCENT
@@ -3089,7 +3189,7 @@ class MainActivity : ComponentActivity() {
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
         }, LinearLayout.LayoutParams(0, -2, 1f))
-        leagueRow.addView(worldPill(realWorld, pesWorld), LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
+        leagueRow.addView(worldPill(realWorld, pesWorld, segaWorld), LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
         leagueRow.addView(statusPill(status), LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
         card.addView(leagueRow)
         card.addView(label(kickoff(match.optLong("S", 0)), 10f, MUTED).withMargin(top = 3))
@@ -3138,7 +3238,50 @@ class MainActivity : ComponentActivity() {
             card.addView(oddsRow, fullWidth())
         }
 
-        if (pesWorld) {
+        if (segaWorld) {
+            val markets = match.optJSONArray("SEGAMARKETS") ?: JSONArray()
+            var totalOutcomes = 0
+            for (mi in 0 until markets.length()) {
+                totalOutcomes += markets.optJSONObject(mi)?.optJSONArray("outcomes")?.length() ?: 0
+            }
+            if (totalOutcomes > 0) {
+                val marketsBox = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    visibility = View.GONE
+                }
+                for (mi in 0 until markets.length()) {
+                    val market = markets.optJSONObject(mi) ?: continue
+                    val outcomes = market.optJSONArray("outcomes") ?: continue
+                    if (outcomes.length() == 0) continue
+                    marketsBox.addView(label(market.optString("name").uppercase(java.util.Locale.FRENCH), 9f, MUTED, bold = true)
+                        .withMargin(top = 8, bottom = 2))
+                    for (oi in 0 until outcomes.length()) {
+                        val outcome = outcomes.optJSONObject(oi) ?: continue
+                        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+                        row.addView(label(outcome.optString("label"), 12f, WHITE), LinearLayout.LayoutParams(0, -2, 1f))
+                        row.addView(label(if (outcome.optBoolean("blocked", false)) "—" else outcome.optString("odd"), 12f, SEGA_ACCENT, bold = true))
+                        marketsBox.addView(row, fullWidth().also { it.topMargin = dp(3) })
+                    }
+                }
+                val toggle = label("$totalOutcomes paris disponibles ▼", 11f, SEGA_ACCENT, bold = true).apply {
+                    setPadding(0, dp(9), 0, 0)
+                    isClickable = true
+                    setOnClickListener {
+                        val show = marketsBox.visibility != View.VISIBLE
+                        marketsBox.visibility = if (show) View.VISIBLE else View.GONE
+                        text = "$totalOutcomes paris disponibles ${if (show) "▲" else "▼"}"
+                    }
+                }
+                card.addView(toggle, fullWidth())
+                card.addView(marketsBox, fullWidth())
+            }
+            val cardActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            cardActions.addView(actionButton("Pronostic IA →") { showSegaMatchDetail(match, includePrediction = true) },
+                LinearLayout.LayoutParams(0, dp(48), 1f))
+            cardActions.addView(secondaryButton("Détails") { showSegaMatchDetail(match, includePrediction = false) },
+                LinearLayout.LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(8) })
+            card.addView(cardActions, fullWidth().also { it.topMargin = dp(11) })
+        } else if (pesWorld) {
             val cardActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             cardActions.addView(actionButton("Analyser ce match") { showPesMatchDetail(match, includePrediction = true) },
                 LinearLayout.LayoutParams(0, dp(48), 1f))
@@ -3165,11 +3308,13 @@ class MainActivity : ComponentActivity() {
         card.isClickable = true
         card.isFocusable = true
         card.contentDescription = "Match $home contre $away, $league, $status, " +
-            (if (pesWorld) "PES virtuel. Analyser avec Solana PES ou ouvrir le détail."
+            (if (segaWorld) "SEGA Football. Ouvrir le pronostic IA ou les détails."
+            else if (pesWorld) "PES virtuel. Analyser avec Solana PES ou ouvrir le détail."
             else if (realWorld) "football réel. Analyser avec CALIBRE ou ouvrir le direct et les statistiques."
             else "FIFA virtuel. Analyser ou ouvrir le détail.")
         card.setOnClickListener {
             when {
+                segaWorld -> showSegaMatchDetail(match, includePrediction = false)
                 realWorld -> showRealMatchDetail(match, includePrediction = false)
                 pesWorld -> showPesMatchDetail(match, includePrediction = false)
                 else -> showMatchDetail(match)
@@ -3211,9 +3356,10 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Pastille du monde, à côté du statut : lime pour le réel, violet pour le virtuel. */
-    private fun worldPill(realWorld: Boolean, pesWorld: Boolean = false): TextView =
-        label(if (realWorld) "RÉEL" else if (pesWorld) "PES" else "VIRTUEL", 9f,
+    private fun worldPill(realWorld: Boolean, pesWorld: Boolean = false, segaWorld: Boolean = false): TextView =
+        label(if (segaWorld) "SEGA" else if (realWorld) "RÉEL" else if (pesWorld) "PES" else "VIRTUEL", 9f,
             when {
+                segaWorld -> SEGA_INK
                 realWorld -> REAL_INK
                 pesWorld -> PES_INK
                 else -> palette.accentPillText
@@ -3221,6 +3367,7 @@ class MainActivity : ComponentActivity() {
             setPadding(dp(7), dp(4), dp(7), dp(4))
             background = pillBackground(
                 when {
+                    segaWorld -> SEGA_ACCENT
                     realWorld -> REAL_ACCENT
                     pesWorld -> PES_ACCENT
                     else -> SOFT_PURPLE
@@ -3264,6 +3411,368 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private var segaDetailMatch: JSONObject? = null
+
+    private fun showSegaMatchDetail(match: JSONObject, includePrediction: Boolean = true) {
+        val id = match.optString("I")
+        if (id.isBlank()) return
+        segaDetailMatch = match
+        noteScreen("sega:$id:${if (includePrediction) "prediction" else "details"}") {
+            showSegaMatchDetail(match, includePrediction)
+        }
+        clearContent()
+        showPullHint(0f)
+        renderSegaHeader(match)
+        if (!includePrediction) {
+            renderSegaMarkets(match)
+            content.addView(actionButton("Pronostic IA →") { showSegaMatchDetail(match, includePrediction = true) },
+                fullWidth().also { it.topMargin = dp(10) })
+            content.addView(secondaryButton("Retour") { restorePreviousScreen() },
+                fullWidth().also { it.topMargin = dp(8) })
+            return
+        }
+        val loading = label("Lecture du pronostic SEGA…", 13f, MUTED).withMargin(top = 12)
+        content.addView(loading)
+        val generation = contentGeneration
+        executor.execute {
+            val result = SegaEngine.fetchPrediction(match)
+            mainHandler.post {
+                if (generation != contentGeneration) return@post
+                loading.visibility = View.GONE
+                if (result.data != null) {
+                    renderSegaPrediction(match, result.data)
+                } else {
+                    content.addView(messageCard(result.error ?: SegaEngine.ORACLE_MATCH_ERROR),
+                        fullWidth().also { it.topMargin = dp(8) })
+                }
+                renderSegaMarkets(match)
+                content.addView(secondaryButton("Retour") { restorePreviousScreen() },
+                    fullWidth().also { it.topMargin = dp(10) })
+            }
+        }
+    }
+
+    private fun renderSegaHeader(match: JSONObject) {
+        val league = leagueOf(match)
+        val status = matchStatus(match)
+        val home = match.optString("O1", "Domicile")
+        val away = match.optString("O2", "Extérieur")
+        sectionTitle("Fiche du match", "$league · SEGA Football")
+        val hero = cardColumn().apply { background = worldCardBackground(SEGA_ACCENT) }
+        val leagueRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        leagueRow.addView(logoView(feedLogoUrl(match, "CHIMG", "LI", "logo_leagues"), league, 20), LinearLayout.LayoutParams(dp(20), dp(20)))
+        leagueRow.addView(label(league.uppercase(java.util.Locale.FRENCH), 10f, MUTED, bold = true).apply {
+            setPadding(dp(6), 0, 0, 0)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        leagueRow.addView(worldPill(false, false, true), LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
+        leagueRow.addView(statusPill(status), LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
+        hero.addView(leagueRow)
+        val timing = listOf(kickoff(match.optLong("S", 0)), match.optString("SEGASTATUS")).filter(String::isNotBlank).joinToString(" · ")
+        if (timing.isNotBlank()) hero.addView(label(timing, 10f, MUTED).withMargin(top = 3))
+        val scoreline = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        scoreline.addView(teamBlock(home, feedLogoUrl(match, "O1IMG", "O1I", "logo_teams"), awaySide = false), LinearLayout.LayoutParams(0, -2, 1f))
+        scoreline.addView(label(feedScoreText(match, status), 15f, WHITE, bold = true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(7), dp(10), dp(7))
+            background = roundedFill(SEGA_ACCENT, 10)
+        }, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6); rightMargin = dp(6) })
+        scoreline.addView(teamBlock(away, feedLogoUrl(match, "O2IMG", "O2I", "logo_teams"), awaySide = true), LinearLayout.LayoutParams(0, -2, 1f))
+        hero.addView(scoreline, fullWidth().also { it.topMargin = dp(11); it.bottomMargin = dp(6) })
+        val odds = oddsMap(match)
+        if (odds.isNotEmpty()) {
+            val oddsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            listOf(1 to "1", 2 to "X", 3 to "2").forEachIndexed { index, entry ->
+                oddsRow.addView(label("${entry.second}   ${odds[entry.first] ?: "—"}", 11f, WHITE, bold = true).apply {
+                    gravity = Gravity.CENTER
+                    setPadding(dp(6), dp(8), dp(6), dp(8))
+                    background = softBox(9)
+                }, LinearLayout.LayoutParams(0, -2, 1f).apply { if (index > 0) leftMargin = dp(6) })
+            }
+            hero.addView(oddsRow, fullWidth().also { it.bottomMargin = dp(4) })
+        }
+        content.addView(hero, fullWidth().also { it.bottomMargin = dp(4) })
+    }
+
+    private fun segaSectionCard(index: String, title: String): LinearLayout {
+        val card = cardColumn()
+        card.addView(label("$index · ${title.uppercase(java.util.Locale.FRENCH)}", 11f, SEGA_ACCENT, bold = true).apply { letterSpacing = 0.1f })
+        content.addView(card, fullWidth().also { it.topMargin = dp(8) })
+        return card
+    }
+
+    private fun segaMeterRow(card: LinearLayout, name: String, value: Double, odd: Double? = null) {
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        row.addView(label(name, 13f, WHITE), LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(label(SegaEngine.pct(value), 13f, WHITE, bold = true).apply { fontFeatureSettings = "tnum" })
+        card.addView(row, fullWidth().also { it.topMargin = dp(6) })
+        if (odd != null && odd > 0) {
+            val edge = Math.round((value * odd - 1.0) * 100).toInt()
+            card.addView(label(
+                "Cote ${SegaEngine.fixed2(odd)} · Valeur ${if (edge >= 0) "+" else ""}$edge %",
+                10f, if (value * odd > 1.0) SEGA_ACCENT else MUTED
+            ).withMargin(top = 1))
+        }
+    }
+
+    private fun renderSegaPrediction(match: JSONObject, data: JSONObject) {
+        val model = data.optJSONObject("model") ?: return
+        val pr = data.optJSONObject("prediction") ?: return
+        val home = match.optString("O1", "Domicile")
+        val away = match.optString("O2", "Extérieur")
+        val odds = oddsMap(match)
+        val expected = pr.optJSONObject("expectedGoals")
+        val homeXg = expected?.optDouble("home", 0.0) ?: 0.0
+        val awayXg = expected?.optDouble("away", 0.0) ?: 0.0
+        val topScores = pr.optJSONArray("topScores") ?: JSONArray()
+        val topScore = topScores.optJSONObject(0)?.optString("score")?.replace(":", " - ") ?: "—"
+        val confidence = pr.optDouble("confidence", 0.0)
+
+        val verdict = cardColumn().apply { background = worldCardBackground(SEGA_ACCENT) }
+        verdict.addView(label("VERDICT DU MODÈLE", 10f, SEGA_ACCENT, bold = true).apply { letterSpacing = 0.16f })
+        verdict.addView(label(SegaEngine.pickLabel(pr.optString("pick"), home, away), 22f, WHITE, bold = true).withMargin(top = 6))
+        verdict.addView(label("Score le plus probable $topScore · Buts attendus ${SegaEngine.fixed2(homeXg)} — ${SegaEngine.fixed2(awayXg)}", 12f, MUTED).withMargin(top = 5))
+        verdict.addView(label("Confiance ${SegaEngine.pct(confidence)}", 13f, SEGA_ACCENT, bold = true).withMargin(top = 8))
+        content.addView(verdict, fullWidth().also { it.topMargin = dp(10) })
+
+        // 01 Probabilités
+        val probs = pr.optJSONObject("probabilities")
+        val markets = pr.optJSONObject("markets")
+        val card01 = segaSectionCard("01", "Probabilités 1 · X · 2")
+        if (probs != null) {
+            segaMeterRow(card01, "1 — $home", probs.optDouble("home", 0.0), odds[1]?.toDoubleOrNull())
+            segaMeterRow(card01, "X — Nul", probs.optDouble("draw", 0.0), odds[2]?.toDoubleOrNull())
+            segaMeterRow(card01, "2 — $away", probs.optDouble("away", 0.0), odds[3]?.toDoubleOrNull())
+        }
+        markets?.optJSONObject("doubleChance")?.let { dc ->
+            card01.addView(label("DOUBLE CHANCE", 9f, MUTED, bold = true).withMargin(top = 12, bottom = 2))
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            listOf("1X" to dc.optDouble("homeOrDraw", 0.0), "12" to dc.optDouble("homeOrAway", 0.0), "X2" to dc.optDouble("drawOrAway", 0.0))
+                .forEachIndexed { i, (name, value) ->
+                    val cell = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        gravity = Gravity.CENTER
+                        setPadding(dp(4), dp(8), dp(4), dp(8))
+                        background = softBox(10)
+                    }
+                    cell.addView(label(name, 9f, MUTED, bold = true))
+                    cell.addView(label(SegaEngine.pct(value), 13f, WHITE, bold = true).withMargin(top = 2))
+                    row.addView(cell, LinearLayout.LayoutParams(0, -2, 1f).apply { if (i > 0) leftMargin = dp(6) })
+                }
+            card01.addView(row, fullWidth().also { it.topMargin = dp(4) })
+        }
+
+        // 02 Buts
+        val card02 = segaSectionCard("02", "Buts")
+        val overUnder = pr.optJSONArray("overUnder") ?: JSONArray()
+        for (i in 0 until overUnder.length()) {
+            val row = overUnder.optJSONObject(i) ?: continue
+            val line = row.optDouble("line", 0.0)
+            val over = row.optDouble("over", 0.0)
+            val under = row.optDouble("under", 1.0 - over)
+            val lineRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            lineRow.addView(label("Total ${SegaEngine.fixed1(line)}", 13f, WHITE, bold = true), LinearLayout.LayoutParams(0, -2, 1f))
+            lineRow.addView(label("plus ${SegaEngine.pct(over)} · moins ${SegaEngine.pct(under)}", 11f, MUTED))
+            card02.addView(lineRow, fullWidth().also { it.topMargin = dp(6) })
+        }
+        val btts = pr.optDouble("bothTeamsScore", 0.0)
+        segaMeterRow(card02, "Les deux marquent — oui", btts)
+        segaMeterRow(card02, "Les deux marquent — non", 1.0 - btts)
+        markets?.optJSONObject("parity")?.let { parity ->
+            segaMeterRow(card02, "Pair", parity.optDouble("even", 0.0))
+            segaMeterRow(card02, "Impair", parity.optDouble("odd", 0.0))
+        }
+
+        // 03 Totaux par équipe
+        val teamTotals = markets?.optJSONObject("teamTotals")
+        val allowedTotals = setOf(0.5, 1.5, 2.5)
+        fun totalRows(team: String, arr: JSONArray?): List<Triple<String, Double, JSONObject>> {
+            val result = ArrayList<Triple<String, Double, JSONObject>>()
+            if (arr == null) return result
+            for (i in 0 until arr.length()) {
+                val row = arr.optJSONObject(i) ?: continue
+                val line = row.optDouble("line", -1.0)
+                if (allowedTotals.any { kotlin.math.abs(it - line) < 0.001 }) result.add(Triple(team, line, row))
+            }
+            return result
+        }
+        val teamRows = totalRows(home, teamTotals?.optJSONArray("home")) + totalRows(away, teamTotals?.optJSONArray("away"))
+        if (teamRows.isNotEmpty()) {
+            val card03 = segaSectionCard("03", "Totaux par équipe")
+            for ((team, line, row) in teamRows) {
+                val lineRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+                lineRow.addView(label("$team · ${SegaEngine.fixed1(line)}", 12f, WHITE), LinearLayout.LayoutParams(0, -2, 1f))
+                lineRow.addView(label("plus ${SegaEngine.pct(row.optDouble("over", 0.0))} · moins ${SegaEngine.pct(row.optDouble("under", 0.0))}", 11f, MUTED))
+                card03.addView(lineRow, fullWidth().also { it.topMargin = dp(5) })
+            }
+        }
+
+        // 04 Handicaps
+        val handicaps = markets?.optJSONObject("handicaps")
+        if (handicaps != null) {
+            val card04 = segaSectionCard("04", "Handicaps")
+            val homeRows = handicaps.optJSONArray("home")
+            val awayRows = handicaps.optJSONArray("away")
+            fun findLine(rows: JSONArray?, target: Double): JSONObject? {
+                if (rows == null) return null
+                for (i in 0 until rows.length()) {
+                    val row = rows.optJSONObject(i) ?: continue
+                    if (kotlin.math.abs(row.optDouble("line", 9999.0) - target) < 0.001) return row
+                }
+                return null
+            }
+            val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            head.addView(label("LIGNE", 9f, MUTED, bold = true), LinearLayout.LayoutParams(0, -2, 1f))
+            head.addView(label(home.uppercase(java.util.Locale.FRENCH), 9f, MUTED, bold = true).apply {
+                maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(0, -2, 1f).also { it.gravity = Gravity.RIGHT })
+            head.addView(label(away.uppercase(java.util.Locale.FRENCH), 9f, MUTED, bold = true).apply {
+                maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(0, -2, 1f).also { it.gravity = Gravity.RIGHT })
+            card04.addView(head, fullWidth().also { it.topMargin = dp(4) })
+            listOf(-1.5, -0.5, 0.5, 1.5).forEach { line ->
+                val hRow = findLine(homeRows, line)
+                val aRow = findLine(awayRows, line)
+                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+                row.addView(label(if (line > 0) "+${SegaEngine.oddText(line)}" else SegaEngine.oddText(line), 12f, WHITE, bold = true), LinearLayout.LayoutParams(0, -2, 1f))
+                row.addView(label(hRow?.let { SegaEngine.pct(it.optDouble("win", 0.0)) } ?: "—", 12f, WHITE), LinearLayout.LayoutParams(0, -2, 1f).also { it.gravity = Gravity.RIGHT })
+                row.addView(label(aRow?.let { SegaEngine.pct(it.optDouble("win", 0.0)) } ?: "—", 12f, WHITE), LinearLayout.LayoutParams(0, -2, 1f).also { it.gravity = Gravity.RIGHT })
+                card04.addView(row, fullWidth().also { it.topMargin = dp(5) })
+            }
+        }
+
+        // 05 Scores exacts
+        val card05 = segaSectionCard("05", "Scores exacts")
+        if (topScores.length() > 0) {
+            val topRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for (i in 0 until minOf(5, topScores.length())) {
+                val s = topScores.optJSONObject(i) ?: continue
+                val cell = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
+                    setPadding(dp(2), dp(7), dp(2), dp(7))
+                    background = softBox(9)
+                }
+                cell.addView(label(s.optString("score").replace(":", "-"), 12f, WHITE, bold = true))
+                cell.addView(label(SegaEngine.pct(s.optDouble("p", 0.0)), 10f, MUTED))
+                topRow.addView(cell, LinearLayout.LayoutParams(0, -2, 1f).apply { if (i > 0) leftMargin = dp(4) })
+            }
+            card05.addView(topRow, fullWidth().also { it.topMargin = dp(6) })
+        }
+        val dist = pr.optJSONArray("scoreDistribution")
+        if (dist != null && dist.length() > 0) {
+            card05.addView(label("MATRICE DOMICILE · EXTÉRIEUR", 9f, MUTED, bold = true).withMargin(top = 12, bottom = 4))
+            val grid = Array(6) { Array(6) { 0.0 } }
+            var maxP = 0.0
+            for (i in 0 until dist.length()) {
+                val cell = dist.optJSONObject(i) ?: continue
+                val h = cell.optInt("home", -1)
+                val a = cell.optInt("away", -1)
+                if (h in 0..5 && a in 0..5) {
+                    val p = cell.optDouble("p", 0.0)
+                    grid[h][a] = p
+                    if (p > maxP) maxP = p
+                }
+            }
+            for (h in 0..5) {
+                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+                row.addView(label("$h", 10f, MUTED, bold = true), LinearLayout.LayoutParams(dp(16), -2))
+                for (a in 0..5) {
+                    val p = grid[h][a]
+                    val alpha = if (maxP <= 0.0) 0.0 else 0.06 + 0.5 * (p / maxP)
+                    val cell = label(SegaEngine.pctInt(p).toString(), 9f, if (alpha > 0.3) WHITE else MUTED, bold = alpha > 0.3).apply {
+                        gravity = Gravity.CENTER
+                        setPadding(dp(1), dp(4), dp(1), dp(4))
+                        background = roundedFill(Color.argb((alpha * 255).toInt(), 0, 125, 243), 6)
+                    }
+                    row.addView(cell, LinearLayout.LayoutParams(0, -2, 1f).apply { if (a > 0) leftMargin = dp(2) })
+                }
+                card05.addView(row, fullWidth().also { it.topMargin = dp(3) })
+            }
+        }
+
+        // 06 Mi-temps
+        val firstHalf = SegaEngine.firstHalfScores(pr, 2)
+        if (firstHalf.isNotEmpty()) {
+            val card06 = segaSectionCard("06", "Mi-temps scores exacts")
+            for ((score, p) in firstHalf) {
+                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+                row.addView(label(score.replace(":", " - "), 14f, WHITE, bold = true), LinearLayout.LayoutParams(0, -2, 1f))
+                row.addView(label(SegaEngine.pct(p), 12f, MUTED))
+                card06.addView(row, fullWidth().also { it.topMargin = dp(5) })
+            }
+            card06.addView(label("Estimation à partir des buts attendus et de la forme récente (45 % du match).", 10f, MUTED).withMargin(top = 6))
+        }
+
+        // 07 Forme & confrontations
+        val form = pr.optJSONObject("form")
+        val h2h = pr.optJSONObject("h2h")
+        if (form != null || h2h != null) {
+            val card07 = segaSectionCard("07", "Forme & confrontations")
+            fun formText(raw: String?): String = raw.orEmpty().map {
+                when (it) { 'W' -> "V"; 'L' -> "D"; 'D' -> "N"; else -> it.toString() }
+            }.joinToString(" ")
+            if (form != null) {
+                val homeForm = form.optString("home")
+                val awayForm = form.optString("away")
+                if (homeForm.isNotBlank()) card07.addView(label("$home · ${formText(homeForm).ifBlank { "—" }}", 12f, WHITE).withMargin(top = 5))
+                if (awayForm.isNotBlank()) card07.addView(label("$away · ${formText(awayForm).ifBlank { "—" }}", 12f, WHITE).withMargin(top = 5))
+            }
+            if (h2h != null) {
+                card07.addView(label(
+                    "Confrontations · ${h2h.optInt("played", 0)} joués · ${h2h.optInt("homeWins", 0)} victoires $home · ${h2h.optInt("draws", 0)} nuls · ${h2h.optInt("awayWins", 0)} victoires $away",
+                    11f, MUTED).withMargin(top = 8))
+            }
+        }
+
+        // 08 Le modèle
+        val card08 = segaSectionCard("08", "Le modèle")
+        card08.addView(label(
+            listOf(
+                model.optString("league"),
+                "${model.optLong("matches", 0)} matchs",
+                "${model.optString("from")} → ${model.optString("to")}",
+                "moy. ${SegaEngine.fixed2(model.optDouble("avgGoals", 0.0))} buts"
+            ).filter(String::isNotBlank).joinToString(" · "),
+            12f, WHITE).withMargin(top = 5))
+        val backtest = model.optJSONObject("backtest")
+        if (backtest != null) {
+            card08.addView(label(
+                "Backtest · ${backtest.optInt("tested", 0)} testés · précision ${SegaEngine.pct(backtest.optDouble("accuracy", 0.0))} · logloss ${SegaEngine.fixed3(backtest.optDouble("logloss", 0.0))} · référence ${SegaEngine.fixed3(backtest.optDouble("baseline", 0.0))}",
+                11f, MUTED).withMargin(top = 5))
+        }
+        val coverage = model.optJSONObject("marketCoverage")
+        if (coverage != null) {
+            val supported = coverage.optJSONArray("supported")?.let { arr -> (0 until arr.length()).joinToString(", ") { arr.optString(it) } }.orEmpty()
+            val notSupported = coverage.optJSONArray("notSupported")?.let { arr -> (0 until arr.length()).joinToString(", ") { arr.optString(it) } }.orEmpty()
+            if (supported.isNotBlank()) card08.addView(label("Marchés couverts · $supported", 10f, MUTED).withMargin(top = 5))
+            if (notSupported.isNotBlank()) card08.addView(label("Non couverts · $notSupported", 10f, MUTED).withMargin(top = 3))
+        }
+        card08.addView(label("Modèle SEGA · probabilités indicatives, sans garantie de résultat.", 10f, MUTED).withMargin(top = 6))
+    }
+
+    private fun renderSegaMarkets(match: JSONObject) {
+        val markets = match.optJSONArray("SEGAMARKETS") ?: return
+        if (markets.length() == 0) return
+        content.addView(realSectionTitle("Cotes du flux"))
+        for (mi in 0 until markets.length()) {
+            val market = markets.optJSONObject(mi) ?: continue
+            val outcomes = market.optJSONArray("outcomes") ?: continue
+            if (outcomes.length() == 0) continue
+            val card = cardColumn()
+            card.addView(label(market.optString("name"), 12f, WHITE, bold = true))
+            for (oi in 0 until outcomes.length()) {
+                val outcome = outcomes.optJSONObject(oi) ?: continue
+                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+                row.addView(label(outcome.optString("label"), 11f, MUTED), LinearLayout.LayoutParams(0, -2, 1f))
+                row.addView(label("cote ${if (outcome.optBoolean("blocked", false)) "—" else outcome.optString("odd")}", 11f, WHITE, bold = true))
+                card.addView(row, fullWidth().also { it.topMargin = dp(5) })
+            }
+            content.addView(card, fullWidth().also { it.bottomMargin = dp(6) })
+        }
+    }
+
     private fun feedLogoUrl(match: JSONObject, fileKey: String, idKey: String?, folder: String): String {
         val raw = when (val value = match.opt(fileKey)) {
             is JSONArray -> value.optString(0)
@@ -3272,7 +3781,7 @@ class MainActivity : ComponentActivity() {
         }
         val direct = raw.takeIf { it.startsWith("https://", true) || it.startsWith("http://", true) }
             ?.let { runCatching { URL(it).host.lowercase(java.util.Locale.ROOT) to it }.getOrNull() }
-        if (direct != null && direct.first in setOf("fifaretrone.onrender.com", "888starz.bet", "www.888starz.bet", "logo-shield-buddy.lovable.app")) return direct.second
+        if (direct != null && direct.first in setOf("fifaretrone.onrender.com", "888starz.bet", "www.888starz.bet", "logo-shield-buddy.lovable.app", "v3.traincdn.com")) return direct.second
         var file = raw.replace('\\', '/').substringAfterLast('/').takeIf { it.matches(Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")) }
         if (file.isNullOrBlank() && idKey != null) {
             val id = match.optString(idKey).takeIf { it.matches(Regex("[1-9][0-9]{0,11}")) }
@@ -3372,7 +3881,7 @@ class MainActivity : ComponentActivity() {
     private fun downloadLogo(value: String): android.graphics.Bitmap? = runCatching<Bitmap?> {
         val target = if (value.startsWith("/")) URL(SERVER_ORIGIN.trimEnd('/') + value) else URL(value)
         val host = target.host.lowercase(java.util.Locale.ROOT)
-        require(host == "fifaretrone.onrender.com" || host == "logo-shield-buddy.lovable.app" || host == "888starz.bet" || host == "www.888starz.bet")
+        require(host == "fifaretrone.onrender.com" || host == "logo-shield-buddy.lovable.app" || host == "888starz.bet" || host == "www.888starz.bet" || host == "v3.traincdn.com")
         val connection = (target.openConnection() as HttpURLConnection).apply { connectTimeout = 1500; readTimeout = 2500; instanceFollowRedirects = true; setRequestProperty("User-Agent", "ORACXPRED-Android/1.3"); setRequestProperty("Accept", "image/*") }
         try {
             if (connection.responseCode !in 200..299) return@runCatching null
@@ -6089,6 +6598,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun matchStatus(match: JSONObject): String {
+        if (match.optBoolean("SEGA")) {
+            val text = feedStatusWord(match.optString("SEGASTATUS"))
+            return when {
+                text.contains("termine") || text.contains("fini") -> "Terminé"
+                match.optBoolean("SEGALIVE", false) -> "En direct"
+                else -> "À venir"
+            }
+        }
         val now = System.currentTimeMillis() / 1000
         val start = match.optLong("S", 0)
         val sc = match.optJSONObject("SC")
@@ -6435,7 +6952,7 @@ class MainActivity : ComponentActivity() {
         // Un coupon appartient à un seul monde, comme sur l'accueil : le réel
         // passe par CALIBRE, le virtuel garde son moteur préféré en mémoire.
         var couponWorld = lastCouponSettings.optString("world", feedWorld)
-        if (couponWorld !in listOf("real", "fifa", "pes")) couponWorld = "real"
+        if (couponWorld !in listOf("real", "fifa", "pes", "sega")) couponWorld = "real"
         var couponVirtualEngine = lastCouponSettings.optString("virtual_engine").let {
             if (it in listOf("old", "auto", "oracxpred", "master", "pitch", "solana")) it else "auto"
         }
@@ -6739,7 +7256,8 @@ class MainActivity : ComponentActivity() {
         realLeagueGroup.addView(realLeagueRow, fullWidth())
         realLeagueGroup.addView(label("Les ligues cochées limitent le coupon à leurs matchs des 24 prochaines heures. S’il n’y en a pas assez, le coupon aura moins de jambes.", 10f, MUTED).withMargin(top = 4))
         form.addView(realLeagueGroup)
-        form.addView(fieldLabel("Marché"))
+        val marketLabel = fieldLabel("Marché")
+        form.addView(marketLabel)
         // 888starz ne publie Pair / Impair et Score exact que dans le flux PES.
         // Les proposer ailleurs faisait retenir un match impossible à convertir
         // en code : ces deux choix restent donc réservés au monde PES.
@@ -6748,9 +7266,9 @@ class MainActivity : ComponentActivity() {
             "Double chance", "Total individuel domicile", "Total individuel extérieur", "Les deux marquent", "Handicap")
         val allAutoChoices = listOf("Automatique (meilleure valeur)", "Vainqueur 1X2", "Double chance", "Total de buts", "Total individuel domicile", "Total individuel extérieur", "Pair / Impair", "Les deux marquent", "Handicap", "Score exact")
         fun marketChoices(world: String): List<String> =
-            if (world == "pes") allMarketChoices else allMarketChoices.filterNot { it in modelOnlyMarkets }
+            if (world == "pes" || world == "sega") allMarketChoices else allMarketChoices.filterNot { it in modelOnlyMarkets }
         fun autoChoices(world: String): List<String> =
-            if (world == "pes") allAutoChoices else allAutoChoices.filterNot { it in modelOnlyMarkets }
+            if (world == "pes" || world == "sega") allAutoChoices else allAutoChoices.filterNot { it in modelOnlyMarkets }
         val market = spinner(marketChoices(couponWorld), "Marché du coupon")
         val savedMarket = lastCouponSettings.optString("market")
         market.setSelection(marketChoices(couponWorld).indexOf(savedMarket).takeIf { it >= 0 } ?: 0)
@@ -6767,8 +7285,9 @@ class MainActivity : ComponentActivity() {
         form.addView(autoGroup)
         fun updateMarketControls() {
             val isAuto = market.selectedItem?.toString() == "Auto"
-            autoGroup.visibility = if (isAuto) View.VISIBLE else View.GONE
+            autoGroup.visibility = if (isAuto && couponWorld != "sega") View.VISIBLE else View.GONE
             marketHelp.text = when {
+                couponWorld == "sega" -> "SEGA : le modèle Sega choisit la sélection la plus probable parmi les marchés cochés, payée à la cote du flux."
                 couponWorld == "pes" -> "PES : chaque match ne cote qu’une partie de ces marchés. La jambe retenue est la sélection la plus probable selon le moteur Solana PES, payée à la cote du flux ; les matchs que le moteur ne couvre pas sont écartés."
                 isAuto -> "Auto utilise le sous-choix ci-dessous. Pair / Impair et Score exact sont réservés au PES : 888starz ne les publie pas ailleurs."
                 else -> "Cote réelle 888starz exigée. Pair / Impair et Score exact ne sont proposés que pour le PES, afin que chaque match retenu puisse produire un code bookmaker."
@@ -6779,7 +7298,8 @@ class MainActivity : ComponentActivity() {
             override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
         }
         updateMarketControls()
-        form.addView(fieldLabel("Moteur"))
+        val engineLabel = fieldLabel("Moteur")
+        form.addView(engineLabel)
         val realEngines = listOf("CALIBRE ⚽ · football réel · 9 marchés · cotes du flux" to "calibre")
         val fifaEngines = listOf(
             "Rapide ⚡ · FIFA virtuel · APIs en parallèle" to "old",
@@ -6797,14 +7317,44 @@ class MainActivity : ComponentActivity() {
             setPadding(dp(12), dp(12), dp(12), dp(12))
             background = roundedFill(PES_ACCENT, 12)
         }
+        val engineSegaNote = label("SEGA Football ⚽ · flux 1xBet + oracle Sega · probabilité du modèle + cote du flux", 13f, SEGA_INK, bold = true).apply {
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            background = roundedFill(SEGA_ACCENT, 12)
+        }
         val engineFifa = spinner(fifaEngines.map { it.first }, "Moteur de prédiction")
         engineFifa.setSelection(
             fifaEngines.indexOfFirst { it.second == couponVirtualEngine }.coerceAtLeast(0))
         form.addView(engineRealNote, fullWidth())
         form.addView(enginePesNote, fullWidth())
+        form.addView(engineSegaNote, fullWidth())
         form.addView(engineFifa, fullWidth())
         val engineHelp = label("", 10f, MUTED).withMargin(top = 4)
         form.addView(engineHelp)
+        val segaMarketsGroup = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        segaMarketsGroup.addView(fieldLabel("Marchés voulus"))
+        val segaGroupChecks = LinkedHashMap<Int, CheckBox>()
+        val segaChecksRow = FlowRow(this)
+        for ((groupId, groupName) in SegaEngine.MARKET_NAMES) {
+            val box = CheckBox(this).apply {
+                text = groupName
+                textSize = 11f
+                setTextColor(WHITE)
+                isAllCaps = false
+                buttonTintList = android.content.res.ColorStateList(
+                    arrayOf(intArrayOf(-android.R.attr.state_checked), intArrayOf(android.R.attr.state_checked)),
+                    intArrayOf(MUTED, SEGA_ACCENT)
+                )
+                setPadding(0, 0, dp(4), 0)
+            }
+            segaGroupChecks[groupId] = box
+            segaChecksRow.addView(box, android.view.ViewGroup.MarginLayoutParams(
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { rightMargin = dp(10) })
+        }
+        segaMarketsGroup.addView(segaChecksRow, fullWidth())
+        segaMarketsGroup.addView(label("Aucun marché coché = tous les marchés. Le modèle choisit la sélection la plus probable par match.", 10f, MUTED).withMargin(top = 4))
+        form.addView(segaMarketsGroup)
         fun engineHelpText(key: String): String = when (key) {
             "calibre" -> "La ligue et les données du match sont vérifiées automatiquement; si les équipes ne sont pas sûres, le match est écarté. Chaque jambe porte la cote réellement proposée par le flux."
             "auto" -> "Auto · choisit le meilleur moteur pour chaque match : Pitch Oracle d’abord s’il prouve sa fiabilité sur ce marché, puis le consensus précis, puis le moteur rapide. Un seul moteur par jambe, et le coupon indique lequel."
@@ -6813,6 +7363,7 @@ class MainActivity : ComponentActivity() {
             "pitch" -> "Pitch Oracle · un modèle entraîné sur cette ligue seule. Une jambe n’est proposée que si le backtest du modèle bat la référence, sinon le moteur rapide complète."
             "solana" -> "Solana 1X · probabilités recalculées match par match, avec une précision mesurée par ligue. Les compétitions Penalty sont écartées, et chaque jambe porte la cote réelle du flux."
             "pes" -> "Solana PES · probabilités calibrées sur 192 111 matchs, appariées par identifiant ; chaque jambe est la sélection la plus probable du marché choisi, à la cote du flux. Le niveau de risque filtre quand le marché le permet, sinon le seuil réellement appliqué est annoncé. Les matchs non couverts par le modèle sont écartés."
+            "sega" -> "SEGA Football · flux 1xBet cyber et oracle public Sega interrogés directement depuis l'app, sans crédit ni serveur. La plus probable des sélections cotées est retenue, avec repli sur la cote la plus courte si le modèle ne couvre pas un match."
             else -> "Mode rapide · interroge les APIs de prédiction en parallèle."
         }
         engineFifa.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
@@ -6825,41 +7376,72 @@ class MainActivity : ComponentActivity() {
         fun currentEngineKey(): String = when (couponWorld) {
             "real" -> "calibre"
             "pes" -> "pes"
+            "sega" -> "sega"
             else -> fifaEngines[engineFifa.selectedItemPosition.coerceIn(0, fifaEngines.lastIndex)].second
         }
         fun renderCouponWorld() {
             worldRow.removeAllViews()
             worldRow.addView(
-                worldChip("Football réel", "real", REAL_ACCENT, REAL_INK, couponWorld) {
+                worldChip("Réel", "real", REAL_ACCENT, REAL_INK, couponWorld) {
                     if (couponWorld != "real") {
                         couponWorld = "real"
                         renderCouponWorld()
                     }
                 }, LinearLayout.LayoutParams(0, -2, 1f))
             worldRow.addView(
-                worldChip("FIFA virtuel", "fifa", VIRTUAL_ACCENT, VIRTUAL_INK, couponWorld) {
+                worldChip("FIFA", "fifa", VIRTUAL_ACCENT, VIRTUAL_INK, couponWorld) {
                     if (couponWorld != "fifa") {
                         couponWorld = "fifa"
                         renderCouponWorld()
                     }
                 }, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(4) })
             worldRow.addView(
-                worldChip("PES virtuel", "pes", PES_ACCENT, PES_INK, couponWorld) {
+                worldChip("PES", "pes", PES_ACCENT, PES_INK, couponWorld) {
                     if (couponWorld != "pes") {
                         couponWorld = "pes"
+                        renderCouponWorld()
+                    }
+                }, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(4) })
+            worldRow.addView(
+                worldChip("SEGA", "sega", SEGA_ACCENT, SEGA_INK, couponWorld) {
+                    if (couponWorld != "sega") {
+                        couponWorld = "sega"
                         renderCouponWorld()
                     }
                 }, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(4) })
             val real = couponWorld == "real"
             val fifa = couponWorld == "fifa"
             val pes = couponWorld == "pes"
+            val sega = couponWorld == "sega"
             leagueGroup.visibility = if (fifa) View.VISIBLE else View.GONE
             realLeagueGroup.visibility = if (real) View.VISIBLE else View.GONE
+            marketLabel.visibility = if (sega) View.GONE else View.VISIBLE
+            market.visibility = if (sega) View.GONE else View.VISIBLE
+            marketHelp.visibility = if (sega) View.GONE else View.VISIBLE
+            engineLabel.visibility = if (sega) View.GONE else View.VISIBLE
             engineRealNote.visibility = if (real) View.VISIBLE else View.GONE
             enginePesNote.visibility = if (pes) View.VISIBLE else View.GONE
+            engineSegaNote.visibility = if (sega) View.VISIBLE else View.GONE
             engineFifa.visibility = if (fifa) View.VISIBLE else View.GONE
+            segaMarketsGroup.visibility = if (sega) View.VISIBLE else View.GONE
             engineHelp.visibility = if (pes) View.GONE else View.VISIBLE
             engineHelp.text = engineHelpText(currentEngineKey())
+            if (sega) {
+                balanceLabel.text = "SEGA Football · génération locale avec le modèle Sega, sans crédit."
+                balanceLabel.setTextColor(SEGA_ACCENT)
+            } else if (balanceLabel.text.startsWith("SEGA Football")) {
+                balanceLabel.text = when {
+                    !loggedIn -> "Connectez-vous pour voir vos crédits et générer un coupon."
+                    isAdminAccount -> "Compte administrateur · génération sans débit."
+                    else -> "Chargement de votre solde de prédictions…"
+                }
+                balanceLabel.setTextColor(if (loggedIn) LIME else MUTED)
+            }
+            generateButton?.text = when {
+                sega -> "✦   Générer le coupon SEGA"
+                loggedIn -> "✦   Générer le coupon"
+                else -> "Se connecter pour générer le coupon"
+            }
             market.setOptions(marketChoices(couponWorld))
             auto.setOptions(autoChoices(couponWorld))
             updateMarketControls()
@@ -6884,20 +7466,23 @@ class MainActivity : ComponentActivity() {
         form.addView(label("Un match dont le coup d'envoi est plus proche est écarté : il faut le temps de confirmer et de créer le code bookmaker. Le football réel applique au moins 15 min, le virtuel au moins 5 min.", 10f, MUTED).withMargin(top = 4))
         content.addView(form, fullWidth().also { it.bottomMargin = dp(12) })
         val generate = actionButton(if (loggedIn) "✦   Générer le coupon" else "Se connecter pour générer le coupon") {
-            if (!hasSession()) {
-                showLogin("Connectez-vous pour générer un coupon.")
-                return@actionButton
-            }
-            if (!isAdminAccount && availableCredits != null && availableCredits!! <= 0 && !trialAvailable) {
-                Toast.makeText(this, "Aucun crédit disponible. Choisissez une offre pour recharger votre compte.", Toast.LENGTH_LONG).show()
-                showOffers(origin = "coupon")
-                return@actionButton
+            val segaCouponWorld = couponWorld == "sega"
+            if (!segaCouponWorld) {
+                if (!hasSession()) {
+                    showLogin("Connectez-vous pour générer un coupon.")
+                    return@actionButton
+                }
+                if (!isAdminAccount && availableCredits != null && availableCredits!! <= 0 && !trialAvailable) {
+                    Toast.makeText(this, "Aucun crédit disponible. Choisissez une offre pour recharger votre compte.", Toast.LENGTH_LONG).show()
+                    showOffers(origin = "coupon")
+                    return@actionButton
+                }
             }
             val engineKey = currentEngineKey()
             if (engineKey in listOf("old", "auto", "oracxpred", "master", "pitch", "solana")) couponVirtualEngine = engineKey
             val pesWorld = couponWorld == "pes"
             val payload = JSONObject()
-                .put("league", if (couponWorld == "real" || pesWorld) "Toutes"
+                .put("league", if (couponWorld == "real" || pesWorld || segaCouponWorld) "Toutes"
                     else leagueFamilies[leagueFamily.selectedItemPosition].second)
                 .put("leagues", if (couponWorld == "real") JSONArray(couponRealLeagues.toList()) else JSONArray())
                 .put("market", market.selectedItem.toString())
@@ -6908,16 +7493,87 @@ class MainActivity : ComponentActivity() {
                 .put("world", couponWorld)
                 .put("min_lead_minutes", leadChoices[lead.selectedItemPosition])
                 .put("virtual_engine", couponVirtualEngine)
+            if (segaCouponWorld) {
+                val checked = JSONArray()
+                for ((groupId, box) in segaGroupChecks) if (box.isChecked) checked.put(groupId)
+                payload.put("sega_groups", checked)
+            }
             lastCouponSettings = JSONObject(payload.toString())
             generateCoupon(payload)
         }
         generateButton = generate
+        generate.text = when {
+            couponWorld == "sega" -> "✦   Générer le coupon SEGA"
+            loggedIn -> "✦   Générer le coupon"
+            else -> "Se connecter pour générer le coupon"
+        }
         content.addView(generate, fullWidth())
         tutorialAnchors["coupon.generate"] = generate
         content.addView(label("Si votre compte utilise un essai ou des crédits, l’application vous demandera de confirmer avant de les consommer. Le code bookmaker (888starz, 1xBet, Coldbet, Paripesa ou Betwinner) se crée ensuite, une fois le coupon enregistré.", 12f, MUTED).withMargin(top = 12))
     }
 
+    private fun generateSegaCoupon(payload: JSONObject) {
+        val count = payload.optInt("count", 3).coerceIn(1, 10)
+        val groupArray = payload.optJSONArray("sega_groups")
+        val groups: Set<Int>? = if (groupArray == null || groupArray.length() == 0) null else {
+            val set = LinkedHashSet<Int>()
+            for (i in 0 until groupArray.length()) set.add(groupArray.optInt(i))
+            set
+        }
+        val replay = JSONObject(payload.toString())
+        request(
+            "Le modèle SEGA analyse les matchs…",
+            longRunning = true,
+            task = {
+                val feed = SegaEngine.fetchFeed()
+                if (!feed.optBoolean("Success")) {
+                    ApiResult(false, 0, JSONObject().put("error",
+                        feed.optString("Error").ifBlank { SegaEngine.FEED_UNAVAILABLE }).toString())
+                } else {
+                    val arr = feed.optJSONArray("Value") ?: JSONArray()
+                    val games = ArrayList<JSONObject>()
+                    for (i in 0 until arr.length()) {
+                        val game = arr.optJSONObject(i) ?: continue
+                        if (matchStatus(game) == "Terminé") continue
+                        games.add(game)
+                    }
+                    if (games.isEmpty()) {
+                        ApiResult(true, 200, JSONObject()
+                            .put("success", true)
+                            .put("is_sega", true)
+                            .put("selections_count", 0)
+                            .put("picks", JSONArray())
+                            .put("message", SegaEngine.NO_GAMES_MESSAGE)
+                            .put("_replay", replay)
+                            .toString())
+                    } else {
+                        val (models, modelInfo) = SegaEngine.fetchPredictions(games)
+                        val result = SegaEngine.buildCouponResult(games, models, modelInfo, count, groups, replay)
+                        ApiResult(true, 200, result.toString())
+                    }
+                }
+            }
+        ) { result ->
+            val json = result.jsonOrNull()
+            if (!result.ok || json == null || !json.optBoolean("success")) {
+                showCouponForm()
+                content.addView(messageCard(
+                    json?.optString("error")?.takeIf(String::isNotBlank)
+                        ?: result.errorMessage(SegaEngine.FEED_UNAVAILABLE)
+                ), fullWidth().also { it.topMargin = dp(8) })
+                content.addView(actionButton("Réessayer avec les mêmes options") { generateCoupon(JSONObject(lastCouponSettings.toString())) },
+                    fullWidth().also { it.topMargin = dp(7) })
+                return@request
+            }
+            showCouponResults(json)
+        }
+    }
+
     private fun generateCoupon(payload: JSONObject) {
+        if (payload.optString("world") == "sega") {
+            generateSegaCoupon(payload)
+            return
+        }
         request(
             "Les moteurs analysent les matchs…",
             longRunning = true,
@@ -7072,18 +7728,21 @@ class MainActivity : ComponentActivity() {
             teams.addView(logoView(pick.optString("away_logo"), away, 40), LinearLayout.LayoutParams(dp(40), dp(40)))
             card.addView(teams)
             card.addView(label(pick.optString("market", "Marché") + " — " + pick.optString("selection", "Sélection"), 14f, WHITE).withMargin(top = 7))
+            val segaPick = pick.optBoolean("is_sega")
             val oddsOnly = pick.optBoolean("odds_only")
             if (oddsOnly) {
                 card.addView(label("Moteur Solana PES indisponible · cote du flux seule", 12f, MUTED).withMargin(top = 7))
                 card.addView(label("Cote du flux ${jsonText(pick, "book_odds")} · sélection la moins chère du marché", 12f, MUTED).withMargin(top = 5))
             } else {
                 card.addView(label(
-                    if (pick.optBoolean("is_pes")) "Probabilité ${pick.optString("probability", "—")}% · moteur Solana PES"
+                    if (segaPick) "Probabilité ${pick.optString("probability", "—")}% · modèle SEGA"
+                    else if (pick.optBoolean("is_pes")) "Probabilité ${pick.optString("probability", "—")}% · moteur Solana PES"
                     else "Probabilité ${pick.optString("probability", "—")}% · accord ${pick.optString("agreement", "—")}",
                     12f, MUTED).withMargin(top = 7))
                 card.addView(label(
                     if (pick.optBoolean("model_odds_only"))
                         "Cote modèle ${jsonText(pick, "fair_odds")} · non coté par 888starz (exception)"
+                    else if (segaPick) "Cote du flux ${jsonText(pick, "book_odds")} · cote juste ${jsonText(pick, "fair_odds")}"
                     else if (pick.optBoolean("is_pes")) "Cote du flux ${jsonText(pick, "book_odds")} · cote juste ${jsonText(pick, "fair_odds")}"
                     else "Cote réelle ${jsonText(pick, "book_odds")} · cote juste ${jsonText(pick, "fair_odds")}",
                     12f, MUTED).withMargin(top = 5))
@@ -7170,6 +7829,24 @@ class MainActivity : ComponentActivity() {
                 "Confiance ${pick.optString("confidence", "—")} · moteur ${pick.optString("prediction_engine", pick.optString("actual_engine", "—"))}$engineNote${if (pick.optBoolean("used_fallback") || pick.optBoolean("fallback_used")) " · repli moteur utilisé" else ""}${if (autoReason != null) " · $autoReason" else ""}"
             card.addView(label(confidenceLine, 10f, MUTED).withMargin(top = 4))
             content.addView(card, fullWidth().also { it.bottomMargin = dp(11) })
+        }
+        if (json.optBoolean("is_sega") && picks.length() > 0) {
+            if (json.has("value_edge")) {
+                val edge = json.optInt("value_edge")
+                val value = json.optBoolean("value")
+                content.addView(label(
+                    if (value) "Valeur +$edge % : la chance du modèle dépasse la cote."
+                    else "Pas de valeur ($edge %) : la chance du modèle reste sous la cote.",
+                    12f, if (value) SEGA_ACCENT else MUTED, bold = true
+                ).withMargin(top = 4, bottom = 4))
+            }
+            if (!json.has("fair_total_odds")) {
+                val covered = json.optInt("covered_count", picks.length())
+                content.addView(label(
+                    "$covered/${picks.length()} paris couverts par le modèle, donc pas de chance combinée pour ce coupon.",
+                    11f, MUTED
+                ).withMargin(top = 2, bottom = 4))
+            }
         }
         val totalOdds = json.optString("total_odds").takeIf { it.isNotBlank() && it != "null" }
         val fairOdds = json.optString("fair_total_odds").takeIf { it.isNotBlank() && it != "null" }
@@ -7840,7 +8517,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun replayGalleryFilters(filters: JSONObject) {
-        if (!hasSession()) {
+        if (filters.optString("world") != "sega" && !hasSession()) {
             showLogin("Connectez-vous pour générer un coupon avec ces filtres.")
             return
         }

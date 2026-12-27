@@ -49,6 +49,10 @@ internal object CouponImageRenderer {
 
     fun render(data: JSONObject, logos: Map<String, Bitmap> = emptyMap()): Bitmap {
         val picks = data.optJSONArray("picks") ?: JSONArray()
+        val pesCoupon = picks.length() > 0 &&
+            (0 until picks.length()).all { picks.optJSONObject(it)?.optBoolean("is_pes") == true }
+        val segaCoupon = picks.length() > 0 &&
+            (0 until picks.length()).all { picks.optJSONObject(it)?.optBoolean("is_sega") == true }
         val height = (HEADER_HEIGHT + picks.length() * ROW_HEIGHT + FOOTER_HEIGHT).toInt().coerceAtLeast(438)
         val bitmap = Bitmap.createBitmap(WIDTH.toInt(), height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
@@ -63,7 +67,9 @@ internal object CouponImageRenderer {
         val gradient = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
                 32f, 28f, WIDTH - 32f, 236f,
-                0xFF667EEA.toInt(), 0xFF764BA2.toInt(), Shader.TileMode.CLAMP
+                if (segaCoupon) 0xFF007DF3.toInt() else 0xFF667EEA.toInt(),
+                if (segaCoupon) 0xFF0057B8.toInt() else 0xFF764BA2.toInt(),
+                Shader.TileMode.CLAMP
             )
         }
         canvas.drawRoundRect(header, 24f, 24f, gradient)
@@ -74,11 +80,10 @@ internal object CouponImageRenderer {
         canvas.drawText("COUPON DE MATCHS · PRÉDICTIONS IA", 66f, 111f, paint(15f, 0xFFE9E9FF.toInt(), true))
         canvas.drawText("VOTRE SÉLECTION", 66f, 166f, paint(34f, WHITE, true))
         canvas.drawText(generatedLabel(data), 66f, 204f, paint(15f, 0xFFF1EFFF.toInt()))
-        val pesCoupon = picks.length() > 0 &&
-            (0 until picks.length()).all { picks.optJSONObject(it)?.optBoolean("is_pes") == true }
         drawEllipsized(
             canvas,
-            if (pesCoupon) "Probabilités Solana PES · cotes du flux"
+            if (segaCoupon) "Probabilités du modèle SEGA · cotes du flux"
+            else if (pesCoupon) "Probabilités Solana PES · cotes du flux"
             else "Modèles · ${modelNames(data, picks)}",
             66f, 226f, 690f,
             paint(11f, 0xFFE9E9FF.toInt())
@@ -92,7 +97,7 @@ internal object CouponImageRenderer {
         canvas.drawRoundRect(oddsBox, 17f, 17f, fill(0x2BFFFFFF))
         canvas.drawRoundRect(oddsBox, 17f, 17f, stroke(0x51FFFFFF, 2f))
         canvas.drawText(
-            if (pesCoupon) "COTE FLUX COMBINÉE" else "COTE RÉELLE COMBINÉE",
+            if (segaCoupon || pesCoupon) "COTE FLUX COMBINÉE" else "COTE RÉELLE COMBINÉE",
             810f, 105f, paint(13f, 0xFFF1EFFF.toInt(), true)
         )
         when {
@@ -108,7 +113,7 @@ internal object CouponImageRenderer {
             top += ROW_HEIGHT
         }
 
-        drawFooter(canvas, height, logos["signature"], pesCoupon)
+        drawFooter(canvas, height, logos["signature"], pesCoupon, segaCoupon)
         return bitmap
     }
 
@@ -175,7 +180,13 @@ internal object CouponImageRenderer {
             .replace(Regex("\\s+(moteurs?|modèles?)\\s*$", RegexOption.IGNORE_CASE), "")
             .takeIf { it.isNotBlank() && it != "null" } ?: "—"
         val pesPick = pick.optBoolean("is_pes")
-        if (pesPick) {
+        val segaPick = pick.optBoolean("is_sega")
+        if (segaPick) {
+            val rightPaint = paint(15f, RIGHT_BLUE, true).apply { textAlign = Paint.Align.RIGHT }
+            val segaText = if (probability != "—") "$probability%  ·  SEGA"
+                           else "Modèle SEGA indisponible · cote seule"
+            drawEllipsized(canvas, segaText, WIDTH - 78f, top + 72f, 270f, rightPaint)
+        } else if (pesPick) {
             val rightPaint = paint(15f, RIGHT_BLUE, true).apply { textAlign = Paint.Align.RIGHT }
             val pesText = if (probability != "—") "$probability%  ·  Solana PES"
                           else "Moteur PES indisponible · cote seule"
@@ -189,12 +200,12 @@ internal object CouponImageRenderer {
             ?.takeIf { it.isNotBlank() && it != "null" && (it.replace(',', '.').toDoubleOrNull() ?: 0.0) > 0 }
         if (bookOdds != null) {
             val bookPaint = paint(13f, ODD_MUTED, true).apply { textAlign = Paint.Align.RIGHT }
-            val label = if (pesPick) "Cote du flux" else "Cote réelle"
+            val label = if (pesPick || segaPick) "Cote du flux" else "Cote réelle"
             drawEllipsized(canvas, "$label $bookOdds", WIDTH - 78f, top + 105f, 270f, bookPaint)
         }
     }
 
-    private fun drawFooter(canvas: Canvas, height: Int, signature: Bitmap?, pesCoupon: Boolean = false) {
+    private fun drawFooter(canvas: Canvas, height: Int, signature: Bitmap?, pesCoupon: Boolean = false, segaCoupon: Boolean = false) {
         val bottom = height.toFloat()
         val signatureRect = RectF(64f, bottom - 94f, 94f, bottom - 64f)
         if (signature != null && !signature.isRecycled) {
@@ -206,7 +217,8 @@ internal object CouponImageRenderer {
         }
         canvas.drawText("LUNA · ORACXPRED", 104f, bottom - 73f, paint(12f, 0xFF6672C8.toInt(), true))
         canvas.drawText(
-            if (pesCoupon) "Probabilités Solana PES · cotes du flux · sans garantie de résultat"
+            if (segaCoupon) "Probabilités du modèle SEGA · cotes du flux · sans garantie de résultat"
+            else if (pesCoupon) "Probabilités Solana PES · cotes du flux · sans garantie de résultat"
             else "Probabilités issues des moteurs de prédiction · Sans garantie de résultat",
             64f, bottom - 47f, paint(12f, 0xFFA0A6B6.toInt())
         )

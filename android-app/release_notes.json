@@ -1,4 +1,10 @@
 {
+  "1.5.81": [
+    "SEGA Football rejoint l’application : flux 1xBet et oracle Sega lus directement depuis l’app, sans crédit ni serveur",
+    "Le monde SEGA apparaît dans Matchs, l’Oracle et le Coupon : onglets Tous / En direct / À venir, marchés dépliables et fiche match complète (probabilités, buts, totaux, handicaps, scores exacts, mi-temps, forme, modèle)",
+    "Le coupon SEGA choisit la sélection la plus probable du modèle Sega parmi les marchés cochés, à la cote du flux, avec image téléchargeable",
+    "Aucune fonctionnalité Sega côté site ; les autres mondes, moteurs, crédits et seuils de risque restent inchangés"
+  ],
   "1.5.80": [
     "Betwinner rejoint les codes bookmaker : 888starz, 1xBet, Coldbet, Paripesa et désormais Betwinner, avec le même ticket et la même vérification",
     "Le code Betwinner se crée sur betwinner.ci ; un code reste lisible par la seule marque qui l'a émis",
