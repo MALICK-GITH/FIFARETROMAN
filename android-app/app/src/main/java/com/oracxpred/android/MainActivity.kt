@@ -1945,12 +1945,13 @@ class MainActivity : ComponentActivity() {
         }.apply { contentDescription = "Match précédent" }, LinearLayout.LayoutParams(dp(48), dp(48)))
         actions.addView(actionButton(if (nexusUi) "Lecture Nexus" else "Lecture Oracle") { showOracleMatch(match) },
             LinearLayout.LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(6) })
-        if (segaWorld) {
-            actions.addView(secondaryButton("Analyser") { showSegaMatchDetail(match, includePrediction = true) },
-                LinearLayout.LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(6) })
-        } else if (!pesWorld) {
+        if (!pesWorld) {
             actions.addView(secondaryButton("Analyser") {
-                if (realWorld) showRealMatchDetail(match, includePrediction = true) else requestMatchAnalysis(match)
+                when {
+                    segaWorld -> showSegaMatchDetail(match, includePrediction = true)
+                    realWorld -> showRealMatchDetail(match, includePrediction = true)
+                    else -> requestMatchAnalysis(match)
+                }
             }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(6) })
         }
         actions.addView(secondaryButton("›") {
@@ -1962,7 +1963,6 @@ class MainActivity : ComponentActivity() {
     private fun oracleSettingsText(): String {
         val s = lastCouponSettings
         val count = s.optInt("count", 3).coerceIn(1, 10)
-        if (isSegaWorld()) return "$count match${if (count > 1) "s" else ""} · SEGA Football — Réglages ›"
         val risk = when (s.optInt("risk_threshold", 55)) {
             70 -> "Super Safe 70 %"
             40 -> "Agressif 40 %"
@@ -1974,25 +1974,6 @@ class MainActivity : ComponentActivity() {
 
     /** L'orbe reprend les derniers réglages du générateur, validés comme le formulaire. */
     private fun oracleGenerate() {
-        if (isSegaWorld()) {
-            val s = lastCouponSettings
-            val payload = JSONObject()
-                .put("world", "sega")
-                .put("count", s.optInt("count", 3).coerceIn(1, 10))
-                .put("market", s.optString("market"))
-                .put("auto_type", s.optString("auto_type"))
-                .put("sega_groups", s.optJSONArray("sega_groups") ?: JSONArray())
-            val generation = contentGeneration
-            val orbit = oracleOrbit
-            val launch = {
-                if (generation == contentGeneration && currentRoute == "oracle") {
-                    lastCouponSettings = JSONObject(payload.toString())
-                    generateSegaCoupon(payload)
-                }
-            }
-            if (orbit == null) launch() else orbit.charge(launch)
-            return
-        }
         if (!hasSession()) {
             showLogin("Connectez-vous pour générer un coupon.")
             return
@@ -2017,7 +1998,8 @@ class MainActivity : ComponentActivity() {
             .put("auto_type", s.optString("auto_type").takeIf { it in autoTypes } ?: "Automatique (meilleure valeur)")
             .put("count", s.optInt("count", 3).coerceIn(1, 10))
             .put("risk_threshold", s.optInt("risk_threshold", 55).takeIf { it in setOf(70, 55, 40) } ?: 55)
-            .put("prediction_engine", when (world) { "real" -> "calibre"; "pes" -> "pes"; else -> virtualEngine })
+            .put("min_lead_minutes", s.optInt("min_lead_minutes", 10).takeIf { it in setOf(5, 10, 15, 30) } ?: 10)
+            .put("prediction_engine", when (world) { "real" -> "calibre"; "pes" -> "pes"; "sega" -> "sega"; else -> virtualEngine })
             .put("world", world)
             .put("virtual_engine", virtualEngine)
         val generation = contentGeneration
@@ -2124,13 +2106,13 @@ class MainActivity : ComponentActivity() {
         }
 
         when {
+            pesWorld -> content.addView(label("Cotes du flux · probabilités Solana PES dans le coupon.", 12f, MUTED).withMargin(top = 12))
             segaWorld -> {
                 val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-                actions.addView(actionButton("Pronostic IA →") { showSegaMatchDetail(match, includePrediction = true) }, LinearLayout.LayoutParams(0, dp(48), 1f))
+                actions.addView(actionButton("Analyser ce match") { showSegaMatchDetail(match, includePrediction = true) }, LinearLayout.LayoutParams(0, dp(48), 1f))
                 actions.addView(secondaryButton("Détails") { showSegaMatchDetail(match, includePrediction = false) }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(8) })
                 content.addView(actions, fullWidth().also { it.topMargin = dp(12) })
             }
-            pesWorld -> content.addView(label("Cotes du flux · probabilités Solana PES dans le coupon.", 12f, MUTED).withMargin(top = 12))
             realWorld -> {
                 val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
                 actions.addView(actionButton("Analyser ce match") { showRealMatchDetail(match, includePrediction = true) }, LinearLayout.LayoutParams(0, dp(48), 1f))
@@ -3239,44 +3221,8 @@ class MainActivity : ComponentActivity() {
         }
 
         if (segaWorld) {
-            val markets = match.optJSONArray("SEGAMARKETS") ?: JSONArray()
-            var totalOutcomes = 0
-            for (mi in 0 until markets.length()) {
-                totalOutcomes += markets.optJSONObject(mi)?.optJSONArray("outcomes")?.length() ?: 0
-            }
-            if (totalOutcomes > 0) {
-                val marketsBox = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    visibility = View.GONE
-                }
-                for (mi in 0 until markets.length()) {
-                    val market = markets.optJSONObject(mi) ?: continue
-                    val outcomes = market.optJSONArray("outcomes") ?: continue
-                    if (outcomes.length() == 0) continue
-                    marketsBox.addView(label(market.optString("name").uppercase(java.util.Locale.FRENCH), 9f, MUTED, bold = true)
-                        .withMargin(top = 8, bottom = 2))
-                    for (oi in 0 until outcomes.length()) {
-                        val outcome = outcomes.optJSONObject(oi) ?: continue
-                        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-                        row.addView(label(outcome.optString("label"), 12f, WHITE), LinearLayout.LayoutParams(0, -2, 1f))
-                        row.addView(label(if (outcome.optBoolean("blocked", false)) "—" else outcome.optString("odd"), 12f, SEGA_ACCENT, bold = true))
-                        marketsBox.addView(row, fullWidth().also { it.topMargin = dp(3) })
-                    }
-                }
-                val toggle = label("$totalOutcomes paris disponibles ▼", 11f, SEGA_ACCENT, bold = true).apply {
-                    setPadding(0, dp(9), 0, 0)
-                    isClickable = true
-                    setOnClickListener {
-                        val show = marketsBox.visibility != View.VISIBLE
-                        marketsBox.visibility = if (show) View.VISIBLE else View.GONE
-                        text = "$totalOutcomes paris disponibles ${if (show) "▲" else "▼"}"
-                    }
-                }
-                card.addView(toggle, fullWidth())
-                card.addView(marketsBox, fullWidth())
-            }
             val cardActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-            cardActions.addView(actionButton("Pronostic IA →") { showSegaMatchDetail(match, includePrediction = true) },
+            cardActions.addView(actionButton("Analyser ce match") { showSegaMatchDetail(match, includePrediction = true) },
                 LinearLayout.LayoutParams(0, dp(48), 1f))
             cardActions.addView(secondaryButton("Détails") { showSegaMatchDetail(match, includePrediction = false) },
                 LinearLayout.LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(8) })
@@ -3308,7 +3254,7 @@ class MainActivity : ComponentActivity() {
         card.isClickable = true
         card.isFocusable = true
         card.contentDescription = "Match $home contre $away, $league, $status, " +
-            (if (segaWorld) "SEGA Football. Ouvrir le pronostic IA ou les détails."
+            (if (segaWorld) "SEGA Football. Analyser avec le modèle SEGA ou ouvrir le détail."
             else if (pesWorld) "PES virtuel. Analyser avec Solana PES ou ouvrir le détail."
             else if (realWorld) "football réel. Analyser avec CALIBRE ou ouvrir le direct et les statistiques."
             else "FIFA virtuel. Analyser ou ouvrir le détail.")
@@ -3423,12 +3369,13 @@ class MainActivity : ComponentActivity() {
         clearContent()
         showPullHint(0f)
         renderSegaHeader(match)
+        renderSegaMarkets(match)
         if (!includePrediction) {
-            renderSegaMarkets(match)
-            content.addView(actionButton("Pronostic IA →") { showSegaMatchDetail(match, includePrediction = true) },
-                fullWidth().also { it.topMargin = dp(10) })
-            content.addView(secondaryButton("Retour") { restorePreviousScreen() },
-                fullWidth().also { it.topMargin = dp(8) })
+            content.addView(label("Les probabilités du moteur SEGA apparaissent après confirmation de l’analyse.",
+                10f, MUTED).withMargin(top = 3))
+            content.addView(actionButton("Analyser ce match — SEGA Football") {
+                showSegaMatchDetail(match, includePrediction = true)
+            }, fullWidth().also { it.topMargin = dp(10) })
             return
         }
         loadSegaPrediction(match)
@@ -3444,7 +3391,7 @@ class MainActivity : ComponentActivity() {
             if (result.ok && response?.optBoolean("confirmation_required") == true) {
                 val trial = response.optBoolean("trial_prediction")
                 AlertDialog.Builder(this)
-                    .setTitle(if (trial) "🎁 Confirmer la prédiction d’essai" else "Confirmer l’analyse SEGA")
+                    .setTitle(if (trial) "🎁 Confirmer la prédiction d’essai" else "Confirmer l’analyse SEGA Football")
                     .setMessage(response.optString("message") + lastCreditNotice(
                         trial, response.optInt("credits_remaining", -1),
                         response.optInt("credits_to_use", 1)))
@@ -3453,7 +3400,13 @@ class MainActivity : ComponentActivity() {
                         request("Analyse SEGA du match…", showImmediately = true, task = {
                             api.post("/api/sega/match/${android.net.Uri.encode(matchId)}/access",
                                 JSONObject().put("confirmation_token", response.optString("confirmation_token")))
-                        }) { confirmed -> fetchSegaPrediction(match, confirmed.jsonOrNull()) }
+                        }) { confirmed ->
+                            val charged = confirmed.jsonOrNull()
+                            if (!confirmed.ok || charged?.optBoolean("success") != true) {
+                                content.addView(messageCard(charged?.optString("error")?.takeIf(String::isNotBlank)
+                                    ?: confirmed.errorMessage("L’analyse SEGA n’a pas pu être confirmée.")), fullWidth())
+                            } else fetchSegaPrediction(match, charged)
+                        }
                     }.show()
                 return@request
             }
@@ -3472,12 +3425,18 @@ class MainActivity : ComponentActivity() {
             mainHandler.post {
                 if (generation != contentGeneration) return@post
                 loading.visibility = View.GONE
-                if (result.data != null) renderSegaPrediction(match, result.data, access)
-                else content.addView(messageCard(result.error ?: SegaEngine.ORACLE_MATCH_ERROR),
-                    fullWidth().also { it.topMargin = dp(8) })
-                renderSegaMarkets(match)
-                content.addView(secondaryButton("Retour") { restorePreviousScreen() },
-                    fullWidth().also { it.topMargin = dp(10) })
+                if (result.data != null) {
+                    clearContent()
+                    sectionTitle("Analyse SEGA", "${leagueOf(match)} · SEGA Football")
+                    renderSegaPrediction(match, result.data, access)
+                    content.addView(secondaryButton("Retour") { restorePreviousScreen() },
+                        fullWidth().also { it.topMargin = dp(10) })
+                } else {
+                    content.addView(messageCard(result.error ?: SegaEngine.ORACLE_MATCH_ERROR),
+                        fullWidth().also { it.topMargin = dp(8) })
+                    content.addView(secondaryButton("Retour") { restorePreviousScreen() },
+                        fullWidth().also { it.topMargin = dp(10) })
+                }
             }
         }
     }
@@ -3487,7 +3446,7 @@ class MainActivity : ComponentActivity() {
         val status = matchStatus(match)
         val home = match.optString("O1", "Domicile")
         val away = match.optString("O2", "Extérieur")
-        sectionTitle("Fiche du match", "$league · SEGA Football")
+        sectionTitle("Détail du match", "$league · SEGA Football")
         val hero = cardColumn().apply { background = worldCardBackground(SEGA_ACCENT) }
         val leagueRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         leagueRow.addView(logoView(feedLogoUrl(match, "CHIMG", "LI", "logo_leagues"), league, 20), LinearLayout.LayoutParams(dp(20), dp(20)))
@@ -3560,7 +3519,7 @@ class MainActivity : ComponentActivity() {
         val confidence = pr.optDouble("confidence", 0.0)
 
         val verdict = cardColumn().apply { background = worldCardBackground(SEGA_ACCENT) }
-        verdict.addView(label("VERDICT DU MODÈLE", 10f, SEGA_ACCENT, bold = true).apply { letterSpacing = 0.16f })
+        verdict.addView(label("PRONOSTIC PRINCIPAL · MODÈLE SEGA", 10f, SEGA_ACCENT, bold = true).apply { letterSpacing = 0.16f })
         verdict.addView(label(SegaEngine.pickLabel(pr.optString("pick"), home, away), 22f, WHITE, bold = true).withMargin(top = 6))
         verdict.addView(label("Score le plus probable $topScore · Buts attendus ${SegaEngine.fixed2(homeXg)} — ${SegaEngine.fixed2(awayXg)}", 12f, MUTED).withMargin(top = 5))
         verdict.addView(label("Confiance ${SegaEngine.pct(confidence)}", 13f, SEGA_ACCENT, bold = true).withMargin(top = 8))
@@ -3784,14 +3743,22 @@ class MainActivity : ComponentActivity() {
         // Même transparence de débit que FIFA et PES.
         access?.let { paid ->
             val note = when {
-                paid.optBoolean("credit_charged") -> "1 crédit de prédiction utilisé · solde restant : ${paid.optInt("credits_remaining", 0)}"
+                paid.optBoolean("credit_charged") -> {
+                    val balance = paid.optInt("credits_remaining", -1)
+                    "1 crédit de prédiction utilisé${if (balance >= 0) " · solde restant : $balance" else ""}"
+                }
                 paid.optBoolean("trial_prediction") -> "Prédiction d’essai utilisée · aucun crédit débité"
-                paid.optString("free_reason") == "admin" -> "Compte administrateur · analyse sans débit"
-                paid.optString("free_reason") == "already_unlocked" -> "Prédiction déjà débloquée pour ce match · aucun nouveau crédit"
-                else -> "Analyse SEGA autorisée"
+                else -> when (paid.optString("free_reason")) {
+                    "admin" -> "Compte administrateur · analyse sans débit"
+                    "already_unlocked" -> "Prédiction déjà débloquée pour ce match · aucun nouveau crédit"
+                    "trial_used" -> "Prédiction d’essai déjà utilisée pour ce match · aucun crédit débité"
+                    else -> null
+                }
             }
-            content.addView(label(note, 11f, SEGA_ACCENT, bold = true).withMargin(top = 8, bottom = 3))
+            if (note != null) content.addView(label(note, 10f, LIME, bold = true).withMargin(top = 8))
             if (paid.optBoolean("credit_charged") && !isAdminAccount) {
+                val balance = paid.optInt("credits_remaining", -1)
+                if (balance >= 0) NotificationScheduler.handleCreditBalance(this, balance)
                 refreshCreditBadge(paid.optInt("credits_remaining", 0))
             }
         }
@@ -3815,8 +3782,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun renderSegaMarkets(match: JSONObject) {
-        val markets = match.optJSONArray("SEGAMARKETS") ?: return
-        if (markets.length() == 0) return
+        val markets = match.optJSONArray("SEGAMARKETS")
+        if (markets == null || markets.length() == 0) {
+            content.addView(messageCard("Aucune cote publiée pour ce match."), fullWidth())
+            return
+        }
         content.addView(realSectionTitle("Cotes du flux"))
         for (mi in 0 until markets.length()) {
             val market = markets.optJSONObject(mi) ?: continue
@@ -7347,9 +7317,9 @@ class MainActivity : ComponentActivity() {
         form.addView(autoGroup)
         fun updateMarketControls() {
             val isAuto = market.selectedItem?.toString() == "Auto"
-            autoGroup.visibility = if (isAuto && couponWorld != "sega") View.VISIBLE else View.GONE
+            autoGroup.visibility = if (isAuto) View.VISIBLE else View.GONE
             marketHelp.text = when {
-                couponWorld == "sega" -> "SEGA : le modèle Sega choisit la sélection la plus probable parmi les marchés cochés, payée à la cote du flux."
+                couponWorld == "sega" -> "SEGA : chaque match ne cote qu’une partie de ces marchés. La jambe retenue est la sélection la plus probable selon le modèle SEGA, payée à la cote du flux."
                 couponWorld == "pes" -> "PES : chaque match ne cote qu’une partie de ces marchés. La jambe retenue est la sélection la plus probable selon le moteur Solana PES, payée à la cote du flux ; les matchs que le moteur ne couvre pas sont écartés."
                 isAuto -> "Auto utilise le sous-choix ci-dessous. Pair / Impair et Score exact sont réservés au PES : 888starz ne les publie pas ailleurs."
                 else -> "Cote réelle 888starz exigée. Pair / Impair et Score exact ne sont proposés que pour le PES, afin que chaque match retenu puisse produire un code bookmaker."
@@ -7392,31 +7362,6 @@ class MainActivity : ComponentActivity() {
         form.addView(engineFifa, fullWidth())
         val engineHelp = label("", 10f, MUTED).withMargin(top = 4)
         form.addView(engineHelp)
-        val segaMarketsGroup = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        segaMarketsGroup.addView(fieldLabel("Marchés voulus"))
-        val segaGroupChecks = LinkedHashMap<Int, CheckBox>()
-        val segaChecksRow = FlowRow(this)
-        for ((groupId, groupName) in SegaEngine.MARKET_NAMES) {
-            val box = CheckBox(this).apply {
-                text = groupName
-                textSize = 11f
-                setTextColor(WHITE)
-                isAllCaps = false
-                buttonTintList = android.content.res.ColorStateList(
-                    arrayOf(intArrayOf(-android.R.attr.state_checked), intArrayOf(android.R.attr.state_checked)),
-                    intArrayOf(MUTED, SEGA_ACCENT)
-                )
-                setPadding(0, 0, dp(4), 0)
-            }
-            segaGroupChecks[groupId] = box
-            segaChecksRow.addView(box, android.view.ViewGroup.MarginLayoutParams(
-                android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
-                android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { rightMargin = dp(10) })
-        }
-        segaMarketsGroup.addView(segaChecksRow, fullWidth())
-        segaMarketsGroup.addView(label("Aucun marché coché = tous les marchés. Le modèle choisit la sélection la plus probable par match.", 10f, MUTED).withMargin(top = 4))
-        form.addView(segaMarketsGroup)
         fun engineHelpText(key: String): String = when (key) {
             "calibre" -> "La ligue et les données du match sont vérifiées automatiquement; si les équipes ne sont pas sûres, le match est écarté. Chaque jambe porte la cote réellement proposée par le flux."
             "auto" -> "Auto · choisit le meilleur moteur pour chaque match : Pitch Oracle d’abord s’il prouve sa fiabilité sur ce marché, puis le consensus précis, puis le moteur rapide. Un seul moteur par jambe, et le coupon indique lequel."
@@ -7477,33 +7422,14 @@ class MainActivity : ComponentActivity() {
             val sega = couponWorld == "sega"
             leagueGroup.visibility = if (fifa) View.VISIBLE else View.GONE
             realLeagueGroup.visibility = if (real) View.VISIBLE else View.GONE
-            marketLabel.visibility = if (sega) View.GONE else View.VISIBLE
-            market.visibility = if (sega) View.GONE else View.VISIBLE
-            marketHelp.visibility = if (sega) View.GONE else View.VISIBLE
-            engineLabel.visibility = if (sega) View.GONE else View.VISIBLE
+            engineLabel.visibility = View.VISIBLE
             engineRealNote.visibility = if (real) View.VISIBLE else View.GONE
             enginePesNote.visibility = if (pes) View.VISIBLE else View.GONE
             engineSegaNote.visibility = if (sega) View.VISIBLE else View.GONE
             engineFifa.visibility = if (fifa) View.VISIBLE else View.GONE
-            segaMarketsGroup.visibility = if (sega) View.VISIBLE else View.GONE
-            engineHelp.visibility = if (pes) View.GONE else View.VISIBLE
+            engineHelp.visibility = if (pes || sega) View.GONE else View.VISIBLE
             engineHelp.text = engineHelpText(currentEngineKey())
-            if (sega) {
-                balanceLabel.text = "SEGA Football · les crédits et la confirmation sont appliqués comme pour FIFA et PES."
-                balanceLabel.setTextColor(SEGA_ACCENT)
-            } else if (balanceLabel.text.startsWith("SEGA Football")) {
-                balanceLabel.text = when {
-                    !loggedIn -> "Connectez-vous pour voir vos crédits et générer un coupon."
-                    isAdminAccount -> "Compte administrateur · génération sans débit."
-                    else -> "Chargement de votre solde de prédictions…"
-                }
-                balanceLabel.setTextColor(if (loggedIn) LIME else MUTED)
-            }
-            generateButton?.text = when {
-                sega -> "✦   Générer le coupon SEGA"
-                loggedIn -> "✦   Générer le coupon"
-                else -> "Se connecter pour générer le coupon"
-            }
+            generateButton?.text = if (loggedIn) "✦   Générer le coupon" else "Se connecter pour générer le coupon"
             market.setOptions(marketChoices(couponWorld))
             auto.setOptions(autoChoices(couponWorld))
             updateMarketControls()
@@ -7553,20 +7479,11 @@ class MainActivity : ComponentActivity() {
                 .put("world", couponWorld)
                 .put("min_lead_minutes", leadChoices[lead.selectedItemPosition])
                 .put("virtual_engine", couponVirtualEngine)
-            if (segaCouponWorld) {
-                val checked = JSONArray()
-                for ((groupId, box) in segaGroupChecks) if (box.isChecked) checked.put(groupId)
-                payload.put("sega_groups", checked)
-            }
             lastCouponSettings = JSONObject(payload.toString())
             generateCoupon(payload)
         }
         generateButton = generate
-        generate.text = when {
-            couponWorld == "sega" -> "✦   Générer le coupon SEGA"
-            loggedIn -> "✦   Générer le coupon"
-            else -> "Se connecter pour générer le coupon"
-        }
+        generate.text = if (loggedIn) "✦   Générer le coupon" else "Se connecter pour générer le coupon"
         content.addView(generate, fullWidth())
         tutorialAnchors["coupon.generate"] = generate
         content.addView(label("Si votre compte utilise un essai ou des crédits, l’application vous demandera de confirmer avant de les consommer. Le code bookmaker (888starz, 1xBet, Coldbet, Paripesa ou Betwinner) se crée ensuite, une fois le coupon enregistré.", 12f, MUTED).withMargin(top = 12))
@@ -7574,16 +7491,11 @@ class MainActivity : ComponentActivity() {
 
     private fun generateSegaCoupon(payload: JSONObject) {
         val count = payload.optInt("count", 3).coerceIn(1, 10)
-        val groupArray = payload.optJSONArray("sega_groups")
-        val groups: Set<Int>? = if (groupArray == null || groupArray.length() == 0) null else {
-            val set = LinkedHashSet<Int>()
-            for (i in 0 until groupArray.length()) set.add(groupArray.optInt(i))
-            set
-        }
         val replay = JSONObject(payload.toString())
         request(
-            "Le modèle SEGA analyse les matchs…",
+            "Les moteurs analysent les matchs…",
             longRunning = true,
+            cancelNote = "Chargement annulé. Si un coupon a été créé, il apparaît dans l’historique.",
             task = {
                 val feed = SegaEngine.fetchFeed()
                 if (!feed.optBoolean("Success")) {
@@ -7608,7 +7520,12 @@ class MainActivity : ComponentActivity() {
                             .toString())
                     } else {
                         val (models, modelInfo) = SegaEngine.fetchPredictions(games)
-                        val result = SegaEngine.buildCouponResult(games, models, modelInfo, count, groups, replay)
+                        val result = SegaEngine.buildCouponResult(
+                            games, models, modelInfo, count, null, replay,
+                            market = payload.optString("market"),
+                            autoType = payload.optString("auto_type"),
+                            riskThreshold = payload.optInt("risk_threshold", 55),
+                            minLeadMinutes = payload.optInt("min_lead_minutes", 10))
                         ApiResult(true, 200, result.toString())
                     }
                 }
@@ -7616,17 +7533,38 @@ class MainActivity : ComponentActivity() {
         ) { result ->
             val json = result.jsonOrNull()
             if (!result.ok || json == null || !json.optBoolean("success")) {
-                showCouponForm()
-                content.addView(messageCard(
-                    json?.optString("error")?.takeIf(String::isNotBlank)
-                        ?: result.errorMessage(SegaEngine.FEED_UNAVAILABLE)
-                ), fullWidth().also { it.topMargin = dp(8) })
-                content.addView(actionButton("Réessayer avec les mêmes options") { generateCoupon(JSONObject(lastCouponSettings.toString())) },
-                    fullWidth().also { it.topMargin = dp(7) })
+                showCouponGenerationError(result, json, SegaEngine.FEED_UNAVAILABLE)
                 return@request
             }
             confirmSegaCoupon(json)
         }
+    }
+
+    /** Même écran d'erreur, mêmes actions de secours que FIFA/PES. */
+    private fun showCouponGenerationError(result: ApiResult, json: JSONObject?, fallback: String) {
+        val serverText = if (json == null && result.body.isNotBlank()) org.jsoup.Jsoup.parse(result.body).body().text().take(220) else ""
+        val message = json?.optString("error")?.takeIf(String::isNotBlank) ?: when (result.status) {
+            401 -> "Votre session a expiré. Reconnectez-vous puis réessayez."
+            403 -> "Aucun crédit de prédiction disponible. Votre solde est affiché dans le générateur; demandez à un administrateur de le recharger."
+            429 -> "Trop de générations rapprochées. Patientez une minute puis réessayez."
+            in 500..599 -> "Le serveur de génération a rencontré une erreur (HTTP ${result.status}). Réessayez dans un instant."
+            0 -> result.errorMessage(fallback)
+            else -> result.errorMessage("Génération refusée par le serveur (HTTP ${result.status}).")
+        }
+        showCouponForm()
+        content.addView(messageCard(message + if (serverText.isNotBlank()) "\n$serverText" else ""), fullWidth().also { it.topMargin = dp(8) })
+        if (result.status == 403) {
+            content.addView(actionButton("Recharger mes prédictions") { showOffers(origin = "coupon") }, fullWidth().also { it.topMargin = dp(8) })
+        }
+        content.addView(actionButton("Réessayer avec les mêmes options") { generateCoupon(JSONObject(lastCouponSettings.toString())) }, fullWidth().also { it.topMargin = dp(7) })
+        val contact = json?.optJSONObject("contact")
+        contact?.optString("url")?.takeIf(String::isNotBlank)?.let { url ->
+            content.addView(actionButton("Voir les offres WhatsApp") { navigateNative(url) }, fullWidth().also { it.topMargin = dp(8) })
+        }
+        contact?.optString("custom_url")?.takeIf(String::isNotBlank)?.let { url ->
+            content.addView(secondaryButton("Discuter d’une offre personnalisée") { navigateNative(url) }, fullWidth().also { it.topMargin = dp(7) })
+        }
+        contact?.optString("number")?.takeIf(String::isNotBlank)?.let { content.addView(label("Contact WhatsApp · +$it", 12f, MUTED).withMargin(top = 8)) }
     }
 
     private fun confirmSegaCoupon(json: JSONObject) {
@@ -7637,22 +7575,15 @@ class MainActivity : ComponentActivity() {
         }
         request("Vérification de l'accès au coupon SEGA…", showImmediately = true, task = {
             api.post("/api/sega/coupon/access",
-                JSONObject().put("picks", picks).put("count", picks.length()))
+                JSONObject().put("picks", picks).put("count", picks.length())
+                    .put("risk_threshold", json.optInt("risk_threshold_requested",
+                        lastCouponSettings.optInt("risk_threshold", 55)))
+                    .put("kickoff_rule", json.optJSONObject("kickoff_rule") ?: JSONObject())
+                    .put("engine", json.optJSONObject("engine") ?: JSONObject()))
         }) { access ->
             val response = access.jsonOrNull()
             if (!access.ok || response?.optBoolean("success") != true) {
-                showCouponForm()
-                content.addView(messageCard(
-                    response?.optString("error")?.takeIf(String::isNotBlank)
-                        ?: access.errorMessage("Le coupon SEGA n’a pas pu être confirmé.")
-                ), fullWidth().also { it.topMargin = dp(8) })
-                if (access.status == 403) {
-                    content.addView(actionButton("Recharger mes prédictions") { showOffers(origin = "coupon") },
-                        fullWidth().also { it.topMargin = dp(8) })
-                }
-                content.addView(actionButton("Réessayer avec les mêmes options") {
-                    generateCoupon(JSONObject(lastCouponSettings.toString()))
-                }, fullWidth().also { it.topMargin = dp(7) })
+                showCouponGenerationError(access, response, "Le coupon SEGA n’a pas pu être confirmé.")
                 return@request
             }
             if (response.optBoolean("confirmation_required") != true) {
@@ -7662,6 +7593,7 @@ class MainActivity : ComponentActivity() {
             // Essai = 1 sélection, crédits = solde disponible : le serveur
             // renvoie les matchs réellement autorisés pour ce coupon.
             val allowed = response.optJSONArray("allowed_match_ids")
+            val preview = JSONObject(json.toString())
             if (allowed != null && allowed.length() > 0) {
                 val allow = HashSet<String>()
                 for (i in 0 until allowed.length()) allow.add(allowed.optString(i))
@@ -7671,38 +7603,46 @@ class MainActivity : ComponentActivity() {
                     if (allow.contains(pick.optString("match_id"))) kept.put(pick)
                 }
                 if (kept.length() > 0) {
-                    json.put("picks", kept)
-                    json.put("selections_count", kept.length())
+                    preview.put("picks", kept)
+                    preview.put("selections_count", kept.length())
                 }
             }
+            for (key in listOf("selections_count", "credits_remaining", "credits_to_use",
+                "trial_prediction", "confirmation_required")) {
+                if (response.has(key) && !response.isNull(key)) preview.put(key, response.opt(key))
+            }
+            val token = response.optString("confirmation_token")
+            val count = response.optInt("credits_to_use", 1)
             val trial = response.optBoolean("trial_prediction")
+            val remaining = response.optInt("credits_remaining", -1)
+            val base = if (trial) "Cette action utilisera votre prédiction d’essai. Continuer ?"
+                else "Cette action utilisera $count crédit(s)" +
+                    (if (remaining >= 0) " sur un solde de $remaining" else "") + ". Continuer ?"
             AlertDialog.Builder(this)
-                .setTitle(if (trial) "🎁 Confirmer le coupon d’essai" else "Confirmer le coupon SEGA")
-                .setMessage(response.optString("message") + lastCreditNotice(
-                    trial, response.optInt("credits_remaining", -1), response.optInt("credits_to_use", 1)))
-                .setNegativeButton("Annuler", null)
-                .setPositiveButton(if (trial) "Confirmer l’essai" else "Confirmer et utiliser les crédits") { _, _ ->
-                    request("Enregistrement du coupon SEGA…", showImmediately = true, task = {
-                        api.post("/api/sega/coupon/access", JSONObject()
-                            .put("confirm", true)
-                            .put("confirmation_token", response.optString("confirmation_token")))
-                    }) { confirmed ->
-                        val charged = confirmed.jsonOrNull()
-                        if (!confirmed.ok || charged?.optBoolean("success") != true) {
-                            showCouponForm()
-                            content.addView(messageCard(
-                                charged?.optString("error")?.takeIf(String::isNotBlank)
-                                    ?: confirmed.errorMessage("Le coupon SEGA n’a pas pu être confirmé.")
-                            ), fullWidth().also { it.topMargin = dp(8) })
-                        } else {
-                            val merged = mergeSegaCoupon(json, charged)
-                            if (!isAdminAccount && charged.optBoolean("credit_charged")) {
-                                refreshCreditBadge(charged.optInt("credits_remaining", 0))
-                            }
-                            showCouponResults(merged)
-                        }
-                    }
-                }.show()
+                .setTitle(if (trial) "Confirmer l’essai" else "Confirmer l’utilisation des crédits")
+                .setMessage(base + lastCreditNotice(trial, remaining, count))
+                .setNegativeButton("Annuler") { _, _ -> cancelCoupon(token, sega = true) }
+                .setPositiveButton("Confirmer") { _, _ -> confirmSegaCouponToken(token, preview) }
+                .setOnCancelListener { cancelCoupon(token, sega = true) }
+                .show()
+            showCouponResults(preview)
+        }
+    }
+
+    private fun confirmSegaCouponToken(token: String, base: JSONObject) {
+        request(
+            "Enregistrement du coupon…",
+            longRunning = true,
+            cancelNote = "Chargement annulé. Vérifiez l’historique : le coupon a peut-être été enregistré.",
+            task = { api.post("/api/sega/coupon/access",
+                JSONObject().put("confirm", true).put("confirmation_token", token)) }
+        ) { result ->
+            val json = result.jsonOrNull()
+            if (!result.ok || json == null || !json.optBoolean("success")) {
+                showCouponForm()
+                content.addView(messageCard(json?.optString("error")
+                    ?: result.errorMessage("La confirmation a échoué.")))
+            } else showCouponResults(mergeSegaCoupon(base, json))
         }
     }
 
@@ -7744,29 +7684,7 @@ class MainActivity : ComponentActivity() {
         ) { result ->
             val json = result.jsonOrNull()
             if (!result.ok || json == null || !json.optBoolean("success")) {
-                val serverText = if (json == null && result.body.isNotBlank()) org.jsoup.Jsoup.parse(result.body).body().text().take(220) else ""
-                val message = json?.optString("error")?.takeIf(String::isNotBlank) ?: when (result.status) {
-                    401 -> "Votre session a expiré. Reconnectez-vous puis réessayez."
-                    403 -> "Aucun crédit de prédiction disponible. Votre solde est affiché dans le générateur; demandez à un administrateur de le recharger."
-                    429 -> "Trop de générations rapprochées. Patientez une minute puis réessayez."
-                    in 500..599 -> "Le serveur de génération a rencontré une erreur (HTTP ${result.status}). Réessayez dans un instant."
-                    0 -> result.errorMessage("Connexion impossible au serveur.")
-                    else -> result.errorMessage("Génération refusée par le serveur (HTTP ${result.status}).")
-                }
-                showCouponForm()
-                content.addView(messageCard(message + if (serverText.isNotBlank()) "\n$serverText" else ""), fullWidth().also { it.topMargin = dp(8) })
-                if (result.status == 403) {
-                    content.addView(actionButton("Recharger mes prédictions") { showOffers(origin = "coupon") }, fullWidth().also { it.topMargin = dp(8) })
-                }
-                content.addView(actionButton("Réessayer avec les mêmes options") { generateCoupon(JSONObject(lastCouponSettings.toString())) }, fullWidth().also { it.topMargin = dp(7) })
-                val contact = json?.optJSONObject("contact")
-                contact?.optString("url")?.takeIf(String::isNotBlank)?.let { url ->
-                    content.addView(actionButton("Voir les offres WhatsApp") { navigateNative(url) }, fullWidth().also { it.topMargin = dp(8) })
-                }
-                contact?.optString("custom_url")?.takeIf(String::isNotBlank)?.let { url ->
-                    content.addView(secondaryButton("Discuter d’une offre personnalisée") { navigateNative(url) }, fullWidth().also { it.topMargin = dp(7) })
-                }
-                contact?.optString("number")?.takeIf(String::isNotBlank)?.let { content.addView(label("Contact WhatsApp · +$it", 12f, MUTED).withMargin(top = 8)) }
+                showCouponGenerationError(result, json, "Connexion impossible au serveur.")
                 return@request
             }
             if (json.optBoolean("confirmation_required")) {
@@ -7806,8 +7724,9 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun cancelCoupon(token: String) {
-        request("Annulation…", { api.post("/api/coupon/generate", JSONObject().put("cancel_confirmation", true).put("confirmation_token", token)) }) {
+    private fun cancelCoupon(token: String, sega: Boolean = false) {
+        val endpoint = if (sega) "/api/sega/coupon/access" else "/api/coupon/generate"
+        request("Annulation…", { api.post(endpoint, JSONObject().put("cancel_confirmation", true).put("confirmation_token", token)) }) {
             showCouponForm()
             Toast.makeText(this, "Génération annulée.", Toast.LENGTH_SHORT).show()
         }
@@ -7849,12 +7768,17 @@ class MainActivity : ComponentActivity() {
             val appliedLead = rule.optInt("applied_min_lead_minutes", 0)
             if (appliedLead > 0) {
                 val requestedLead = rule.optInt("requested_min_lead_minutes", appliedLead)
-                val horizon = rule.optInt("horizon_minutes", 0) / 60
+                val horizonMinutes = rule.optInt("horizon_minutes", 0)
+                val horizonLabel = when {
+                    horizonMinutes <= 0 -> ""
+                    horizonMinutes < 60 -> " · horizon $horizonMinutes min"
+                    else -> " · horizon ${horizonMinutes / 60} h"
+                }
                 content.addView(label(
                     "Coup d'envoi minimum · ≥ $appliedLead min" +
                         (if (requestedLead != appliedLead)
                             " (demandé $requestedLead min, plancher appliqué)" else "") +
-                        " · horizon $horizon h",
+                        horizonLabel,
                     10f, MUTED).withMargin(top = 4))
             }
         }
@@ -7897,8 +7821,7 @@ class MainActivity : ComponentActivity() {
                 card.addView(label("Cote du flux ${jsonText(pick, "book_odds")} · sélection la moins chère du marché", 12f, MUTED).withMargin(top = 5))
             } else {
                 card.addView(label(
-                    if (segaPick) "Probabilité ${pick.optString("probability", "—")}% · modèle SEGA"
-                    else if (pick.optBoolean("is_pes")) "Probabilité ${pick.optString("probability", "—")}% · moteur Solana PES"
+                    if (pick.optBoolean("is_pes")) "Probabilité ${pick.optString("probability", "—")}% · moteur Solana PES"
                     else "Probabilité ${pick.optString("probability", "—")}% · accord ${pick.optString("agreement", "—")}",
                     12f, MUTED).withMargin(top = 7))
                 card.addView(label(
@@ -7992,24 +7915,6 @@ class MainActivity : ComponentActivity() {
             card.addView(label(confidenceLine, 10f, MUTED).withMargin(top = 4))
             content.addView(card, fullWidth().also { it.bottomMargin = dp(11) })
         }
-        if (json.optBoolean("is_sega") && picks.length() > 0) {
-            if (json.has("value_edge")) {
-                val edge = json.optInt("value_edge")
-                val value = json.optBoolean("value")
-                content.addView(label(
-                    if (value) "Valeur +$edge % : la chance du modèle dépasse la cote."
-                    else "Pas de valeur ($edge %) : la chance du modèle reste sous la cote.",
-                    12f, if (value) SEGA_ACCENT else MUTED, bold = true
-                ).withMargin(top = 4, bottom = 4))
-            }
-            if (!json.has("fair_total_odds")) {
-                val covered = json.optInt("covered_count", picks.length())
-                content.addView(label(
-                    "$covered/${picks.length()} paris couverts par le modèle, donc pas de chance combinée pour ce coupon.",
-                    11f, MUTED
-                ).withMargin(top = 2, bottom = 4))
-            }
-        }
         val totalOdds = json.optString("total_odds").takeIf { it.isNotBlank() && it != "null" }
         val fairOdds = json.optString("fair_total_odds").takeIf { it.isNotBlank() && it != "null" }
         if (totalOdds != null || fairOdds != null) {
@@ -8042,16 +7947,6 @@ class MainActivity : ComponentActivity() {
             // l’utilisateur ferme l’application avant la fin des matchs.
             NotificationStore(this).trackCoupon(code, "pending")
             NotificationScheduler.scheduleImmediate(this)
-        }
-        if (json.optBoolean("is_sega") && picks.length() > 0 && (code.isBlank() || code == "null")) {
-            addBookmakerCodePanel(
-                content,
-                title = "Code bookmaker du coupon SEGA",
-                intro = "Même ticket que FIFA et PES : choisissez la marque, puis créez le code du coupon SEGA avant la fin des matchs."
-            ) { choice ->
-                api.post("/api/sega/coupon/bookmaker-code",
-                    JSONObject().put("bookmaker", choice).put("picks", picks))
-            }
         }
         if (json.has("credits_remaining") && !isAdminAccount) {
             NotificationScheduler.handleCreditBalance(this, json.optInt("credits_remaining"))
@@ -8416,6 +8311,12 @@ class MainActivity : ComponentActivity() {
         val code = coupon.optString("coupon_code").takeIf { it.isNotBlank() && it != "null" }
         val matchId = first.optString("match_id").takeIf { it.isNotBlank() && it != "null" }
             ?: coupon.optString("_match_id").takeIf { it.isNotBlank() && it != "null" }
+        val world = when {
+            first.optBoolean("is_sega") -> "sega"
+            first.optBoolean("is_pes") -> "pes"
+            first.optBoolean("calibre_key") || coupon.optString("world") == "real" -> "real"
+            else -> ""
+        }
         val meta = JSONObject()
             .put("kind", kind)
             .put("title", title)
@@ -8424,6 +8325,8 @@ class MainActivity : ComponentActivity() {
             .put("market", market ?: "")
             .put("selection", selection ?: "")
             .put("match_id", matchId ?: "")
+            .put("world", world)
+            .put("sega_match_id", first.optString("sega_match_id").takeIf { it.isNotBlank() && it != "null" } ?: "")
             .put("coupon_code", code ?: "")
             .put("legs", legs)
             .put("created_at", System.currentTimeMillis())
@@ -8671,15 +8574,28 @@ class MainActivity : ComponentActivity() {
         showGallery()
     }
 
-    private fun openGalleryMatch(matchId: String) {
+    private fun openGalleryMatch(matchId: String, world: String = "") {
         if (matchId.isBlank()) return
         val cached = feedCache?.let { array ->
             (0 until array.length()).mapNotNull { array.optJSONObject(it) }
-                .firstOrNull { it.optString("I") == matchId }
+                .firstOrNull { it.optString("I") == matchId || it.optString("SEGAID") == matchId }
         }
         val match = cached ?: findCurrentMatch(matchId)
+            ?: currentMatches.let { array ->
+                (0 until array.length()).mapNotNull { array.optJSONObject(it) }
+                    .firstOrNull { it.optString("SEGAID") == matchId }
+            }
         if (match != null) {
-            showMatchDetail(match)
+            when {
+                match.optBoolean("SEGA") -> showSegaMatchDetail(match, includePrediction = false)
+                match.optBoolean("PES") -> showPesMatchDetail(match, includePrediction = false)
+                match.optBoolean("REAL") -> showRealMatchDetail(match, includePrediction = false)
+                else -> showMatchDetail(match)
+            }
+            return
+        }
+        if (world == "sega") {
+            Toast.makeText(this, "Ce match SEGA n’est plus dans le flux.", Toast.LENGTH_LONG).show()
             return
         }
         runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$SERVER_ORIGIN/match/$matchId"))) }
@@ -8689,7 +8605,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun replayGalleryFilters(filters: JSONObject) {
-        if (filters.optString("world") != "sega" && !hasSession()) {
+        if (!hasSession()) {
             showLogin("Connectez-vous pour générer un coupon avec ces filtres.")
             return
         }
@@ -8738,11 +8654,11 @@ class MainActivity : ComponentActivity() {
         val matchSubtitle = if (multiLeg) "Cotes et informations de la première jambe" else "Cotes et informations du match"
         when {
             canFollowCoupon -> card.addView(actionButton("Ouvrir mes coupons") { showHistory() }, fullWidth().also { it.topMargin = dp(10) })
-            matchId.isNotBlank() -> card.addView(actionButton(matchTitle) { openGalleryMatch(matchId) }, fullWidth().also { it.topMargin = dp(10) })
+            matchId.isNotBlank() -> card.addView(actionButton(matchTitle) { openGalleryMatch(matchId, meta.optString("world")) }, fullWidth().also { it.topMargin = dp(10) })
         }
         val rows = mutableListOf<View>()
         if (canFollowCoupon && matchId.isNotBlank()) {
-            rows.add(menuRow(R.drawable.ic_eye, matchTitle, matchSubtitle) { openGalleryMatch(matchId) })
+            rows.add(menuRow(R.drawable.ic_eye, matchTitle, matchSubtitle) { openGalleryMatch(matchId, meta.optString("world")) })
         }
         if (filters != null && filters.length() > 0) {
             rows.add(menuRow(R.drawable.ic_filter, "Rejouer ces filtres", "Pré-remplir le coupon avec les réglages enregistrés") {

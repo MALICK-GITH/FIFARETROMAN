@@ -267,7 +267,7 @@ def raw_fingerprint(match) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def extract(match, observed_at=None) -> FeedObservation | None:
+def extract(match, observed_at=None, source=None) -> FeedObservation | None:
     """Transforme un match du flux en observation. None si l'identité est invalide."""
     try:
         identity = resolve(match)
@@ -300,17 +300,18 @@ def extract(match, observed_at=None) -> FeedObservation | None:
         period_away=period_away,
         period_count=period_count,
         raw_hash=raw_fingerprint(match),
+        source=source or SOURCE_NAME,
         observed_at=observed_at or utcnow(),
         warnings=tuple(warnings),
     )
 
 
-def collect(fixtures, observed_at=None, payload_hash="") -> CollectionReport:
+def collect(fixtures, observed_at=None, payload_hash="", source=None) -> CollectionReport:
     now = observed_at or utcnow()
     report = CollectionReport(observed_at=now, payload_hash=payload_hash, fixtures=len(fixtures or []))
     seen = set()
     for match in fixtures or []:
-        observation = extract(match, observed_at=now)
+        observation = extract(match, observed_at=now, source=source)
         if observation is None:
             report.rejected.append(match.get("I") if isinstance(match, dict) else match)
             continue

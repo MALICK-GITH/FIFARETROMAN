@@ -27,6 +27,8 @@ from tracking_service import (sync_tracking, refresh_saved_results,
 from match_prediction_consensus import analyze_match
 from engine_reconciliation import EngineReconciliationService
 from veritas import fc_arena, results_api, starz_results, store as veritas_store
+import sega_feed
+import sega_tracking
 
 DEFAULT_FEED_URL = (
     "https://starz-relay-dash.lovable.app/api/888/live"
@@ -145,6 +147,15 @@ def register_cron_routes(app):
                     "error": f"Failed to fetch matches: {str(e)}"
                 }), 500
             
+            sega_matches, sega_stale, sega_updated_at = [], True, None
+            try:
+                with app.app_context():
+                    if sega_tracking.open_sega_picks():
+                        sega_matches, sega_stale, sega_updated_at, _ = sega_feed.fetch_fresh(
+                            with_metadata=True)
+            except Exception:
+                sega_matches, sega_stale, sega_updated_at = [], True, None
+
             # Synchroniser avec le système de tracking
             with app.app_context():
                 owner = veritas_store.acquire_lock(db.session, veritas_store.LOCK_NAME, 240)
@@ -157,6 +168,12 @@ def register_cron_routes(app):
                         analyze_limit=3,  # Analyser 3 matchs par exécution
                         stale=False
                     )
+                    if sega_matches and not sega_stale:
+                        sega_result = refresh_saved_results(
+                            sega_matches, stale=False, observed_at=sega_updated_at,
+                            source=sega_feed.SOURCE_NAME)
+                        result["settled"] = (int(result.get("settled") or 0)
+                                             + int(sega_result.get("settled") or 0))
                 finally:
                     veritas_store.release_lock(db.session, veritas_store.LOCK_NAME, owner)
                 
@@ -165,7 +182,9 @@ def register_cron_routes(app):
                     "timestamp": datetime.utcnow().isoformat(),
                     "matches_processed": len(matches),
                     "predictions_saved": result.get("saved", 0),
-                    "cursor_updated": True
+                    "cursor_updated": True,
+                    "predictions_settled": result.get("settled", 0),
+                    "sega_matches_processed": len(sega_matches) if not sega_stale else 0
                 })
                 
         except Exception as e:
@@ -252,6 +271,14 @@ def register_cron_routes(app):
             # FC Arena passe par date + équipe : ses références sont plus
             # larges que les identifiants, d'où la lecture séparée.
             arena_report = fc_arena.collect_refs(arena_refs)
+            sega_matches, sega_stale, sega_updated_at = [], True, None
+            try:
+                with app.app_context():
+                    if sega_tracking.open_sega_picks():
+                        sega_matches, sega_stale, sega_updated_at, _ = sega_feed.fetch_fresh(
+                            with_metadata=True)
+            except Exception:
+                sega_matches, sega_stale, sega_updated_at = [], True, None
 
             with app.app_context():
                 owner = veritas_store.acquire_lock(db.session, veritas_store.LOCK_NAME, 240)
@@ -305,6 +332,12 @@ def register_cron_routes(app):
                                               f"{str(exc)[:200]}")
                     # Rafraîchir les résultats sauvegardés
                     result = refresh_saved_results(matches)
+                    if sega_matches and not sega_stale:
+                        sega_result = refresh_saved_results(
+                            sega_matches, stale=False, observed_at=sega_updated_at,
+                            source=sega_feed.SOURCE_NAME)
+                        result["settled"] = (int(result.get("settled") or 0)
+                                             + int(sega_result.get("settled") or 0))
                 finally:
                     veritas_store.release_lock(db.session, veritas_store.LOCK_NAME, owner)
 
@@ -314,6 +347,7 @@ def register_cron_routes(app):
                     "matches_updated": len(matches),
                     "predictions_settled": result.get("settled", 0),
                     "coupons_updated": result.get("reconciled", 0),
+                    "sega_matches_updated": len(sega_matches) if not sega_stale else 0,
                 }
                 payload["primary_source"] = primary
                 payload["settled_by_source"] = {
@@ -411,7 +445,8 @@ def register_cron_routes(app):
                 candidates = fast_poll_candidates()
                 open_ids = open_match_ids() if results_api.configured() else []
                 arena_refs = open_match_refs()
-            if not candidates and not open_ids and not arena_refs:
+                sega_wanted = bool(sega_tracking.open_sega_picks())
+            if not candidates and not open_ids and not arena_refs and not sega_wanted:
                 return jsonify({
                     "success": True,
                     "accelerated": False,
@@ -448,6 +483,13 @@ def register_cron_routes(app):
                     # Le flux en panne n'annule pas la preuve externe : le chemin
                     # par identifiant reste applicable dans ce passage.
                     feed_error = str(e)[:200]
+            sega_matches, sega_stale, sega_updated_at = [], True, None
+            if sega_wanted:
+                try:
+                    sega_matches, sega_stale, sega_updated_at, _ = sega_feed.fetch_fresh(
+                        with_metadata=True)
+                except Exception:
+                    sega_matches, sega_stale, sega_updated_at = [], True, None
 
             id_report = results_api.collect_by_ids(open_ids) if open_ids else None
             # Budget court : la capture accélérée tourne chaque minute, une API
@@ -499,6 +541,12 @@ def register_cron_routes(app):
                     # Règle toujours à la fin : la preuve externe ne vaut que si
                     # elle déclenche le règlement, donc la notification.
                     result = refresh_saved_results(matches)
+                    if sega_matches and not sega_stale:
+                        sega_result = refresh_saved_results(
+                            sega_matches, stale=False, observed_at=sega_updated_at,
+                            source=sega_feed.SOURCE_NAME)
+                        result["settled"] = (int(result.get("settled") or 0)
+                                             + int(sega_result.get("settled") or 0))
                 finally:
                     veritas_store.release_lock(db.session, veritas_store.LOCK_NAME, owner)
 
@@ -517,6 +565,7 @@ def register_cron_routes(app):
                 "matches_updated": len(matches),
                 "predictions_settled": result.get("settled", 0),
                 "coupons_updated": result.get("reconciled", 0),
+                "sega_matches_updated": len(sega_matches) if not sega_stale else 0,
                 "external_rows": imported,
                 "primary_source": primary,
                 "settled_by_source": {

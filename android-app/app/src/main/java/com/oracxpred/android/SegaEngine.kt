@@ -604,10 +604,34 @@ internal object SegaEngine {
     private fun outcomeOdd(outcome: JSONObject): Double? =
         outcome.optString("odd").toDoubleOrNull()?.takeIf { !it.isNaN() && it.isFinite() }
 
+    /** Traduit les libellés de marché du formulaire (communs à PES/SEGA) en groupes SEGA. */
+    fun marketGroups(market: String?, autoType: String?): Set<Int>? {
+        val rawMarket = market.orEmpty().trim()
+        val rawAuto = autoType.orEmpty().trim()
+        val label = if (rawMarket.equals("Auto", ignoreCase = true) && rawAuto.isNotBlank() &&
+            !rawAuto.lowercase(Locale.ROOT).startsWith("automatique")) rawAuto else rawMarket
+        val key = label.lowercase(Locale.FRENCH)
+        return when {
+            key.isBlank() || key.startsWith("jouables") || key.startsWith("auto") ||
+                key.startsWith("automatique") -> null
+            key == "1x2" || key.contains("vainqueur") -> setOf(1)
+            key.contains("double chance") -> setOf(8)
+            key.contains("individuel domicile") -> setOf(15)
+            key.contains("individuel extérieur") || key.contains("individuel exterieur") -> setOf(62)
+            key.contains("pair") || key.contains("impair") -> setOf(14)
+            key.contains("marquent") -> setOf(19)
+            key.contains("handicap") -> setOf(2)
+            key.contains("score exact") -> setOf(136)
+            key.contains("over / under") || key == "total de buts" -> setOf(17)
+            else -> null
+        }
+    }
+
     private fun bestWithChance(
         game: JSONObject,
         model: JSONObject,
         groups: Set<Int>?,
+        minProbability: Double? = null,
     ): Pair<Selection, Double>? {
         var best: Pair<Selection, Double>? = null
         val markets = game.optJSONArray("SEGAMARKETS") ?: return null
@@ -621,6 +645,7 @@ internal object SegaEngine {
                 val outcome = outcomes.optJSONObject(j) ?: continue
                 if (outcome.optBoolean("blocked", false)) continue
                 val p = modelProbability(groupId, outcome, model) ?: continue
+                if (minProbability != null && p < minProbability) continue
                 val odd = outcomeOdd(outcome) ?: continue
                 if (odd < MIN_ODD) continue
                 if (best == null || p > best.second) {
@@ -659,14 +684,15 @@ internal object SegaEngine {
         models: Map<String, JSONObject?>,
         count: Int,
         groups: Set<Int>?,
+        minProbability: Double? = null,
     ): List<Selection> {
         val found = ArrayList<Pair<Selection, Double>>()
         val fallback = ArrayList<Selection>()
         for (game in games) {
             val model = models[game.optString("I")]
-            val best = if (model == null) null else bestWithChance(game, model, groups)
-            if (best != null) {
-                found.add(best)
+            if (model != null) {
+                val best = bestWithChance(game, model, groups, minProbability)
+                if (best != null) found.add(best)
                 continue
             }
             fallbackSelection(game, groups)?.let(fallback::add)
@@ -793,8 +819,33 @@ internal object SegaEngine {
         groups: Set<Int>?,
         replay: JSONObject,
         forcedSelections: List<Selection>? = null,
+        market: String? = null,
+        autoType: String? = null,
+        riskThreshold: Int? = null,
+        minLeadMinutes: Int? = null,
     ): JSONObject {
-        val selections = forcedSelections ?: modelCoupon(games, models, wanted, groups)
+        val marketSet = marketGroups(market, autoType)
+        val effectiveGroups = when {
+            marketSet == null -> groups
+            groups == null -> marketSet
+            else -> marketSet.intersect(groups)
+        }
+        val riskPct = (riskThreshold ?: 55).let { if (it in setOf(40, 55, 70)) it else 55 }
+        val minProbability = riskPct / 100.0
+        val requestedLead = (minLeadMinutes ?: 0).coerceAtLeast(0)
+        val appliedLead = if (requestedLead > 0) maxOf(5, requestedLead) else 0
+        val nowSec = System.currentTimeMillis() / 1000
+        // Le flux cyber mêle directs et pré-matchs très proches : la règle de
+        // coup d'envoi ne s'applique qu'aux matchs pas encore commencés, les
+        // directs restent éligibles comme sur le flux virtuel.
+        val eligibleGames = if (appliedLead <= 0) games else games.filter { game ->
+            val live = game.optBoolean("SEGALIVE", false)
+            val rawStart = game.optLong("S", 0L)
+            val start = if (rawStart > 10_000_000_000L) rawStart / 1000 else rawStart
+            live || start <= 0L || start >= nowSec + appliedLead * 60L
+        }
+        val selections = forcedSelections ?: modelCoupon(
+            eligibleGames, models, wanted, effectiveGroups, minProbability)
         val byId = games.associateBy { it.optString("I") }
         val picks = ArrayList<Pick>()
         val pickRows = JSONArray()
@@ -871,6 +922,20 @@ internal object SegaEngine {
             .put("covered_total", picks.size)
             .put("wanted_count", wanted)
             .put("generated_at", System.currentTimeMillis().toString())
+            .put("risk_threshold_requested", riskPct)
+            .put("risk_threshold_applied", riskPct)
+            .put("risk_threshold_adapted", false)
+            .put("kickoff_rule", JSONObject()
+                .put("requested_min_lead_minutes", requestedLead)
+                .put("applied_min_lead_minutes", appliedLead)
+                // Le flux cyber ne publie que les prochains créneaux (10 min
+                // d'écart) : l'horizon réel est d'environ 30 minutes.
+                .put("horizon_minutes", 30))
+            .put("engine", JSONObject()
+                .put("requested_engine", "sega")
+                .put("actual_engines", JSONArray().put("SEGA"))
+                .put("engine_mix", JSONArray().put(JSONObject().put("label", "SEGA").put("legs", picks.size)))
+                .put("fallback_used", false))
             .put("_replay", JSONObject(replay.toString()))
         if (combined.probability != null && combined.probability > 0) {
             result.put("fair_total_odds", fixed2(1.0 / combined.probability))

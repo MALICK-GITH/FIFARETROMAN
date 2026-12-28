@@ -1,4 +1,11 @@
 {
+  "1.5.83": [
+    "SEGA Football devient uniforme ? FIFA et PES : m?mes ?crans, m?mes dialogues et m?me parcours de confirmation, essai gratuit ou cr?dits d?bit?s c?t? serveur",
+    "Le coupon SEGA s'enregistre, se partage avec son code bookmaker et se suit comme les autres mondes : score, r?sultat gagn? ou perdu et historique",
+    "Les fiches match, l'oracle et la galerie SEGA reprennent les fiches et actions standard, avec le ticket CODE DU MATCH",
+    "Le suivi serveur lit le flux 1xBet SEGA en continu autour des fins de match pour r?gler les coupons sans attendre le cron",
+    "Aucune page Sega sur le site ; les autres mondes, moteurs, cr?dits et seuils de risque restent inchang?s"
+  ],
   "1.5.82": [
     "SEGA Football passe par le compte et les crédits : l’essai gratuit ou 1 crédit est confirmé avant l’analyse, puis débité côté serveur",
     "Le coupon SEGA est désormais enregistré et suivi sur le serveur comme FIFA et PES, avec code bookmaker 888starz, 1xBet, Coldbet, Paripesa et Betwinner pour tous ses marchés, dont pair/impair et score exact",

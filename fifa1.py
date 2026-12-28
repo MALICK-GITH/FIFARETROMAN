@@ -34,6 +34,8 @@ from veritas import collector as feed_rules
 import sport_reel
 import top_leagues
 import pes_feed
+import sega_feed
+import sega_tracking
 import calibre_api
 import solana_api
 import solana_pes_api
@@ -3312,12 +3314,26 @@ def api_sync_tracking():
                 real_refresh = refresh_saved_results(real_matches, stale=False, observed_at=real_updated_at)
         except requests.RequestException as exc:
             app.logger.info("Flux réel ignoré pendant le suivi: %s", type(exc).__name__)
+        # Les coupons SEGA suivent le même cycle : le flux 1xBet n'est lu que
+        # lorsqu'une sélection SEGA reste ouverte.
+        sega_refresh = {}
+        try:
+            if sega_tracking.open_sega_picks():
+                sega_matches, sega_stale, sega_updated_at, _sega_source = sega_feed.fetch_fresh(
+                    with_metadata=True)
+                if sega_matches and not sega_stale:
+                    sega_refresh = refresh_saved_results(
+                        sega_matches, stale=False, observed_at=sega_updated_at,
+                        source=sega_feed.SOURCE_NAME)
+        except Exception as exc:
+            app.logger.info("Flux SEGA ignoré pendant le suivi: %s", type(exc).__name__)
         # La synchronisation manuelle doit solder elle aussi : sans cela, un
         # utilisateur qui actualise verrait les scores sans les statuts réglés
         # jusqu'au prochain passage du cron.
         pending_pushes = []
         match_pushes = []
         result["settled"] = int(result.get("settled") or 0) + int(real_refresh.get("settled") or 0)
+        result["settled"] += int(sega_refresh.get("settled") or 0)
         result["settled"] += _settle_saved_rows(pending_pushes, match_pushes)
         db.session.commit()
         notify_settled_coupons(pending_pushes)
@@ -3372,6 +3388,16 @@ def _refresh_coupon_history_async():
                 except Exception:
                     db.session.rollback()
                     app.logger.exception("Impossible d'actualiser les résultats de l'historique des coupons")
+                try:
+                    if sega_tracking.open_sega_picks():
+                        sega_matches, sega_stale, sega_observed_at, _sega_source = sega_feed.fetch_fresh(
+                            with_metadata=True)
+                        if sega_matches and not sega_stale:
+                            refresh_saved_results(
+                                sega_matches, stale=False, observed_at=sega_observed_at,
+                                source=sega_feed.SOURCE_NAME)
+                except Exception as exc:
+                    app.logger.info("Flux SEGA indisponible pour l’historique: %s", type(exc).__name__)
                 finally:
                     db.session.remove()
         finally:
@@ -5250,7 +5276,7 @@ def api_sega_coupon_access():
         record_prediction_consultations(user.id, credit_keys)
         try:
             announce_coupon_created(user.id, saved_coupon, confirmed_picks,
-                                    "SEGA Football", 55)
+                                    "SEGA Football", pending.get("risk_threshold", 55))
         except Exception:
             app.logger.exception("Push de confirmation du coupon SEGA impossible")
         total_odds = (math.prod(_valid_decimal_odds(pick.get("book_odds")) for pick in confirmed_picks)
@@ -5259,6 +5285,8 @@ def api_sega_coupon_access():
         fair_total_odds = (math.prod(_valid_decimal_odds(pick.get("fair_odds")) for pick in confirmed_picks)
                            if all(_valid_decimal_odds(pick.get("fair_odds")) for pick in confirmed_picks)
                            else None)
+        sega_risk = pending.get("risk_threshold", 55)
+        sega_risk_requested = pending.get("risk_threshold_requested", sega_risk)
         return jsonify(success=True, is_sega=True, picks=confirmed_picks,
                        selections_count=len(confirmed_picks),
                        total_odds=round(total_odds, 2) if total_odds else None,
@@ -5269,11 +5297,21 @@ def api_sega_coupon_access():
                        credits_remaining=prediction_credit_balance(user.id),
                        credit_charged=pending_access == "credit" and not user.is_admin,
                        trial_prediction=pending_access == "trial",
+                       risk_threshold_requested=sega_risk_requested,
+                       risk_threshold_applied=sega_risk,
+                       risk_threshold_adapted=sega_risk_requested != sega_risk,
+                       kickoff_rule=pending.get("kickoff_rule") or {},
+                       engine=pending.get("engine_trace") or {},
                        message="")
 
     raw_picks = payload.get("picks")
     if not isinstance(raw_picks, list) or not raw_picks:
         return jsonify(success=False, error="Coupon SEGA invalide."), 400
+    sega_risk_raw = payload.get("risk_threshold")
+    sega_risk = int(sega_risk_raw) if str(sega_risk_raw).isdigit() and int(sega_risk_raw) in (40, 55, 70) else 55
+    sega_kickoff = payload.get("kickoff_rule") if isinstance(payload.get("kickoff_rule"), dict) else {}
+    sega_engine = payload.get("engine") if isinstance(payload.get("engine"), dict) else {
+        "requested_engine": "sega", "actual_engines": ["SEGA"], "fallback_used": False}
     picks = []
     rejected = []
     seen_games = set()
@@ -5353,13 +5391,20 @@ def api_sega_coupon_access():
                        coupon_code=saved_coupon.code if saved_coupon else None,
                        credits_remaining=prediction_credit_balance(user.id),
                        credit_charged=False, trial_prediction=False,
+                       risk_threshold_requested=sega_risk,
+                       risk_threshold_applied=sega_risk,
+                       risk_threshold_adapted=False,
+                       kickoff_rule=sega_kickoff,
+                       engine=sega_engine,
                        free_reason="admin", message="")
 
     PendingCoupon.query.filter_by(user_id=user.id).delete(synchronize_session=False)
     confirmation_token = secrets.token_urlsafe(32)
     pending_payload = {
         "picks": picks, "access_state": access,
-        "market_label": "SEGA Football", "risk_threshold": 55,
+        "market_label": "SEGA Football", "risk_threshold": sega_risk,
+        "risk_threshold_requested": sega_risk,
+        "kickoff_rule": sega_kickoff, "engine_trace": sega_engine,
     }
     db.session.add(PendingCoupon(token=confirmation_token, user_id=user.id,
                                  payload=json.dumps(pending_payload, ensure_ascii=False)))
@@ -13072,6 +13117,10 @@ if __name__ == "__main__":
 
     print("🎯 Toutes les fonctionnalités sont opérationnelles !")
     print("=" * 50)
+
+    # Le flux SEGA ne montre l'état terminé que quelques secondes : le poller
+    # capture la fin des matchs suivis sans dépendre de la cadence des crons.
+    sega_tracking.start_poller(app)
 
     try:
         app.run(host=host, port=port, debug=False, threaded=True)

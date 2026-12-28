@@ -59,6 +59,7 @@ EXTERNAL_SOURCES = (EXTERNAL_SOURCE, ARENA_SOURCE)
 SOURCE_PRIORITY = {
     "888starz-results": 0,
     "888starz résultats": 0,
+    "1xbet sega": 0,
     "fc-arena": 1,
     "fc arena": 1,
     "results-db": 2,
@@ -629,7 +630,8 @@ def announce_coupon_created(user_id, coupon, picks, market_label="Automatique", 
 def _record_match_results(fixtures, observed_at=None, source="888Starz"):
     """Enregistre l'état observé, sans jamais inventer score ni fin de match."""
     now = observed_at.replace(tzinfo=None) if observed_at and observed_at.tzinfo else (observed_at or _utcnow())
-    report = collector.collect([m for m in (fixtures or []) if isinstance(m, dict)], observed_at=now)
+    report = collector.collect([m for m in (fixtures or []) if isinstance(m, dict)],
+                               observed_at=now, source=source)
     for observation in report.observations:
         match_id = observation.match_id
         row = db.session.get(TrackingMatchResult, match_id)
@@ -648,7 +650,7 @@ def _record_match_results(fixtures, observed_at=None, source="888Starz"):
                 row.finish_observed_at = now
                 row.source_payload_hash = observation.raw_hash
                 row.finished = True
-                store.record_provenance(db.session, observation)
+                store.record_provenance(db.session, observation, source=source)
                 store.audit(db.session, "result_confirmed", "match", match_id,
                             {"evidence": list(observation.finish_evidence),
                              "score": [observation.home_score, observation.away_score]})
@@ -918,10 +920,12 @@ def _reconcile_archived_results(current_match_ids=()):
     return reconciled
 
 
-def refresh_saved_results(matches, stale=False, observed_at=None):
+def refresh_saved_results(matches, stale=False, observed_at=None, source=None):
     """Refresh and settle existing coupon picks without generating new predictions."""
     fixtures = [m for m in (matches or []) if isinstance(m, dict) and m.get("I") and m.get("O1") and m.get("O2")]
-    _record_match_results(fixtures, observed_at=observed_at if stale else None)
+    if source is None:
+        source = "1xBet SEGA" if fixtures and all(m.get("SEGA") for m in fixtures) else "888Starz"
+    _record_match_results(fixtures, observed_at=observed_at if stale else None, source=source)
     reconciled = _reconcile_archived_results(str(match.get("I")) for match in fixtures)
     pending_pushes = []
     match_pushes = []
@@ -1202,7 +1206,11 @@ def save_coupon(user_id, picks, market="Automatique"):
         quote_snapshot = {
             "source": ("Cotes bookmaker PES" if pick.get("odds_only")
                        else ("PES · flux bookmaker" if pick.get("is_pes")
-                             else ("Starz Relay Dash" if pick.get("book_odds") else None))),
+                             else ("Cotes du flux SEGA" if (
+                                 pick.get("is_sega") or
+                                 "SEGA" in str(pick.get("prediction_engine") or
+                                               pick.get("engine") or "").upper())
+                                   else ("Starz Relay Dash" if pick.get("book_odds") else None)))),
             "indicator": pick.get("bookmaker_market_indicator"),
             "status": pick.get("bookmaker_market_status") or (
                 "matched" if pick.get("book_odds") else "unavailable"),
