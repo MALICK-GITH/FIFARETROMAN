@@ -1777,6 +1777,68 @@ def api_pes_match_prediction(match_id):
     return response
 
 
+@app.route('/api/sega/match/<string:match_id>/access', methods=['GET', 'POST'])
+@limiter.limit("20 per minute")
+def api_sega_match_access(match_id):
+    """Protège l'analyse locale SEGA par les mêmes crédits que FIFA/PES.
+
+    Le modèle SEGA reste exécuté dans l'application, mais l'autorisation et le
+    débit sont centralisés ici : un client ne peut donc plus contourner le
+    compte, l'essai gratuit ou le solde de crédits.
+    """
+    user = get_current_user()
+    if not user or not user.is_active:
+        return jsonify(success=False, error="Connectez-vous pour consulter cette prédiction."), 401
+    clean_id = str(match_id).strip()
+    if not re.fullmatch(r"sega-\d+", clean_id):
+        return jsonify(success=False, error="Identifiant de match SEGA invalide."), 400
+    access_key = clean_id
+    access = prediction_access_for(user, access_key)
+    if access == "disabled":
+        return jsonify(success=False, error="Ce compte est désactivé. Contactez l’administrateur."), 403
+    if access == "no_credits":
+        return jsonify(success=False,
+                       error="Aucun crédit de prédiction disponible. Contactez l’administrateur pour recharger votre solde.",
+                       credits_remaining=prediction_credit_balance(user.id)), 403
+    free_reason = {"unlimited": "admin", "same_trial": "trial_used",
+                   "same_credit": "already_unlocked"}.get(access)
+    confirmation_key = f"sega_prediction_confirmation_{clean_id}"
+    if access in ("trial", "credit") and request.method == "GET":
+        token = secrets.token_urlsafe(32)
+        session[confirmation_key] = {"token": token, "user_id": user.id,
+                                     "access": access, "created_at": time.time()}
+        message = ("Cette analyse SEGA utilise votre prédiction d’essai gratuite. "
+                   "Confirmer pour lancer le modèle SEGA ?" if access == "trial" else
+                   "L’analyse SEGA de ce match utilisera 1 crédit de prédiction. "
+                   f"Solde actuel : {prediction_credit_balance(user.id)}. Aucun crédit ne sera débité avant confirmation.")
+        return jsonify(success=True, confirmation_required=True, confirmation_token=token,
+                       trial_prediction=access == "trial", credits_to_use=0 if access == "trial" else 1,
+                       credits_remaining=prediction_credit_balance(user.id), message=message)
+    if access in ("trial", "credit"):
+        body = request.get_json(silent=True) or {}
+        pending = session.get(confirmation_key) or {}
+        valid = bool(body.get("confirmation_token") and
+                     body.get("confirmation_token") == pending.get("token") and
+                     str(pending.get("user_id")) == str(user.id) and
+                     pending.get("access") == access and
+                     time.time() - float(pending.get("created_at") or 0) <= 900)
+        session.pop(confirmation_key, None)
+        if not valid:
+            return jsonify(success=False, error="Cette confirmation a expiré. Relancez l’analyse SEGA."), 409
+    charged = True
+    if access == "trial":
+        charged = record_free_prediction(user, access_key)
+    elif access == "credit":
+        charged = consume_prediction_credit(user, access_key)
+    if not charged:
+        return jsonify(success=False, error="Le crédit ou l’essai n’a pas pu être confirmé. Aucun crédit n’a été débité."), 409
+    record_prediction_consultations(user.id, [access_key])
+    return jsonify(success=True, credit_charged=access == "credit",
+                   trial_prediction=access == "trial", access=access,
+                   free_reason=free_reason,
+                   credits_remaining=prediction_credit_balance(user.id))
+
+
 @app.route("/api/real/leagues")
 def api_real_leagues():
     """Ligues qui ont au moins un match réel dans la fenêtre du coupon.
@@ -5098,6 +5160,260 @@ def api_generate_coupon():
                              "Aucun pari ne respecte ces filtres pour les matchs analysés. Essayez un autre marché ou un risque plus élevé.")))
 
 
+@app.route('/api/sega/coupon/access', methods=['POST'])
+@limiter.limit("10 per minute")
+def api_sega_coupon_access():
+    """Confirme, débite et enregistre un coupon SEGA comme FIFA/PES.
+
+    Les sélections sont calculées par le modèle SEGA embarqué dans l'app, puis
+    contrôlées ici : marché convertible en code bookmaker, cote valide, match
+    unique. Le coupon est ensuite archivé et suivi côté serveur comme les
+    autres mondes, avec essai gratuit, crédits et confirmation explicite.
+    """
+    user = get_current_user()
+    if not user or not user.is_active:
+        return jsonify(success=False, error="Connectez-vous pour générer un coupon."), 401
+    payload = request.get_json(silent=True) or {}
+    if payload.get("cancel_confirmation") is True:
+        token = str(payload.get("confirmation_token") or "")
+        pending_record = PendingCoupon.query.filter_by(token=token, user_id=user.id).first() if token else None
+        if pending_record:
+            db.session.delete(pending_record)
+            db.session.commit()
+        return jsonify(success=True, cancelled=True)
+
+    if payload.get("confirm") is True:
+        token = str(payload.get("confirmation_token") or "")
+        pending_record = PendingCoupon.query.filter_by(token=token, user_id=user.id).first() if token else None
+        if not pending_record or (datetime.datetime.utcnow() - pending_record.created_at).total_seconds() > 900:
+            if pending_record:
+                db.session.delete(pending_record)
+                db.session.commit()
+            return jsonify(success=False,
+                           error="Cette confirmation a expiré. Relancez le coupon SEGA."), 409
+        pending = json.loads(pending_record.payload)
+        confirmed_picks = [pick for pick in pending.get("picks", [])
+                           if isinstance(pick, dict) and pick.get("match_id")]
+        pending_access = pending.get("access_state")
+        if not confirmed_picks:
+            db.session.delete(pending_record)
+            db.session.commit()
+            return jsonify(success=False, error="Aucune sélection SEGA valide dans ce coupon."), 409
+        claimed = (PendingCoupon.query.filter_by(id=pending_record.id, user_id=user.id)
+                   .delete(synchronize_session=False))
+        if claimed != 1:
+            db.session.rollback()
+            return jsonify(success=False,
+                           error="Cette confirmation a déjà été traitée. Relancez le coupon SEGA."), 409
+        credit_keys = ["sega-" + str(pick.get("game_id") or pick.get("match_id")) for pick in confirmed_picks]
+        if pending_access == "trial":
+            if len(confirmed_picks) != 1 or not record_free_prediction(
+                    user, credit_keys[0], commit=False):
+                db.session.rollback()
+                return jsonify(success=False,
+                               error="L’essai gratuit a déjà été utilisé. Contactez l’administrateur pour obtenir des crédits."), 409
+        elif pending_access == "credit" and not user.is_admin:
+            credits_to_use = len(confirmed_picks)
+            try:
+                changed = (PredictionCreditBalance.query.filter_by(user_id=user.id)
+                           .filter(PredictionCreditBalance.credits >= credits_to_use)
+                           .update({PredictionCreditBalance.credits:
+                                    PredictionCreditBalance.credits - credits_to_use},
+                                   synchronize_session=False))
+                if changed != 1:
+                    db.session.rollback()
+                    return jsonify(success=False,
+                                   error="Solde insuffisant. Aucun crédit n’a été débité."), 409
+                for key in credit_keys:
+                    db.session.add(PredictionCreditTransaction(
+                        user_id=user.id, amount=-1, reason="coupon", match_id=key))
+                    if not CreditPredictionAccess.query.filter_by(
+                            user_id=user.id, match_id=key).first():
+                        db.session.add(CreditPredictionAccess(user_id=user.id, match_id=key))
+            except Exception:
+                db.session.rollback()
+                app.logger.exception("Échec du débit atomique du coupon SEGA")
+                return jsonify(success=False,
+                               error="Le débit du coupon a échoué. Aucun crédit n’a été consommé."), 409
+        elif pending_access != "unlimited" or not user.is_admin:
+            db.session.rollback()
+            return jsonify(success=False,
+                           error="Accès au coupon SEGA expiré ou invalide. Relancez la génération."), 403
+        saved_coupon = save_tracked_coupon(user.id, confirmed_picks, "SEGA Football")
+        try:
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            app.logger.exception("Échec de validation de la confirmation du coupon SEGA")
+            return jsonify(success=False,
+                           error="La confirmation n’a pas pu être enregistrée. Réessayez."), 409
+        record_prediction_consultations(user.id, credit_keys)
+        try:
+            announce_coupon_created(user.id, saved_coupon, confirmed_picks,
+                                    "SEGA Football", 55)
+        except Exception:
+            app.logger.exception("Push de confirmation du coupon SEGA impossible")
+        total_odds = (math.prod(_valid_decimal_odds(pick.get("book_odds")) for pick in confirmed_picks)
+                      if all(_valid_decimal_odds(pick.get("book_odds")) for pick in confirmed_picks)
+                      else None)
+        fair_total_odds = (math.prod(_valid_decimal_odds(pick.get("fair_odds")) for pick in confirmed_picks)
+                           if all(_valid_decimal_odds(pick.get("fair_odds")) for pick in confirmed_picks)
+                           else None)
+        return jsonify(success=True, is_sega=True, picks=confirmed_picks,
+                       selections_count=len(confirmed_picks),
+                       total_odds=round(total_odds, 2) if total_odds else None,
+                       fair_total_odds=round(fair_total_odds, 2) if fair_total_odds else None,
+                       total_odds_source="Cotes du flux SEGA",
+                       confirmation_required=False,
+                       coupon_code=saved_coupon.code if saved_coupon else None,
+                       credits_remaining=prediction_credit_balance(user.id),
+                       credit_charged=pending_access == "credit" and not user.is_admin,
+                       trial_prediction=pending_access == "trial",
+                       message="")
+
+    raw_picks = payload.get("picks")
+    if not isinstance(raw_picks, list) or not raw_picks:
+        return jsonify(success=False, error="Coupon SEGA invalide."), 400
+    picks = []
+    rejected = []
+    seen_games = set()
+    for row in raw_picks[:10]:
+        if not isinstance(row, dict):
+            continue
+        pick = dict(row)
+        raw_match_id = str(pick.get("match_id") or pick.get("sega_match_id") or "").strip()
+        raw_game_id = str(pick.get("game_id") or "").strip()
+        game_id = raw_game_id if raw_game_id.isdigit() else raw_match_id.replace("sega-", "", 1)
+        if not game_id.isdigit() or int(game_id) <= 0 or int(game_id) in seen_games:
+            continue
+        game_id = int(game_id)
+        pick["is_sega"] = True
+        pick["is_pes"] = False
+        pick["prediction_engine"] = "SEGA"
+        pick["engine"] = "SEGA"
+        pick["match_id"] = str(game_id)
+        pick["game_id"] = game_id
+        pick["sega_match_id"] = f"sega-{game_id}"
+        side = str(pick.get("side") or pick.get("raw_selection") or "").strip().upper()
+        pick["side"] = side
+        pick["raw_selection"] = side
+        pick["display_selection"] = str(pick.get("display_selection") or pick.get("selection") or "")
+        leg, reason = selection_to_leg(pick)
+        odds = _valid_decimal_odds(pick.get("book_odds")) or _valid_decimal_odds(pick.get("coef"))
+        if leg is None or not odds or odds <= 1:
+            rejected.append(reason or "cote invalide")
+            continue
+        pick["book_odds"] = round(float(odds), 3)
+        if not pick.get("kickoff_ts"):
+            pick["kickoff_ts"] = 0
+        if not pick.get("probability") and pick.get("probability") != 0:
+            pick["probability"] = None
+        seen_games.add(game_id)
+        picks.append(pick)
+    if not picks:
+        detail = f" ({rejected[0]})" if rejected else ""
+        return jsonify(success=False,
+                       error="Aucune sélection SEGA convertible en code bookmaker" + detail + "."), 422
+    access = prediction_access_for(user, "coupon")
+    if access == "disabled":
+        return jsonify(success=False, error="Ce compte est désactivé. Contactez l’administrateur."), 403
+    if access == "no_credits":
+        return jsonify(success=False, error="Aucun crédit de prédiction disponible.",
+                       credits_remaining=prediction_credit_balance(user.id)), 403
+    if access == "trial":
+        picks = picks[:1]
+    elif access == "credit" and not user.is_admin:
+        balance = prediction_credit_balance(user.id)
+        picks = picks[:max(0, balance)]
+    if not picks:
+        return jsonify(success=False, error="Aucun crédit de prédiction disponible.",
+                       credits_remaining=prediction_credit_balance(user.id)), 403
+
+    if access == "unlimited":
+        saved_coupon = save_tracked_coupon(user.id, picks, "SEGA Football")
+        try:
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            app.logger.exception("Échec de la sauvegarde du coupon SEGA")
+            return jsonify(success=False,
+                           error="Le coupon SEGA n’a pas pu être enregistré. Réessayez."), 409
+        total_odds = (math.prod(_valid_decimal_odds(pick.get("book_odds")) for pick in picks)
+                      if all(_valid_decimal_odds(pick.get("book_odds")) for pick in picks)
+                      else None)
+        fair_total_odds = (math.prod(_valid_decimal_odds(pick.get("fair_odds")) for pick in picks)
+                           if all(_valid_decimal_odds(pick.get("fair_odds")) for pick in picks)
+                           else None)
+        return jsonify(success=True, is_sega=True, picks=picks,
+                       selections_count=len(picks),
+                       total_odds=round(total_odds, 2) if total_odds else None,
+                       fair_total_odds=round(fair_total_odds, 2) if fair_total_odds else None,
+                       total_odds_source="Cotes du flux SEGA",
+                       confirmation_required=False,
+                       coupon_code=saved_coupon.code if saved_coupon else None,
+                       credits_remaining=prediction_credit_balance(user.id),
+                       credit_charged=False, trial_prediction=False,
+                       free_reason="admin", message="")
+
+    PendingCoupon.query.filter_by(user_id=user.id).delete(synchronize_session=False)
+    confirmation_token = secrets.token_urlsafe(32)
+    pending_payload = {
+        "picks": picks, "access_state": access,
+        "market_label": "SEGA Football", "risk_threshold": 55,
+    }
+    db.session.add(PendingCoupon(token=confirmation_token, user_id=user.id,
+                                 payload=json.dumps(pending_payload, ensure_ascii=False)))
+    db.session.commit()
+    trial = access == "trial"
+    credits_to_use = 1 if trial else len(picks)
+    return jsonify(success=True, confirmation_required=True,
+                   confirmation_token=confirmation_token,
+                   trial_prediction=trial, credits_to_use=credits_to_use,
+                   credits_remaining=prediction_credit_balance(user.id),
+                   selections_count=len(picks),
+                   allowed_match_ids=[pick["match_id"] for pick in picks],
+                   message=("Ce coupon SEGA utilise votre essai gratuit sur une sélection."
+                            if trial else
+                            f"Ce coupon SEGA utilisera {len(picks)} crédit(s) de prédiction. Aucun débit avant confirmation."))
+
+
+@app.route('/api/sega/coupon/bookmaker-code', methods=['POST'])
+@limiter.limit("5 per minute")
+def api_sega_coupon_bookmaker_code():
+    """Crée le même code 1xPlatform pour un coupon SEGA local.
+
+    Les sélections sont calculées dans l'application, mais le code est bien
+    généré par le serveur de coupons afin de garder les mêmes marques et les
+    mêmes contrôles que FIFA/PES.
+    """
+    user = get_current_user()
+    if not user or not user.is_active:
+        return jsonify(success=False, error="Connectez-vous pour générer un code bookmaker."), 401
+    payload = request.get_json(silent=True) or {}
+    try:
+        bookmaker = normalize_bookmaker(payload.get("bookmaker"))
+    except CouponBuildError as exc:
+        return jsonify(success=False, error=str(exc)), 400
+    raw_picks = payload.get("picks")
+    if not isinstance(raw_picks, list) or not raw_picks:
+        return jsonify(success=False, error="Ce coupon SEGA ne contient aucune sélection."), 422
+    picks = []
+    for row in raw_picks[:10]:
+        if not isinstance(row, dict) or not row.get("is_sega"):
+            continue
+        row = dict(row)
+        row["is_sega"] = True
+        picks.append(row)
+    if not picks:
+        return jsonify(success=False, error="Les sélections SEGA sont invalides."), 422
+    try:
+        result = generate_bookmaker_coupon(picks, bookmaker=bookmaker)
+    except Exception:
+        app.logger.exception("Échec de la génération du code SEGA")
+        return jsonify(success=False, error="La création du code bookmaker a échoué. Réessayez."), 502
+    return jsonify(result), (200 if result.get("success") else (422 if result.get("unsupported") else 502))
+
+
 @app.route('/api/coupon/<string:code>/bookmaker-code', methods=['POST'])
 @limiter.limit("5 per minute")
 def api_coupon_bookmaker_code(code):
@@ -5167,6 +5483,7 @@ def api_match_bookmaker_code(match_id):
         if score_match:
             line = int(score_match.group(1)) + int(score_match.group(2)) / 1000.0
     is_pes = bool(payload.get("is_pes"))
+    is_sega = bool(payload.get("is_sega"))
     book_odds = payload.get("book_odds")
     if book_odds in (None, "") and is_pes:
         # L'app ne résout pas toujours la cote d'un marché PES : on la
@@ -5175,6 +5492,7 @@ def api_match_bookmaker_code(match_id):
                                    payload.get("side"), line)
     pick = {
         "match_id": match_id,
+        "game_id": payload.get("game_id"),
         "home": payload.get("home") or "Domicile",
         "away": payload.get("away") or "Extérieur",
         "market": market,
@@ -5185,6 +5503,7 @@ def api_match_bookmaker_code(match_id):
         # Les marchés pair/impair et score exact ne sont cotés que par le
         # flux PES : sans ce marqueur, leur conversion est refusée.
         "is_pes": is_pes,
+        "is_sega": is_sega,
     }
     try:
         result = generate_bookmaker_coupon([pick], bookmaker=bookmaker)

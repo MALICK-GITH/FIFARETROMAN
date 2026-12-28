@@ -1,4 +1,10 @@
 {
+  "1.5.82": [
+    "SEGA Football passe par le compte et les crédits : l’essai gratuit ou 1 crédit est confirmé avant l’analyse, puis débité côté serveur",
+    "Le coupon SEGA est désormais enregistré et suivi sur le serveur comme FIFA et PES, avec code bookmaker 888starz, 1xBet, Coldbet, Paripesa et Betwinner pour tous ses marchés, dont pair/impair et score exact",
+    "La fiche d’un match SEGA affiche le ticket CODE DU MATCH pour créer directement un code bookmaker sur le choix 1X2 du modèle",
+    "Aucune page Sega sur le site ; les autres mondes, moteurs et règles restent inchangés"
+  ],
   "1.5.81": [
     "SEGA Football rejoint l’application : flux 1xBet et oracle Sega lus directement depuis l’app, sans crédit ni serveur",
     "Le monde SEGA apparaît dans Matchs, l’Oracle et le Coupon : onglets Tous / En direct / À venir, marchés dépliables et fiche match complète (probabilités, buts, totaux, handicaps, scores exacts, mi-temps, forme, modèle)",

@@ -3431,6 +3431,39 @@ class MainActivity : ComponentActivity() {
                 fullWidth().also { it.topMargin = dp(8) })
             return
         }
+        loadSegaPrediction(match)
+    }
+
+    /** Même parcours d'accès que FIFA et PES : confirmation, puis débit. */
+    private fun loadSegaPrediction(match: JSONObject) {
+        val matchId = match.optString("I")
+        request("Vérification de l'accès à l'analyse SEGA…", showImmediately = true, task = {
+            api.get("/api/sega/match/${android.net.Uri.encode(matchId)}/access")
+        }) { result ->
+            val response = result.jsonOrNull()
+            if (result.ok && response?.optBoolean("confirmation_required") == true) {
+                val trial = response.optBoolean("trial_prediction")
+                AlertDialog.Builder(this)
+                    .setTitle(if (trial) "🎁 Confirmer la prédiction d’essai" else "Confirmer l’analyse SEGA")
+                    .setMessage(response.optString("message") + lastCreditNotice(
+                        trial, response.optInt("credits_remaining", -1),
+                        response.optInt("credits_to_use", 1)))
+                    .setNegativeButton("Annuler", null)
+                    .setPositiveButton(if (trial) "Confirmer l’essai" else "Confirmer et utiliser 1 crédit") { _, _ ->
+                        request("Analyse SEGA du match…", showImmediately = true, task = {
+                            api.post("/api/sega/match/${android.net.Uri.encode(matchId)}/access",
+                                JSONObject().put("confirmation_token", response.optString("confirmation_token")))
+                        }) { confirmed -> fetchSegaPrediction(match, confirmed.jsonOrNull()) }
+                    }.show()
+                return@request
+            }
+            if (!result.ok || response?.optBoolean("success") != true) {
+                content.addView(messageCard(result.errorMessage("Analyse SEGA momentanément indisponible.")), fullWidth())
+            } else fetchSegaPrediction(match, response)
+        }
+    }
+
+    private fun fetchSegaPrediction(match: JSONObject, access: JSONObject?) {
         val loading = label("Lecture du pronostic SEGA…", 13f, MUTED).withMargin(top = 12)
         content.addView(loading)
         val generation = contentGeneration
@@ -3439,12 +3472,9 @@ class MainActivity : ComponentActivity() {
             mainHandler.post {
                 if (generation != contentGeneration) return@post
                 loading.visibility = View.GONE
-                if (result.data != null) {
-                    renderSegaPrediction(match, result.data)
-                } else {
-                    content.addView(messageCard(result.error ?: SegaEngine.ORACLE_MATCH_ERROR),
-                        fullWidth().also { it.topMargin = dp(8) })
-                }
+                if (result.data != null) renderSegaPrediction(match, result.data, access)
+                else content.addView(messageCard(result.error ?: SegaEngine.ORACLE_MATCH_ERROR),
+                    fullWidth().also { it.topMargin = dp(8) })
                 renderSegaMarkets(match)
                 content.addView(secondaryButton("Retour") { restorePreviousScreen() },
                     fullWidth().also { it.topMargin = dp(10) })
@@ -3516,7 +3546,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun renderSegaPrediction(match: JSONObject, data: JSONObject) {
+    private fun renderSegaPrediction(match: JSONObject, data: JSONObject, access: JSONObject? = null) {
         val model = data.optJSONObject("model") ?: return
         val pr = data.optJSONObject("prediction") ?: return
         val home = match.optString("O1", "Domicile")
@@ -3750,6 +3780,38 @@ class MainActivity : ComponentActivity() {
             if (notSupported.isNotBlank()) card08.addView(label("Non couverts · $notSupported", 10f, MUTED).withMargin(top = 3))
         }
         card08.addView(label("Modèle SEGA · probabilités indicatives, sans garantie de résultat.", 10f, MUTED).withMargin(top = 6))
+
+        // Même transparence de débit que FIFA et PES.
+        access?.let { paid ->
+            val note = when {
+                paid.optBoolean("credit_charged") -> "1 crédit de prédiction utilisé · solde restant : ${paid.optInt("credits_remaining", 0)}"
+                paid.optBoolean("trial_prediction") -> "Prédiction d’essai utilisée · aucun crédit débité"
+                paid.optString("free_reason") == "admin" -> "Compte administrateur · analyse sans débit"
+                paid.optString("free_reason") == "already_unlocked" -> "Prédiction déjà débloquée pour ce match · aucun nouveau crédit"
+                else -> "Analyse SEGA autorisée"
+            }
+            content.addView(label(note, 11f, SEGA_ACCENT, bold = true).withMargin(top = 8, bottom = 3))
+            if (paid.optBoolean("credit_charged") && !isAdminAccount) {
+                refreshCreditBadge(paid.optInt("credits_remaining", 0))
+            }
+        }
+
+        // Le ticket du match est identique aux prédictions FIFA/PES : il crée
+        // directement un code 1xPlatform pour le choix 1X2 du modèle.
+        val pickKey = pr.optString("pick")
+        val selected = when (pickKey) { "1" -> home; "2" -> away; else -> "Nul" }
+        val side = when (pickKey) { "1" -> "HOME"; "2" -> "AWAY"; else -> "DRAW" }
+        val codeOdds = oddsMap(match)
+        val odd = codeOdds[when (pickKey) { "1" -> 1; "2" -> 3; else -> 2 }]?.replace(',', '.')?.toDoubleOrNull()
+        val gameId = match.optLong("SEGAID", 0L)
+        if (gameId > 0 && odd != null && odd > 1.0) {
+            addMatchCodeTicket(content, home, away, "1X2", selected) { choice ->
+                api.post("/api/match/${android.net.Uri.encode(match.optString("I"))}/bookmaker-code",
+                    JSONObject().put("bookmaker", choice).put("home", home).put("away", away)
+                        .put("market", "1X2").put("selection", selected).put("side", side)
+                        .put("book_odds", odd).put("is_sega", true).put("game_id", gameId))
+            }
+        }
     }
 
     private fun renderSegaMarkets(match: JSONObject) {
@@ -7363,7 +7425,7 @@ class MainActivity : ComponentActivity() {
             "pitch" -> "Pitch Oracle · un modèle entraîné sur cette ligue seule. Une jambe n’est proposée que si le backtest du modèle bat la référence, sinon le moteur rapide complète."
             "solana" -> "Solana 1X · probabilités recalculées match par match, avec une précision mesurée par ligue. Les compétitions Penalty sont écartées, et chaque jambe porte la cote réelle du flux."
             "pes" -> "Solana PES · probabilités calibrées sur 192 111 matchs, appariées par identifiant ; chaque jambe est la sélection la plus probable du marché choisi, à la cote du flux. Le niveau de risque filtre quand le marché le permet, sinon le seuil réellement appliqué est annoncé. Les matchs non couverts par le modèle sont écartés."
-            "sega" -> "SEGA Football · flux 1xBet cyber et oracle public Sega interrogés directement depuis l'app, sans crédit ni serveur. La plus probable des sélections cotées est retenue, avec repli sur la cote la plus courte si le modèle ne couvre pas un match."
+            "sega" -> "SEGA Football · flux 1xBet cyber et oracle Sega. Les analyses et coupons suivent les mêmes crédits et confirmations que FIFA et PES."
             else -> "Mode rapide · interroge les APIs de prédiction en parallèle."
         }
         engineFifa.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
@@ -7427,7 +7489,7 @@ class MainActivity : ComponentActivity() {
             engineHelp.visibility = if (pes) View.GONE else View.VISIBLE
             engineHelp.text = engineHelpText(currentEngineKey())
             if (sega) {
-                balanceLabel.text = "SEGA Football · génération locale avec le modèle Sega, sans crédit."
+                balanceLabel.text = "SEGA Football · les crédits et la confirmation sont appliqués comme pour FIFA et PES."
                 balanceLabel.setTextColor(SEGA_ACCENT)
             } else if (balanceLabel.text.startsWith("SEGA Football")) {
                 balanceLabel.text = when {
@@ -7467,16 +7529,14 @@ class MainActivity : ComponentActivity() {
         content.addView(form, fullWidth().also { it.bottomMargin = dp(12) })
         val generate = actionButton(if (loggedIn) "✦   Générer le coupon" else "Se connecter pour générer le coupon") {
             val segaCouponWorld = couponWorld == "sega"
-            if (!segaCouponWorld) {
-                if (!hasSession()) {
-                    showLogin("Connectez-vous pour générer un coupon.")
-                    return@actionButton
-                }
-                if (!isAdminAccount && availableCredits != null && availableCredits!! <= 0 && !trialAvailable) {
-                    Toast.makeText(this, "Aucun crédit disponible. Choisissez une offre pour recharger votre compte.", Toast.LENGTH_LONG).show()
-                    showOffers(origin = "coupon")
-                    return@actionButton
-                }
+            if (!hasSession()) {
+                showLogin("Connectez-vous pour générer un coupon.")
+                return@actionButton
+            }
+            if (!isAdminAccount && availableCredits != null && availableCredits!! <= 0 && !trialAvailable) {
+                Toast.makeText(this, "Aucun crédit disponible. Choisissez une offre pour recharger votre compte.", Toast.LENGTH_LONG).show()
+                showOffers(origin = "coupon")
+                return@actionButton
             }
             val engineKey = currentEngineKey()
             if (engineKey in listOf("old", "auto", "oracxpred", "master", "pitch", "solana")) couponVirtualEngine = engineKey
@@ -7565,8 +7625,110 @@ class MainActivity : ComponentActivity() {
                     fullWidth().also { it.topMargin = dp(7) })
                 return@request
             }
-            showCouponResults(json)
+            confirmSegaCoupon(json)
         }
+    }
+
+    private fun confirmSegaCoupon(json: JSONObject) {
+        val picks = json.optJSONArray("picks") ?: JSONArray()
+        if (picks.length() == 0) {
+            showCouponResults(json)
+            return
+        }
+        request("Vérification de l'accès au coupon SEGA…", showImmediately = true, task = {
+            api.post("/api/sega/coupon/access",
+                JSONObject().put("picks", picks).put("count", picks.length()))
+        }) { access ->
+            val response = access.jsonOrNull()
+            if (!access.ok || response?.optBoolean("success") != true) {
+                showCouponForm()
+                content.addView(messageCard(
+                    response?.optString("error")?.takeIf(String::isNotBlank)
+                        ?: access.errorMessage("Le coupon SEGA n’a pas pu être confirmé.")
+                ), fullWidth().also { it.topMargin = dp(8) })
+                if (access.status == 403) {
+                    content.addView(actionButton("Recharger mes prédictions") { showOffers(origin = "coupon") },
+                        fullWidth().also { it.topMargin = dp(8) })
+                }
+                content.addView(actionButton("Réessayer avec les mêmes options") {
+                    generateCoupon(JSONObject(lastCouponSettings.toString()))
+                }, fullWidth().also { it.topMargin = dp(7) })
+                return@request
+            }
+            if (response.optBoolean("confirmation_required") != true) {
+                showCouponResults(mergeSegaCoupon(json, response))
+                return@request
+            }
+            // Essai = 1 sélection, crédits = solde disponible : le serveur
+            // renvoie les matchs réellement autorisés pour ce coupon.
+            val allowed = response.optJSONArray("allowed_match_ids")
+            if (allowed != null && allowed.length() > 0) {
+                val allow = HashSet<String>()
+                for (i in 0 until allowed.length()) allow.add(allowed.optString(i))
+                val kept = JSONArray()
+                for (i in 0 until picks.length()) {
+                    val pick = picks.optJSONObject(i) ?: continue
+                    if (allow.contains(pick.optString("match_id"))) kept.put(pick)
+                }
+                if (kept.length() > 0) {
+                    json.put("picks", kept)
+                    json.put("selections_count", kept.length())
+                }
+            }
+            val trial = response.optBoolean("trial_prediction")
+            AlertDialog.Builder(this)
+                .setTitle(if (trial) "🎁 Confirmer le coupon d’essai" else "Confirmer le coupon SEGA")
+                .setMessage(response.optString("message") + lastCreditNotice(
+                    trial, response.optInt("credits_remaining", -1), response.optInt("credits_to_use", 1)))
+                .setNegativeButton("Annuler", null)
+                .setPositiveButton(if (trial) "Confirmer l’essai" else "Confirmer et utiliser les crédits") { _, _ ->
+                    request("Enregistrement du coupon SEGA…", showImmediately = true, task = {
+                        api.post("/api/sega/coupon/access", JSONObject()
+                            .put("confirm", true)
+                            .put("confirmation_token", response.optString("confirmation_token")))
+                    }) { confirmed ->
+                        val charged = confirmed.jsonOrNull()
+                        if (!confirmed.ok || charged?.optBoolean("success") != true) {
+                            showCouponForm()
+                            content.addView(messageCard(
+                                charged?.optString("error")?.takeIf(String::isNotBlank)
+                                    ?: confirmed.errorMessage("Le coupon SEGA n’a pas pu être confirmé.")
+                            ), fullWidth().also { it.topMargin = dp(8) })
+                        } else {
+                            val merged = mergeSegaCoupon(json, charged)
+                            if (!isAdminAccount && charged.optBoolean("credit_charged")) {
+                                refreshCreditBadge(charged.optInt("credits_remaining", 0))
+                            }
+                            showCouponResults(merged)
+                        }
+                    }
+                }.show()
+        }
+    }
+
+    /** Fusionne la réponse serveur (sélections retenues, code, solde) avec le calcul SEGA local. */
+    private fun mergeSegaCoupon(base: JSONObject, paid: JSONObject): JSONObject {
+        val merged = JSONObject(base.toString())
+        merged.put("is_sega", true)
+        merged.put("confirmation_required", false)
+        val serverPicks = paid.optJSONArray("picks")
+        val localCount = base.optJSONArray("picks")?.length() ?: 0
+        if (serverPicks != null && serverPicks.length() > 0) {
+            if (serverPicks.length() != localCount) {
+                merged.remove("value_edge")
+                merged.remove("value")
+            }
+            merged.put("picks", serverPicks)
+            merged.put("selections_count", serverPicks.length())
+        }
+        for (key in listOf("coupon_code", "credits_remaining", "credit_charged",
+            "trial_prediction", "total_odds_source")) {
+            if (paid.has(key) && !paid.isNull(key)) merged.put(key, paid.opt(key)) else merged.remove(key)
+        }
+        for (key in listOf("total_odds", "fair_total_odds")) {
+            if (paid.has(key)) merged.put(key, paid.opt(key)) else merged.remove(key)
+        }
+        return merged
     }
 
     private fun generateCoupon(payload: JSONObject) {
@@ -7880,6 +8042,16 @@ class MainActivity : ComponentActivity() {
             // l’utilisateur ferme l’application avant la fin des matchs.
             NotificationStore(this).trackCoupon(code, "pending")
             NotificationScheduler.scheduleImmediate(this)
+        }
+        if (json.optBoolean("is_sega") && picks.length() > 0 && (code.isBlank() || code == "null")) {
+            addBookmakerCodePanel(
+                content,
+                title = "Code bookmaker du coupon SEGA",
+                intro = "Même ticket que FIFA et PES : choisissez la marque, puis créez le code du coupon SEGA avant la fin des matchs."
+            ) { choice ->
+                api.post("/api/sega/coupon/bookmaker-code",
+                    JSONObject().put("bookmaker", choice).put("picks", picks))
+            }
         }
         if (json.has("credits_remaining") && !isAdminAccount) {
             NotificationScheduler.handleCreditBalance(this, json.optInt("credits_remaining"))

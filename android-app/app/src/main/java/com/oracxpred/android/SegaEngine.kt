@@ -17,7 +17,8 @@ import java.util.concurrent.Executors
  * flux 1xBet cyber (sport 276), oracle public Sega, probabilités du modèle,
  * sélection des coupons et calcul des scores de mi-temps.
  *
- * Aucun appel au serveur ORACXPRED : tout part directement du téléphone.
+ * L'autorisation, les crédits et l'enregistrement des coupons passent par
+ * le serveur ORACXPRED ; le calcul du modèle reste local à l'application.
  */
 internal object SegaEngine {
     private const val FEED_PATH =
@@ -806,10 +807,20 @@ internal object SegaEngine {
             val probability = pick.probability
             val probabilityPct = probability?.let { pctInt(it) }?.toString().orEmpty()
             val edge = probability?.let { it * pick.odd - 1.0 }
+            val gameId = game.optLong("SEGAID", 0L)
+            val side = when (outcome.optInt("type", -1)) {
+                1 -> "HOME"; 2 -> "DRAW"; 3 -> "AWAY"; 4 -> "1X"; 5 -> "12"; 6 -> "X2"
+                7 -> "HOME"; 8 -> "AWAY"; 9, 11, 13 -> "OVER"; 10, 12, 14 -> "UNDER"
+                180 -> "YES"; 181 -> "NO"; 182 -> "PAIR"; 183 -> "IMPAIR"; else -> ""
+            }
+            val isExactScore = s.groupId == 136 || (outcome.has("exact") && !outcome.isNull("exact"))
+            val line = if (isExactScore) legParam(outcome) else outcomeLine(outcome)
             val row = JSONObject()
                 .put("is_sega", true)
                 .put("is_pes", false)
-                .put("match_id", game.optString("I"))
+                .put("match_id", if (gameId > 0) gameId.toString() else game.optString("I"))
+                .put("sega_match_id", game.optString("I"))
+                .put("game_id", gameId)
                 .put("home", game.optString("O1"))
                 .put("away", game.optString("O2"))
                 .put("league", game.optString("L"))
@@ -817,20 +828,31 @@ internal object SegaEngine {
                 .put("home_logo", game.optString("O1IMG"))
                 .put("away_logo", game.optString("O2IMG"))
                 .put("kickoff", kickoffLabel(game.optLong("S", 0)))
+                .put("kickoff_ts", game.optLong("S", 0))
                 .put("market", pick.market)
+                .put("market_key", when (s.groupId) {
+                    1 -> "1x2"; 8 -> "dc"; 17 -> "total"; 2 -> "handicap"
+                    15 -> "tt_home"; 62 -> "tt_away"; 19 -> "btts"; 14 -> "parity"; 136 -> "cs"
+                    else -> ""
+                })
                 .put("selection", pick.label)
+                .put("raw_selection", side)
+                .put("display_selection", pick.label)
+                .put("side", side)
                 .put("group_id", s.groupId)
                 .put("book_odds", oddText(pick.odd))
+                .put("coef", pick.odd)
                 .put("fair_odds", if (probability != null && probability > 0) fixed2(1.0 / probability) else "")
                 .put("probability", if (probability == null) "" else probabilityPct)
                 .put("confidence", probabilityPct)
                 .put("agreement", "SEGA")
                 .put("prediction_engine", "SEGA")
+                .put("requested_engine", "sega")
+                .put("actual_engine", "sega")
                 .put("providers", JSONArray().put("Modèle SEGA"))
                 .put("odds_1x2", odds1x2Json(game))
                 .put("odd_value", isValue(pick.odd, probability))
             if (edge != null) row.put("edge", edge)
-            val line = outcomeLine(outcome)
             if (line != null) row.put("line", line)
             if (outcome.has("exact") && !outcome.isNull("exact")) row.put("exact_score", outcome.optString("exact"))
             pickRows.put(row)

@@ -247,6 +247,14 @@ def _is_pes_pick(pick: Any) -> bool:
     return bool(_pick_value(pick, "is_pes"))
 
 
+def _is_virtual_feed_pick(pick: Any) -> bool:
+    """PES et SEGA exposent réellement les marchés pair/score exact."""
+    engine = str(_pick_value(pick, "engine", "")
+                 or _pick_value(pick, "prediction_engine", "") or "").strip().upper()
+    return (_is_pes_pick(pick) or bool(_pick_value(pick, "is_sega"))
+            or "SEGA" in engine)
+
+
 # Clés de famille telles que le suivi et le flux PES les stockent.
 FAMILY_KEY_ALIASES = {
     "team1_total": "tt_home",
@@ -354,7 +362,7 @@ def selection_to_leg(pick: Any) -> Tuple[Optional[Dict[str, float]], Optional[st
         # Pair/Impair et Score exact ne sont cotés que par le flux PES (groupe
         # 14 et 136). Les autres mondes ne les publient pas : leur demander ce
         # couple (Type, Param) ferait refuser le coupon par le bookmaker.
-        if not _is_pes_pick(pick):
+        if not _is_virtual_feed_pick(pick):
             label = UNSUPPORTED_MARKETS[market_key]
             return None, f"marché non compatible avec un code bookmaker ({label})"
         if market_key == "parity":
@@ -877,7 +885,7 @@ def generate_coupon_from_picks(picks: Iterable[Any], bookmaker: str = "888starz"
         return _failure(
             "Impossible de convertir ce coupon en code bookmaker : " + " ; ".join(errors)
             + ". Marchés compatibles : 1X2, Double chance, Total de buts, "
-              "Totaux par équipe, Les deux marquent, Handicap ; en PES aussi "
+              "Totaux par équipe, Les deux marquent, Handicap ; en PES et SEGA aussi "
               "Pair / Impair et Score exact.",
             bookmaker=normalized, extra={"unsupported": errors})
     if not selections:
