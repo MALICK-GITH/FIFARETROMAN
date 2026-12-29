@@ -441,11 +441,21 @@ def announce_app_update(version=None, version_code=None):
         code = ANDROID_APP_VERSION_CODE
     event_key = f"{_UPDATE_EVENT_PREFIX}{code}"
     try:
+        # Ne jamais marquer l'annonce comme traitée si ce processus ne peut pas
+        # envoyer de push : un service sans Firebase la consommerait pour tous.
+        account, _ = _account()
+        if account is None:
+            return {"sent": 0, "version": version,
+                    "reason": _state.get("error") or "Firebase n'est pas configuré."}
         # Une app antérieure à ce champ n'envoie pas sa version : code nul,
-        # elle est donc bien à mettre à jour.
+        # elle est donc bien à mettre à jour. On fige les jetons en chaînes :
+        # le nettoyage des jetons morts expire les instances ORM en cours.
         outdated = [device for device in _active_devices()
                     if (device.app_version_code or 0) < code]
-        user_ids = {device.user_id for device in outdated}
+        tokens_by_user = {}
+        for device in outdated:
+            tokens_by_user.setdefault(device.user_id, []).append(device.token)
+        user_ids = set(tokens_by_user)
         if not user_ids:
             return {"sent": 0, "version": version, "reason": "Tous les appareils sont à jour."}
         known = {row[0] for row in
@@ -465,7 +475,7 @@ def announce_app_update(version=None, version_code=None):
         for user_id in pending:
             if user_id in disabled:
                 continue
-            tokens = [device.token for device in outdated if device.user_id == user_id]
+            tokens = list(tokens_by_user.get(user_id) or ())
             if not tokens:
                 continue
             title = f"Mise à jour ORACXPRED {version}"
